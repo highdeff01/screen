@@ -1967,7 +1967,13 @@ function scheduleVisionCard() {
     // A frame arrives several times a second; rebuilding the card under a
     // half-typed goal would eat the operator's text.
     if (card && focused && card.contains(focused) && /INPUT|SELECT|TEXTAREA/.test(focused.tagName)) return;
-    if (card) card.outerHTML = renderVisionEngine();
+    if (!card) return;
+    // One frame can arrive by push, by poll and by the timer at once. Replacing
+    // an unchanged card re-created its <img>, so the browser fetched the same
+    // frame again (the raw route has no cache headers) and the picture spent its
+    // life restarting instead of sitting still.
+    const html = renderVisionEngine();
+    if (card.outerHTML !== html) card.outerHTML = html;
   }, 350);
 }
 
