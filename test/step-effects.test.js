@@ -314,7 +314,8 @@ test('the region an action touched is built from the point it clicked', () => {
   // The step's own x/y is used when no click was recorded, and a virtual screen
   // with a negative origin is offset, not ignored.
   const fromParams = actionRegion({ type: 'click', params: { x: -100, y: 10 } }, { screen: { x: -1920, y: 0, width: 1920, height: 1080 } });
-  assert.ok(fromParams.x >= 0 && fromParams.x < 0.05);
+  // -100 on a screen starting at -1920 is 1820/1920 of the way across.
+  assert.ok(fromParams.x < 1820 / 1920 && fromParams.x + fromParams.w > 1820 / 1920);
   assert.equal(actionRegion({ type: 'type', params: { text: 'x' } }, frame), null, 'typing has no point to box');
   assert.equal(actionRegion({ type: 'click', params: { x: 10, y: 10 } }, {}), null, 'without bounds the point cannot be placed');
 });
