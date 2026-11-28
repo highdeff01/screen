@@ -482,7 +482,9 @@ export function createVisionEngine({
       return `Vision engine: no changed frames yet${goal.text ? ` (goal: ${goal.text})` : ''}.`;
     }
     const lines = [];
-    lines.push(`Vision engine — ${frames.length} frame(s) in the last ${keep}, ${stats.skipped} unchanged capture(s) skipped, ${state().measuredFps ?? '—'} fps measured.`);
+    // Both kinds of drop belong in the report: an identical capture and one that
+    // changed too little to be worth a frame were both read and thrown away.
+    lines.push(`Vision engine — ${frames.length} frame(s) in the last ${keep}, ${stats.skipped + stats.quiet} capture(s) dropped as unchanged or below the change threshold, ${state().measuredFps ?? '—'} fps measured.`);
     if (goal.text) {
       lines.push(`Goal: ${goal.text}${goal.reachedAt ? ` — marked reached (${goal.reason})` : ' — not reached yet'}`);
     }
@@ -517,7 +519,10 @@ export function createVisionEngine({
       stopReason,
       startedAt: startedAt ? new Date(startedAt).toISOString() : null,
       lastFrameAt: lastFrameAt ? new Date(lastFrameAt).toISOString() : null,
-      stats: { ...stats, skipRate: stats.captures ? Math.round((stats.skipped / stats.captures) * 100) : null },
+      // A capture dropped for changing too little was skipped as surely as an
+      // identical one, so the card's “% unchanged” counts both; counting only
+      // the identical ones showed 0% on a desktop that had mostly sat still.
+      stats: { ...stats, skipRate: stats.captures ? Math.round(((stats.skipped + stats.quiet) / stats.captures) * 100) : null },
       current: frames[0] || null,
       frames: frames.slice(0, 12).map((frame) => ({
         seq: frame.seq,

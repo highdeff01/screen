@@ -1131,7 +1131,7 @@ function renderBuilder() {
   return (
     head +
     platformNotice +
-    `<div class="builder-grid">${rail}${renderBuilderMain(wf, lastRun, sim, liveAvailable, platform.reason)}</div>` +
+    `<div class="builder-grid">${rail}${renderBuilderMain(wf, lastRun, sim, liveAvailable, platform.reason)}${renderBuilderRail(wf)}</div>` +
     `<p class="builder-footnote">Live desktop actions use the available backend on the machine running this console. Simulated runs validate the workflow shape without touching the desktop; live input steps can require a matching foreground window so they refuse to act in the background. “Verify screen” captures fresh pixels and asks the vision model whether the visible app/page and state actually match before the run continues. Coordinates are absolute virtual-screen pixels.</p>`
   );
 }
@@ -2025,11 +2025,7 @@ function openVisionStream() {
       ...vision,
       running: true,
       frameCount: Number(vision.frameCount || 0) + 1,
-      current: {
-        ...data.frame,
-        labels: (data.frame.labels || []).map((label) => label.text || label),
-        dirtySections: Array.isArray(data.frame.dirtySections) ? data.frame.dirtySections.length : 0,
-      },
+      current: visionFrameSummary(data.frame),
       elements: data.frame.elements || vision.elements || [],
     };
     scheduleVisionCard();
@@ -2046,6 +2042,22 @@ function openVisionStream() {
     // EventSource reconnects on its own; closing it here would leave the card
     // polling forever, which is exactly what this connection replaced.
     scheduleVisionCard();
+  };
+}
+
+/**
+ * The newest frame in the shape the card reads, whether it arrived by poll or
+ * by push: labels as text, moved sections as a count. The raw record keeps the
+ * label boxes and section coordinates for the agents that need them, and a
+ * poll used to hand the card that raw record, so the caption printed
+ * “[object Object]” and every label chip read “[object Object]”.
+ */
+function visionFrameSummary(frame) {
+  if (!frame) return null;
+  return {
+    ...frame,
+    labels: (frame.labels || []).map((label) => (typeof label === 'string' ? label : label?.text || '')).filter(Boolean),
+    dirtySections: Array.isArray(frame.dirtySections) ? frame.dirtySections.length : Number(frame.dirtySections) || 0,
   };
 }
 
@@ -2116,7 +2128,7 @@ async function loadVision() {
     // A session that was swept while its tab was open falls back to the console
     // stream instead of showing the main engine under another session's name.
     if (!res.session && ui.visionSession && ui.visionSession !== 'main') ui.visionSession = 'main';
-    ui.vision = res.vision;
+    ui.vision = { ...res.vision, current: visionFrameSummary(res.vision.current) };
     ui.visionReview = res.review || ui.visionReview || {};
     ui.visionSessions = res.sessions || ui.visionSessions || [];
     ui.visionControl = res.control || ui.visionControl || {};
@@ -8615,7 +8627,7 @@ async function runAction(name, ds, el) {
         render();
         break;
       }
-      ui.vision = res.vision;
+      ui.vision = { ...res.vision, current: visionFrameSummary(res.vision.current) };
       ui.controlOut = mode === 'start' ? `Vision engine running at ${res.vision.fps} fps — only changed frames are kept.` : 'Vision engine stopped.';
       ui.controlErr = false;
       render();
@@ -8647,7 +8659,7 @@ async function runAction(name, ds, el) {
         render();
         break;
       }
-      ui.vision = res.vision;
+      ui.vision = { ...res.vision, current: visionFrameSummary(res.vision.current) };
       ui.visionReview = res.review;
       ui.controlOut = mode === 'start' ? 'Model labelling on — each changed frame is named for the planner.' : 'Model labelling stopped.';
       ui.controlErr = false;
@@ -8662,7 +8674,7 @@ async function runAction(name, ds, el) {
         render();
         break;
       }
-      ui.vision = res.vision;
+      ui.vision = { ...res.vision, current: visionFrameSummary(res.vision.current) };
       ui.visionReview = res.review;
       ui.controlOut = `Reviewed frame #${res.entry.seq}: ${res.entry.summary}`;
       ui.controlErr = false;

@@ -110,6 +110,23 @@ test('an unchanged screen costs a hash and nothing else', async () => {
   }
 });
 
+test('a capture dropped for changing too little is reported as skipped', async () => {
+  const h = harness();
+  try {
+    h.engine.start({ fps: 4, minChangedPct: 50 });
+    await h.feed(makePng(WIDTH, HEIGHT, flat(24, 26, 32)));
+    const quiet = await h.feed(makePng(WIDTH, HEIGHT, oneSection(240, 60, 60)));
+    assert.equal(quiet.quiet, true, 'the change was below the threshold this run asked for');
+    const state = h.engine.state();
+    assert.equal(state.stats.quiet, 1);
+    assert.equal(state.stats.skipped, 0);
+    assert.equal(state.stats.skipRate, 50, 'the unchanged share counts both kinds of drop');
+    assert.match(h.engine.digest(), /1 capture\(s\) dropped as unchanged or below the change threshold/);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('a changed frame names only the sections that moved', async () => {
   const h = harness();
   try {

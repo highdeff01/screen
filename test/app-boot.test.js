@@ -3,6 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
+/** The source of one top-level function, up to the next one, async keyword included. */
+function functionSource(source, name) {
+  const start = source.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `${name} is defined`);
+  const isAsync = source.slice(Math.max(0, start - 6), start) === 'async ';
+  const from = isAsync ? start - 6 : start;
+  const rest = source.slice(start + 10);
+  const next = rest.match(/\r?\nfunction /);
+  return next ? source.slice(from, start + 10 + next.index + 1) : source.slice(from);
+}
+
 // Exercise the actual browser boot and state-refresh functions with stalled
 // optional endpoints, without requiring a browser or a running server.
 test('boot renders state without waiting for optional startup requests', async () => {
@@ -266,4 +277,110 @@ test('in-memory status of a running job still reaches its view', async () => {
   state.activity.push({ id: 'act_1' });
   await poll();
   assert.equal(renders, 5, 'unrelated activity does not repaint');
+});
+
+// The builder's third grid column holds the rail with Step / Rules / AI /
+// Factors / Control. An earlier edit to the grid template dropped the rail
+// without touching the rail itself, so the Control tab — and the vision engine
+// card inside it — vanished from the page while every file still parsed.
+test('the builder renders its right rail, and the Control tab renders the vision card', () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const fn = (name) => functionSource(source, name);
+  const ui = {
+    data: {
+      workflows: [{ id: 'wf_1', steps: [], runHistory: [] }],
+      proposals: [],
+      suggestions: [],
+      settings: { dryRun: true },
+      platform: { available: true, backend: 'win32' },
+      tools: [],
+    },
+    selectedWorkflow: 'wf_1',
+    railTab: 'control',
+    control: { x: 0, y: 0, title: '', text: '' },
+    vision: { running: false, stats: {}, goal: {}, current: null, elements: [], frameCount: 0 },
+    visionSessions: [],
+    visionSession: 'main',
+    visionControl: {},
+    visionReview: {},
+  };
+  const empty = () => '';
+  const context = {
+    ui,
+    esc: (value) => String(value ?? ''),
+    emptyState: empty,
+    statusPill: empty,
+    fmtTime: empty,
+    renderBuilderMain: () => 'BUILDER-MAIN',
+    renderInspector: empty,
+    renderRules: empty,
+    renderCopilot: empty,
+    renderFactoringPanel: empty,
+    renderLiveWatch: empty,
+    renderLivePreview: empty,
+    renderVisionEngine: () => 'VISION-ENGINE-CARD',
+  };
+  vm.runInNewContext(`${fn('renderBuilder')}\n${fn('renderBuilderRail')}\n${fn('renderControlPanel')}\nglobalThis.html = renderBuilder();`, context);
+  const html = context.html;
+  assert.match(html, /class="builder-grid"/);
+  assert.match(html, /BUILDER-MAIN/);
+  assert.match(html, /class="side-rail"/, 'the right rail is part of the grid');
+  assert.match(html, /data-tab="control"/, 'the rail offers the Control tab');
+  assert.match(html, /VISION-ENGINE-CARD/, 'the Control tab renders the vision engine card');
+});
+
+// A frame arrives two ways: pushed over the event stream, or read back by the
+// poll on first paint. The card used to get the raw record from the poll and a
+// summary from the push, so the same frame printed “[object Object]” as its
+// moved-section count and as every label chip.
+test('a polled frame is the shape the vision card reads, not a raw record', () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const ui = { vision: null, visionSessions: [], visionSession: 'main', visionControl: {}, visionReview: {} };
+  const context = { ui, esc: (value) => String(value ?? '') };
+  vm.runInNewContext(
+    `${functionSource(source, 'visionFrameSummary')}\n${functionSource(source, 'renderVisionEngine')}\n`,
+    context
+  );
+  const raw = {
+    seq: 4,
+    file: 'vision/frame-000004.png',
+    at: '2026-11-28T10:00:01.000Z',
+    changedPct: 12,
+    dirtySections: [{ col: 3, row: 2 }],
+    labels: [{ text: 'Save', x: 0.7, y: 0.1, w: 0.1, h: 0.04 }],
+    elements: [],
+  };
+  ui.vision = { running: true, fps: 4, frameCount: 3, stats: { changed: 3 }, goal: {}, current: context.visionFrameSummary(raw), elements: [] };
+  const html = context.renderVisionEngine();
+  assert.doesNotMatch(html, /\[object Object\]/, 'no raw record leaks into the markup');
+  assert.match(html, /Frame #4/);
+  assert.match(html, /1 section\(s\) moved/);
+  assert.match(html, /Labels on this frame/);
+  assert.match(html, /<span class="badge">Save<\/span>/);
+});
+
+test('the first paint reads a polled frame the same way as a pushed one', async () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const context = {
+    ui: { visionSession: 'main' },
+    api: async () => ({
+      ok: true,
+      vision: {
+        running: true,
+        current: { seq: 7, changedPct: 9, dirtySections: [{ col: 1, row: 1 }, { col: 2, row: 1 }], labels: [{ text: 'Cancel', x: 0.8, y: 0.1, w: 0.1, h: 0.04 }] },
+      },
+      review: {},
+      sessions: [],
+      control: {},
+      stream: {},
+    }),
+    openVisionStream: () => {},
+    renderVisionEngine: () => '',
+    document: { getElementById: () => null },
+  };
+  vm.runInNewContext(`${functionSource(source, 'visionFrameSummary')}\n${functionSource(source, 'loadVision')}\n`, context);
+  await context.loadVision();
+  assert.equal(context.ui.vision.current.seq, 7);
+  assert.equal(context.ui.vision.current.dirtySections, 2, 'moved sections are a count, not a list of objects');
+  assert.deepEqual([...context.ui.vision.current.labels], ['Cancel']);
 });
