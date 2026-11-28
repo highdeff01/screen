@@ -502,22 +502,55 @@ export function agentGoal(agent) {
  * words match the goal, but the third run is still queued. So completion here
  * comes from one place only: the agent saying `goalComplete` itself.
  */
-export function checkAgentAction(agent, result, { at = null } = {}) {
+/**
+ * One rule for an agent's own action, whichever hook reports it: a tick's work
+ * or a command the agent ran from the console. Only the agent's explicit
+ * `goalComplete` settles the goal; matching words in a partial result never do.
+ */
+function agentActionCheck(agent, command, at) {
   if (!agent) return null;
-  const skipped = result && typeof result === 'object' ? tidy(result.skipped, 160) : '';
-  const command = {
-    name: agent.kind || 'agent',
-    label: agent.name || '',
-    ok: !(result && typeof result === 'object' && result.error),
-    error: tidy(result?.error, 300),
-    stdout: summarizeValue(result),
-    skipped: skipped || undefined,
-    complete: result?.goalComplete === true ? true : result?.goalComplete === false ? false : undefined,
-  };
   return recordGoalCheck(
     agent,
     checkGoal({ goal: agentGoal(agent), trigger: 'command', command, at, allowInference: false })
   );
+}
+
+/** The command the checker reads, from a tick result or a caller's payload. */
+function commandOf(source, { summarize = false } = {}) {
+  if (!source || typeof source !== 'object') return null;
+  const failed = source.error || source.stderr;
+  return {
+    name: tidy(source.name || source.label, 60),
+    label: tidy(source.label || source.name, 60),
+    ok: source.ok !== false,
+    code: source.code ?? null,
+    error: tidy(failed, 300),
+    stdout: summarize ? summarizeValue(source) : tidy(source.stdout ?? source.output, 4000),
+    skipped: tidy(source.skipped, 160) || undefined,
+    complete:
+      source.complete === true || source.goalComplete === true
+        ? true
+        : source.complete === false || source.goalComplete === false
+          ? false
+          : undefined,
+  };
+}
+
+export function checkAgentAction(agent, result, { at = null } = {}) {
+  const command = commandOf(result, { summarize: true });
+  if (command && !command.name) command.name = agent?.kind || 'agent';
+  return agentActionCheck(agent, command, at);
+}
+
+/**
+ * Check an agent against a command it ran (`/api/commands/:id/run` on its
+ * behalf, or a supplied reading the operator's goal-check route was given).
+ * The command's own output may name every word of the goal after a partial
+ * pass — a supervisor that triaged two of three failed runs — so this uses the
+ * tick's rule: unproven unless the caller reports `complete`/`goalComplete`.
+ */
+export function checkAgentCommand(agent, command, { at = null } = {}) {
+  return agentActionCheck(agent, commandOf(command), at);
 }
 
 /**

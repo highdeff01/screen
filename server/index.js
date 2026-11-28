@@ -24,7 +24,7 @@ import {
 import { claimDataFolder, releaseDataFolder, updateDataLock } from './data-lock.js';
 import { executeStep, runPowerShell, STEP_TYPES, IS_WINDOWS, describe, findUiElement, findUiElementByOcr, readFocusedElement, readForegroundWindow, readScreenContext } from './automation.js';
 import { liveControl, probeLiveBackend } from './platform.js';
-import { agentGoal, checkGoal, recordGoalCheck } from './goal-check.js';
+import { agentGoal, checkAgentCommand, checkGoal, recordGoalCheck } from './goal-check.js';
 import { createScreenGoalChecker } from './goal-screen.js';
 import {
   cancelDownload,
@@ -1667,21 +1667,18 @@ route('POST', /^\/api\/commands\/([^/]+)\/run$/, async (req, res, [id]) => {
     if (body?.agentId) {
       const agent = db().agents.find((entry) => entry.id === body.agentId);
       if (agent) {
-        goalCheck = recordGoalCheck(
+        // The command ran on the agent's behalf: same rule as its tick, so a
+        // command whose output matches the goal's words is not a finished job.
+        goalCheck = checkAgentCommand(
           agent,
-          checkGoal({
-            goal: agentGoal(agent),
-            trigger: 'command',
-            command: {
-              name: result.command?.name || id,
-              command: result.command?.command,
-              ok: result.ok,
-              code: result.code,
-              stdout: result.stdout,
-              stderr: result.stderr,
-            },
-            at: now(),
-          })
+          {
+            name: result.command?.name || id,
+            ok: result.ok,
+            code: result.code,
+            stdout: result.stdout,
+            error: result.stderr,
+          },
+          { at: now() }
         );
         persist();
       }
@@ -4697,10 +4694,12 @@ route('POST', /^\/api\/agents\/([^/]+)\/goal-check$/, async (req, res, [id]) => 
   }
   const screen = body?.screen && typeof body.screen === 'object' ? body.screen : await readGoalScreen();
   const command = body?.command && typeof body.command === 'object' ? body.command : null;
-  const check = recordGoalCheck(
-    agent,
-    checkGoal({ goal: agentGoal(agent), trigger: command ? 'command' : 'screen', command, screen, at: now() })
-  );
+  // A supplied command is the agent's own work, so it follows the tick's rule:
+  // the goal is unsettled unless the caller reports it finished. Inference over
+  // a partial result would call two of three triaged runs done.
+  const check = command
+    ? checkAgentCommand(agent, command, { at: now() })
+    : recordGoalCheck(agent, checkGoal({ goal: agentGoal(agent), trigger: 'screen', screen, at: now() }));
   if (screen) agent.screenCheckedAt = now();
   persist();
   logActivity('agent', `${agent.name} goal checked: ${check.status}`, { agentId: agent.id });
