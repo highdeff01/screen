@@ -271,7 +271,8 @@ test('a revision names the controls the reviewer already found on the desktop', 
     },
   });
   assert.match(prompt, /Controls the vision reviewer already found on this desktop/);
-  assert.match(prompt, /“Save” at \(0\.75,0\.12\) seen 3×/);
+  assert.match(prompt, /“Save” at 75% across, 12% down, seen 3×/);
+  assert.match(prompt, /fractions of the frame \(0–100% across and down\), not screen pixels/, 'the units are stated in the retry prompt too');
   assert.match(prompt, /An Export dialog is open over the editor\./);
   assert.match(prompt, /clickElement params\.name/);
 

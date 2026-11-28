@@ -83,8 +83,8 @@ test('the brief says which frame, how old, what was seen and what the reviewer s
   const findings = reviewerFindings({ review: reading(), elements, nowMs: 14_000 });
   const brief = findingsBrief(findings, { lead: 'Controls the vision reviewer already found' });
   assert.match(brief, /Controls the vision reviewer already found \(frame #7, read 4 s ago\)/);
-  assert.match(brief, /“Save” at \(0\.75,0\.12\) seen 3×/);
-  assert.match(brief, /“Cancel” at \(0\.87,0\.12\) seen 1×/);
+  assert.match(brief, /“Save” at 75% across, 12% down, seen 3×/);
+  assert.match(brief, /“Cancel” at 87% across, 12% down, seen 1×/);
   assert.match(brief, /It read the screen as: An Export dialog is open with a Save button\./);
   assert.match(brief, /Its suggested next action: click Save/);
 
@@ -97,7 +97,19 @@ test('a fresh reading with no labels still says what it saw, without inventing a
   const brief = findingsBrief(reviewerFindings({ review: reading(), elements: [], nowMs: 10_500 }));
   assert.match(brief, /has not pinned a control yet/);
   assert.match(brief, /read the screen as: An Export dialog is open/);
-  assert.doesNotMatch(brief, / at \(/, 'no label means no coordinate is offered');
+  assert.doesNotMatch(brief, / at \d/, 'no label means no place is offered');
+  assert.doesNotMatch(brief, /fractions of the frame/, 'no place means no unit note to explain');
+});
+
+test('a quoted place says it is a fraction of the frame, never a pixel coordinate', () => {
+  const brief = findingsBrief(reviewerFindings({ review: reading(), elements, nowMs: 14_000 }));
+  // The reading is normalized (0–1) while a click's params.x/y are pixels, so a
+  // bare pair reads as a point near the top-left corner and invites a click there.
+  assert.match(brief, /fractions of the frame \(0–100% across and down\), not screen pixels/);
+  assert.match(brief, /never pass these numbers as x\/y/);
+  assert.doesNotMatch(brief, /\(\s*0?\.\d+\s*,\s*0?\.\d+\s*\)/, 'no normalized pair is quoted as a point');
+  assert.doesNotMatch(brief, /\bat \(?\d+\.\d+\s*,\s*\d+\.\d+/, 'no decimal pair is quoted as a point');
+  assert.match(brief, /“Save” at \d+% across, \d+% down/);
 });
 
 test('the live reading is asked for through a registered source, never imported', () => {

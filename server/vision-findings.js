@@ -29,7 +29,18 @@ const clamp01 = (value) => {
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(0, Math.min(1, number)) : 0;
 };
-const fixed = (value) => (Number.isFinite(Number(value)) ? Number(value).toFixed(2) : '?');
+/** A place in a reading as a share of the frame, so it cannot read as pixels. */
+const percent = (value) => (Number.isFinite(Number(value)) ? `${Math.round(Number(value) * 100)}%` : '?');
+
+/**
+ * Said once in every brief that quotes a label's place. The reading's
+ * coordinates are fractions of the frame, while a click step's params.x and
+ * params.y are screen pixels: ““Save” at 0.75,0.12” reads like a point near the
+ * corner, and a model that copies it clicks the wrong place. Percent, named as
+ * a fraction of the frame, has no such reading.
+ */
+export const FINDINGS_POSITION_NOTE =
+  'Positions below are fractions of the frame (0–100% across and down), not screen pixels: name the control in a click step, never pass these numbers as x/y';
 
 /**
  * The reviewer's last reading plus the elements the engine still tracks, in one
@@ -112,8 +123,9 @@ export function currentFindings(options = {}) {
 
 /**
  * The findings as a short paragraph a prompt can quote: which frame was read and
- * how long ago, the labels with their normalized centre, the summary, and the
- * reviewer's suggested next action. Empty when there is nothing to say.
+ * how long ago, the labels with their place in the frame stated in percent, the
+ * summary, and the reviewer's suggested next action. Empty when there is nothing
+ * to say.
  */
 export function findingsBrief(
   findings,
@@ -129,8 +141,14 @@ export function findingsBrief(
     .join(', ');
   const parts = [
     labels.length
-      ? `${lead}${when ? ` (${when})` : ''}: ${labels
-          .map((label) => `“${label.text}” at (${fixed(label.at?.x)},${fixed(label.at?.y)}) seen ${Math.max(1, Number(label.seen) || 1)}×`)
+      ? `${lead}${when ? ` (${when})` : ''}. ${FINDINGS_POSITION_NOTE}. ${labels
+          .map(
+            (label) =>
+              `“${label.text}” at ${percent(label.at?.x)} across, ${percent(label.at?.y)} down, seen ${Math.max(
+                1,
+                Number(label.seen) || 1
+              )}×`
+          )
           .join('; ')}.`
       : `The vision reviewer read the screen${when ? ` (${when})` : ''} but has not pinned a control yet.`,
   ];

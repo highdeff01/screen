@@ -50,7 +50,8 @@ test('a plan prompt names the controls the reviewer already found, or says it ha
     labels: [{ text: 'Save', at: { x: 0.8, y: 0.1 }, seen: 2 }],
   });
   assert.match(named, /Controls the vision reviewer already found on the current screen/);
-  assert.match(named, /“Save” at \(0\.80,0\.10\) seen 2×/);
+  assert.match(named, /“Save” at 80% across, 10% down, seen 2×/);
+  assert.match(named, /fractions of the frame \(0–100% across and down\), not screen pixels/);
   assert.match(named, /clickElement params\.name/);
   assert.match(named, /A Save dialog is open over the document\./);
   assert.match(named, /click Save/);
