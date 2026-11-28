@@ -140,18 +140,18 @@ function setSub(mission, role, subName, status) {
   persist();
 }
 
-function errorSignature(run) {
+export function errorSignature(run) {
   if (!run) return null;
   const failed = (run.steps || []).find((step) => step.status === 'failed');
   if (!failed) return null;
   return `${failed.type}:${String(failed.error || 'failed').replace(/\d+/g, '#').slice(0, 140)}`;
 }
 
-function findPattern(signature) {
+export function findPattern(signature) {
   return db().patterns.find((pattern) => pattern.signature === signature) || null;
 }
 
-function rememberPattern(mission) {
+export function rememberPattern(mission) {
   for (const replan of mission.replans) {
     if (!replan.signature || !replan.steps?.length) continue;
     let pattern = findPattern(replan.signature);
@@ -393,17 +393,22 @@ async function capture(mission, kind, caption, run = null) {
   }
 }
 
-async function visionPayload(mission, run) {
+export async function visionPayload(mission, run, deps = {}) {
   if (!mission.conditions.vision) return {};
   if (!db().settings.visionEnabled) {
     logEvent(mission, 'verifier', 'decision', 'Vision check requested but vision is disabled in settings.');
     return {};
   }
   const settings = db().settings;
-  const models = await listModels();
+  const models = await (deps.listModels || listModels)();
   const info = models.ok ? models.models.find((model) => model.name === settings.model) : null;
-  if (!info || !info.capabilities?.includes('vision')) {
-    logEvent(mission, 'verifier', 'decision', `Model ${settings.model} has no vision capability; verifying from logs instead.`);
+  // Only an endpoint that actually describes capabilities can rule vision out.
+  // OpenAI-compatible servers — llama.cpp, Ollama's OpenAI route and every
+  // hosted one — list models with an empty capability set, and reading that as
+  // “no vision” is what kept this cross-reference from ever running there.
+  const capabilities = (Array.isArray(info?.capabilities) ? info.capabilities : []).filter(Boolean);
+  if (capabilities.length && !capabilities.includes('vision')) {
+    logEvent(mission, 'verifier', 'decision', `Model ${settings.model} advertises no vision capability; verifying from logs instead.`);
     return {};
   }
   const candidates = [...(run?.evidence || []), ...mission.references]
@@ -1148,10 +1153,13 @@ function applyReplan(mission, replan, source, signature = null) {
   if (!steps.length) return false;
   const run = mission.lastRunId ? findRun(mission.lastRunId) : null;
   const failedIndex = run ? run.steps.findIndex((step) => step.status === 'failed') : -1;
+  // A learned fix belongs where the failure happened, exactly like a fresh one:
+  // appending it after the failing step means the step fails again before the
+  // fix ever runs, which is how a reused pattern used to be useless.
   const index =
     Number.isInteger(replan.atIndex) && replan.atIndex >= 0
       ? Math.min(replan.atIndex, workflow.steps.length)
-      : failedIndex >= 0 && source !== 'pattern'
+      : failedIndex >= 0
       ? Math.min(failedIndex, workflow.steps.length)
       : workflow.steps.length;
   workflow.steps.splice(index, 0, ...steps);
@@ -1175,6 +1183,24 @@ function applyReplan(mission, replan, source, signature = null) {
     { steps: steps.length }
   );
   return true;
+}
+
+/**
+ * Whether these steps already sit in the workflow. A repair is written into the
+ * workflow it fixed, so the next mission on that workflow carries it already;
+ * inserting the learned copy again would run the same fix twice.
+ */
+function patternAlreadyInPlace(mission, fixSteps) {
+  const workflow = db().workflows.find((entry) => entry.id === mission.workflowId);
+  if (!workflow || !Array.isArray(fixSteps) || !fixSteps.length) return false;
+  const expected = fixSteps.map((step, index) => normalizeStep(step, index)).filter(Boolean);
+  if (!expected.length) return false;
+  const same = (left, right) =>
+    left?.type === right?.type && JSON.stringify(left?.params || {}) === JSON.stringify(right?.params || {});
+  for (let start = 0; start + expected.length <= workflow.steps.length; start += 1) {
+    if (expected.every((step, offset) => same(workflow.steps[start + offset], step))) return true;
+  }
+  return false;
 }
 
 function heuristicReplan(run, workflow) {
@@ -1215,7 +1241,7 @@ function heuristicReplan(run, workflow) {
   };
 }
 
-async function replanMission(mission, reason, run) {
+export async function replanMission(mission, reason, run, deps = {}) {
   setAgent(mission, 'planner', 'working', 'Replanning from failure evidence');
   setSub(mission, 'planner', 'Step builder', 'working');
   const signature = errorSignature(run);
@@ -1223,7 +1249,14 @@ async function replanMission(mission, reason, run) {
 
   if (signature && mission.conditions.useLearnedPatterns) {
     const pattern = findPattern(signature);
-    if (pattern?.fixSteps?.length) {
+    if (pattern?.fixSteps?.length && patternAlreadyInPlace(mission, pattern.fixSteps)) {
+      logEvent(
+        mission,
+        'planner',
+        'decision',
+        'The learned fix for this failure is already in the workflow; it was not added a second time.'
+      );
+    } else if (pattern?.fixSteps?.length) {
       pattern.uses = (pattern.uses || 0) + 1;
       pattern.lastAt = now();
       const applied = applyReplan(
@@ -1253,7 +1286,7 @@ async function replanMission(mission, reason, run) {
   const prior = mission.replans.map((replan) => replan.summary).join(' | ') || 'none';
 
   setAgent(mission, 'planner', 'working', 'Asking the model for a repair plan');
-  const reply = await chat(
+  const reply = await (deps.chat || chat)(
     [
       {
         role: 'system',
@@ -1304,10 +1337,10 @@ async function replanMission(mission, reason, run) {
   return { applied, source: 'ai', summary: plan.summary };
 }
 
-async function verifyMission(mission, run) {
+export async function verifyMission(mission, run, deps = {}) {
   setAgent(mission, 'verifier', 'working', 'Comparing the run with the goal');
   setSub(mission, 'verifier', 'Evidence check', 'working');
-  const vision = await visionPayload(mission, run);
+  const vision = await visionPayload(mission, run, deps);
   const failed = (run.steps || []).filter((step) => step.status === 'failed');
   const evidence = [
     ...(run.evidence || []).map((item) => `${item.kind}${item.simulated ? ' (simulated)' : ''}: ${item.caption || item.path}`),
@@ -1318,7 +1351,7 @@ async function verifyMission(mission, run) {
     .map((check) => `${check.step} -> ${check.status} @${check.intervalMs}ms`)
     .join('\n');
 
-  const reply = await chat(
+  const reply = await (deps.chat || chat)(
     [
       {
         role: 'system',

@@ -1,22 +1,16 @@
 {
   "version": 1,
   "by": "sentinel",
-  "updatedAt": "2026-11-28T21:57:06.827Z",
-  "head": "e7d302972239",
+  "updatedAt": "2026-11-28T22:27:45.931Z",
+  "head": "c473ebed3cc2",
   "lastRun": {
-    "at": "2026-11-28T21:57:06.776Z",
-    "ok": false,
-    "tests": 1012,
-    "pass": 1000,
-    "fail": 5,
+    "at": "2026-11-28T22:27:45.930Z",
+    "ok": true,
+    "tests": 1023,
+    "pass": 1016,
+    "fail": 0,
     "isolated": true,
-    "failingTests": [
-      "boot renders state without waiting for optional startup requests (32.8912ms)",
-      "a live run runs the declared hand-off steps after its verdict (30516.6325ms)",
-      "a recheck settles a timed-out wait without repeating the step that passed (13570.9831ms)",
-      "continue-after passes completed steps through and runs only the remainder (14794.0676ms)",
-      "state polling retries failures without overlapping polls (2.8775ms)"
-    ]
+    "failingTests": []
   },
   "open": 20,
   "items": [
