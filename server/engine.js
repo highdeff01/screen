@@ -38,7 +38,7 @@ import { afterRunAutoRepair, autoRepairSettings, focusLevelFor, importanceOf, in
 import { checkStepMonitor } from './monitors.js';
 import { beginRunObservation, endRunObservation } from './app-observer.js';
 import { liveControl, probeLiveBackend, isPlatformRefusal } from './platform.js';
-import { expectsScreenChange, windowChecksFor, resumePlan, corroboratesNoChange, lookupWindowFor, screenChangeVerdict, clickLandedOnInput } from './step-effects.js';
+import { actionRegion, expectsScreenChange, windowChecksFor, resumePlan, corroboratesNoChange, lookupWindowFor, screenChangeVerdict, clickLandedOnInput } from './step-effects.js';
 
 // Per-run adapters supplied by tests so the screen policy can run without a UI.
 const runProbes = new Map();
@@ -54,7 +54,7 @@ import {
   screenReviewCheck,
   shouldReviewStep,
 } from './screen-review.js';
-import { diffSignatures, signatureHash, shouldAuditVisual, visualChangeMatters } from './visual.js';
+import { diffRegion, diffSignatures, signatureHash, shouldAuditVisual, visualChangeMatters } from './visual.js';
 import { adaptiveAdvice, gateDecision, gateSummary } from './gate.js';
 import { optionsFor, positionLine, positionOf, referenceCompare, whereToNext } from './navigate.js';
 import { waitUntilStill } from './frames.js';
@@ -2657,6 +2657,22 @@ export async function deriveHandoffSuggestion(run, workflow, { findControl = fin
 }
 
 /**
+ * Did the place the action landed change, even when the whole screen did not?
+ *
+ * A checkbox or a small control repaints a few pixels, so the screen-wide share
+ * stays at 0% and the audit would call a click that really landed a miss. The
+ * box around the point the step clicked is compared on its own scale instead.
+ */
+function regionMovement(before, after, step, point = null) {
+  const target = point ? { ...step, clickPoint: point } : step;
+  const region = actionRegion(target, before);
+  if (!region) return null;
+  const diff = diffRegion(before, after, region);
+  if (!diff.cells) return null;
+  return { ...region, ...diff };
+}
+
+/**
  * Check the run's goal after one of its steps. A long run is not a black box
  * between ticks: after every step the panel can say what the goal still needs
  * and what just went wrong. Advisory — a failed check never breaks the step.
@@ -2798,11 +2814,17 @@ async function executeRun(runId) {
       const after = await capture();
       if (lastSignature) {
         const delta = diffSignatures(lastSignature, after);
+        // A still screen is only a miss when the place the action touched did not
+        // move either: a checkbox repaints one cell and leaves the rest alone.
+        const region = delta.changedPct < 1 ? regionMovement(lastSignature, after, step) : null;
         step.visual = {
           ...delta,
+          ...(region && region.moved
+            ? { region: { changedPct: region.changedPct, peakDelta: region.peakDelta, cells: region.cells } }
+            : {}),
           beforeHash: signatureHash(lastSignature),
           afterHash: signatureHash(after),
-          noVisibleChange: delta.changedPct < 1,
+          noVisibleChange: delta.changedPct < 1 && !region?.moved,
           at: after.at,
         };
         if (step.visual.noVisibleChange && visualChangeMatters(step)) {
@@ -2853,9 +2875,12 @@ async function executeRun(runId) {
       const after = await capture();
       if (lastSignature) {
         const delta = diffSignatures(lastSignature, after);
+        const region = delta.changedPct < 1 ? regionMovement(lastSignature, after, candidate, result?.clickPoint) : null;
         const confirmedBy =
-          delta.changedPct < 1 ? await corroborateNoChange(candidate, buildPostCheck(candidate) ? checks : [], probe) : '';
-        const verdict = screenChangeVerdict({ step: candidate, changedPct: delta.changedPct, confirmedBy });
+          delta.changedPct < 1 && !region?.moved
+            ? await corroborateNoChange(candidate, buildPostCheck(candidate) ? checks : [], probe)
+            : '';
+        const verdict = screenChangeVerdict({ step: candidate, changedPct: delta.changedPct, confirmedBy, region });
         if (!verdict.ok) {
           const err = new Error(verdict.message);
           err.verification = true;
@@ -2868,6 +2893,7 @@ async function executeRun(runId) {
             kind: 'screen',
             changedPct: delta.changedPct,
             ...(verdict.corroborated ? { corroborated: verdict.corroborated } : {}),
+            ...(region?.moved ? { region: { changedPct: region.changedPct, peakDelta: region.peakDelta } } : {}),
             at: after.at,
           };
         }
@@ -3506,9 +3532,12 @@ async function executeRun(runId) {
             const after = await capture();
             if (lastSignature) {
               const delta = diffSignatures(lastSignature, after);
+              const region = delta.changedPct < 1 ? regionMovement(lastSignature, after, step, result?.clickPoint) : null;
               const confirmedBy =
-                delta.changedPct < 1 ? await corroborateNoChange(step, buildPostCheck(step) ? checks : [], probe) : '';
-              const verdict = screenChangeVerdict({ step, changedPct: delta.changedPct, confirmedBy });
+                delta.changedPct < 1 && !region?.moved
+                  ? await corroborateNoChange(step, buildPostCheck(step) ? checks : [], probe)
+                  : '';
+              const verdict = screenChangeVerdict({ step, changedPct: delta.changedPct, confirmedBy, region });
               if (!verdict.ok) {
                 const err = new Error(verdict.message);
                 err.verification = true;
@@ -3521,6 +3550,7 @@ async function executeRun(runId) {
                   kind: 'screen',
                   changedPct: delta.changedPct,
                   ...(verdict.corroborated ? { corroborated: verdict.corroborated } : {}),
+                  ...(region?.moved ? { region: { changedPct: region.changedPct, peakDelta: region.peakDelta } } : {}),
                   at: after.at,
                 };
               }

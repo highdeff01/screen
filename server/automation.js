@@ -371,7 +371,9 @@ for ($y = 0; $y -lt ${h}; $y++) {
   }
 }
 $tg.Dispose(); $thumb.Dispose(); $g.Dispose(); $src.Dispose()
-[pscustomobject]@{ width = ${w}; height = ${h}; cells = $cells } | ConvertTo-Json -Compress`;
+// The source rectangle travels with the grid so a caller can turn a click's own
+// pixel point into cells of this signature.
+[pscustomobject]@{ width = ${w}; height = ${h}; screen = @{ x = $b.X; y = $b.Y; width = $b.Width; height = $b.Height }; cells = $cells } | ConvertTo-Json -Compress`;
   const res = await runPowerShell(`${BASE_PRELUDE}${script}`, 20000);
   if (!res.ok) throw new Error(`Screen signature failed: ${res.stderr || res.stdout || 'unknown error'}`);
   const line = res.stdout.split(/\r?\n/).filter(Boolean).pop();
@@ -380,6 +382,14 @@ $tg.Dispose(); $thumb.Dispose(); $g.Dispose(); $src.Dispose()
     return {
       width: Number(parsed.width) || w,
       height: Number(parsed.height) || h,
+      screen: parsed.screen
+        ? {
+            x: Number(parsed.screen.x) || 0,
+            y: Number(parsed.screen.y) || 0,
+            width: Number(parsed.screen.width) || 0,
+            height: Number(parsed.screen.height) || 0,
+          }
+        : null,
       cells: Array.isArray(parsed.cells) ? parsed.cells : [],
       at: new Date().toISOString(),
     };

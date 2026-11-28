@@ -114,11 +114,44 @@ export function corroboratesNoChange({ step, checks = [], focused = null, textFo
   return '';
 }
 
+/**
+ * The box the action itself touched, as fractions of the frame, or null.
+ *
+ * A point a step landed on (`clickPoint`, else its own x/y) is turned into a
+ * small box around it using the frame's screen bounds. Actions with no point —
+ * typing, a key press — have no region: the caret's place is not known here.
+ */
+export function actionRegion(step, frame, { radiusPx = 28 } = {}) {
+  const point = step?.clickPoint || null;
+  const x = Number(point?.x ?? step?.params?.x);
+  const y = Number(point?.y ?? step?.params?.y);
+  const screen = frame?.screen || null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const width = Number(screen?.width);
+  const height = Number(screen?.height);
+  if (!(width > 0) || !(height > 0)) return null;
+  const radius = Math.max(1, Number(radiusPx) || 0);
+  const clamp01 = (value) => Math.max(0, Math.min(1, value));
+  const box = {
+    x: clamp01((x - Number(screen.x || 0) - radius) / width),
+    y: clamp01((y - Number(screen.y || 0) - radius) / height),
+    w: clamp01((radius * 2) / width),
+    h: clamp01((radius * 2) / height),
+  };
+  return box.w > 0 && box.h > 0 ? box : null;
+}
+
 /** The run's screen-change policy: only fail when nothing corroborated the step. */
-export function screenChangeVerdict({ step, changedPct = 0, confirmedBy = '' } = {}) {
+export function screenChangeVerdict({ step, changedPct = 0, confirmedBy = '', region = null } = {}) {
   if (!expectsScreenChange(step)) return { ok: true };
   if (Number(changedPct) >= 1) return { ok: true };
   if (confirmedBy) return { ok: true, corroborated: confirmedBy };
+  // The screen as a whole can sit still while the control under the click really
+  // changed — a checkbox, a tab, a radio button. Movement in the box the action
+  // touched is the change this check was asking for.
+  if (region?.moved) {
+    return { ok: true, corroborated: `the area the action touched changed (${Math.round(Number(region.peakDelta) || 0)}/255)` };
+  }
   return {
     ok: false,
     message: `“${step?.name || step?.type}” reported success, but nothing on screen changed and no check confirmed it.`,
