@@ -340,23 +340,34 @@ test('the goal is saved on the agent and the check is recorded and served', { ti
     assert.match(failed.body.check.wentWrong[0].detail, /access denied/);
     assert.equal(failed.body.agent.goalChecks.length, 2, 'both checks are kept');
 
-    // Running a saved command on the agent's behalf is the other check point:
-    // the command's own output is the evidence, so a successful run can settle
-    // the goal where the screen read could not.
+    // Running a saved command on the agent's behalf is the other check point.
+    // Its output names the goal's own words — “asset saved” for “Verify the
+    // asset saved” — but one successful command is a partial pass, not the agent
+    // reporting the job finished, so the goal stays unproven.
     await request(base, `/api/agents/${agentId}`, 'PATCH', { goal: 'Verify the asset saved.' });
     const commandRun = await request(base, '/api/commands/goal-probe/run', 'POST', { agentId });
     assert.equal(commandRun.status, 200);
     assert.equal(commandRun.body.ok, true);
     assert.ok(commandRun.body.goalCheck, 'the command run records a goal check');
     assert.equal(commandRun.body.goalCheck.trigger, 'command');
-    assert.equal(commandRun.body.goalCheck.status, 'complete');
+    assert.equal(commandRun.body.goalCheck.status, 'unknown', 'matching words are not the agent saying it finished');
+    assert.equal(commandRun.body.goalCheck.complete, null);
+    assert.equal(commandRun.body.goalCheck.command.ok, true, 'the command did succeed — the job is still unproven');
     assert.equal(commandRun.body.goalCheck.command.name, 'goal-probe');
     const stateAfterCommand = await (await fetch(`${base}/api/state`)).json();
     assert.equal(
       stateAfterCommand.agents.find((entry) => entry.id === agentId).goalCheck.status,
-      'complete',
-      'and the agent keeps it'
+      'unknown',
+      'and the agent keeps that verdict'
     );
+
+    // The agent's own report is the one signal that settles the goal, and the
+    // goal-check route reads it from the same place.
+    const reported = await request(base, `/api/agents/${agentId}/goal-check`, 'POST', {
+      command: { name: 'goal-probe', ok: true, stdout: 'asset saved', complete: true },
+    });
+    assert.equal(reported.body.check.status, 'complete');
+    assert.equal(reported.body.check.complete, true);
 
     const cleared = await request(base, `/api/agents/${agentId}`, 'PATCH', { goal: '   ' });
     assert.equal(cleared.body.agent.goal, '');
