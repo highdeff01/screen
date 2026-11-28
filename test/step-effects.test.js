@@ -14,6 +14,8 @@ import {
   corroboratesNoChange,
   lookupWindowFor,
   clickLandedOnInput,
+  actionRegion,
+  screenChangeVerdict,
 } from '../server/step-effects.js';
 
 test('typing, clicking and mutating keys must change the screen', () => {
@@ -301,4 +303,31 @@ test('retryRun replays in full when the plan was repaired before the failure', a
   assert.equal(ids.includes('stp_repair_ask'), true);
   await settle(retry.id);
   store.flush();
+});
+
+test('the region an action touched is built from the point it clicked', () => {
+  const frame = { screen: { x: 0, y: 0, width: 1920, height: 1080 } };
+  const box = actionRegion({ type: 'click', clickPoint: { x: 1000, y: 500 } }, frame);
+  assert.ok(box.w > 0 && box.h > 0);
+  assert.ok(box.x < 1000 / 1920 && box.x + box.w > 1000 / 1920);
+  assert.ok(box.y < 500 / 1080 && box.y + box.h > 500 / 1080);
+  // The step's own x/y is used when no click was recorded, and a virtual screen
+  // with a negative origin is offset, not ignored.
+  const fromParams = actionRegion({ type: 'click', params: { x: -100, y: 10 } }, { screen: { x: -1920, y: 0, width: 1920, height: 1080 } });
+  assert.ok(fromParams.x >= 0 && fromParams.x < 0.05);
+  assert.equal(actionRegion({ type: 'type', params: { text: 'x' } }, frame), null, 'typing has no point to box');
+  assert.equal(actionRegion({ type: 'click', params: { x: 10, y: 10 } }, {}), null, 'without bounds the point cannot be placed');
+});
+
+test('movement in the touched region settles a step the whole screen did not', () => {
+  const step = { type: 'click', name: 'Tick Remember me' };
+  const still = screenChangeVerdict({ step, changedPct: 0 });
+  assert.equal(still.ok, false);
+  const ticked = screenChangeVerdict({ step, changedPct: 0, region: { moved: true, peakDelta: 3 } });
+  assert.equal(ticked.ok, true);
+  assert.match(ticked.corroborated, /the area the action touched changed \(3\/255\)/);
+  // An unmoved region leaves the old verdict exactly as it was.
+  assert.equal(screenChangeVerdict({ step, changedPct: 0, region: { moved: false } }).ok, false);
+  // Steps that need no repaint are not held to either.
+  assert.equal(screenChangeVerdict({ step: { type: 'key', params: { keys: '^c' } }, changedPct: 0, region: { moved: false } }).ok, true);
 });

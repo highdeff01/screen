@@ -170,3 +170,56 @@ test('a no-op click that changed nothing and has no confirmation still fails', a
   assert.match(step.error || '', /nothing on screen changed and no check confirmed it/);
   assert.equal(finished.effectFailures, 1);
 });
+
+const SCREEN_BOUNDS = { x: 0, y: 0, width: 1920, height: 1080 };
+
+/** A 32×18 frame of the desktop, optionally with one cell a few levels lighter. */
+function frame(tickedCell = -1) {
+  const cells = Array.from({ length: 32 * 18 }, () => '808080');
+  if (tickedCell >= 0) cells[tickedCell] = '878080';
+  return { at: new Date().toISOString(), width: 32, height: 18, screen: SCREEN_BOUNDS, cells };
+}
+
+async function clickRun({ id, clickPoint }) {
+  const d = resetDb();
+  const workflow = {
+    id: `wf_engine_screen_${id}`,
+    name: 'Engine screen region',
+    description: 'Tick a checkbox.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'stop', maxRetries: 0 },
+    steps: [{ id: 'stp_tick', type: 'click', name: 'Tick Remember me', params: { x: clickPoint.x, y: clickPoint.y }, timeoutMs: 8000 }],
+  };
+  d.workflows = [workflow];
+  let reads = 0;
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    probe: {
+      ...probe({ focused: { found: false }, output: 'clicked' }),
+      executeStep: async () => ({ output: 'clicked', evidence: [], clickPoint: { ...clickPoint, method: 'OCR', name: 'Remember me', window: 'Sign in' } }),
+      // The baseline is the unticked box; every frame after the click is ticked.
+      captureScreenSignature: async () => (++reads === 1 ? frame() : frame(8 * 32 + 16)),
+    },
+  });
+  return { finished: await settle(run.id), d };
+}
+
+test('a click that ticks a small control counts as a change where it landed', async () => {
+  // Cell (col 16, row 8) is about x 960–1020, y 480–540 on a 1920×1080 desktop.
+  const { finished } = await clickRun({ id: 'checkbox_hit', clickPoint: { x: 1000, y: 500 } });
+  const step = finished.steps[0];
+  assert.equal(finished.status, 'passed');
+  assert.equal(step.status, 'passed');
+  // The screen as a whole still reads 0%: the proof is the box, and it says so.
+  assert.equal(step.verification?.changedPct, 0);
+  assert.match(step.verification?.corroborated || '', /the area the action touched changed/);
+  assert.ok(step.verification?.region?.peakDelta > 0);
+});
+
+test('a click far from the only change on screen is still a miss', async () => {
+  const { finished } = await clickRun({ id: 'checkbox_miss', clickPoint: { x: 120, y: 120 } });
+  const step = finished.steps[0];
+  assert.equal(finished.status, 'failed');
+  assert.match(step.error || '', /nothing on screen changed and no check confirmed it/);
+  assert.equal(finished.effectFailures, 1);
+});
