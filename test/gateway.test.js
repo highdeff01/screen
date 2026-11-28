@@ -99,7 +99,9 @@ after(async () => {
   store.flush();
   await new Promise((resolve) => setTimeout(resolve, 300));
   process.chdir(root);
-  fs.rmSync(tempRoot, { recursive: true, force: true });
+  // The gateway child can still hold a handle on its temp folder for a moment
+  // after it is told to stop; Windows refuses the delete instead of waiting.
+  fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 test('the generated config serves the console provider on loopback with a route per model', () => {
