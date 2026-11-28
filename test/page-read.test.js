@@ -105,7 +105,8 @@ test('the reader is offered the controls the reviewer already named, not points'
   const withFindings = pageRead.pageReadPrompt({ goal: 'go to youtube', stepName: 'Open the browser', findings });
   assert.match(withFindings.system, /never guess a point for a control that is already named/);
   assert.match(withFindings.user, /Controls the vision reviewer already found/);
-  assert.match(withFindings.user, /“Work” at \(0\.50,0\.42\) seen 2×/);
+  assert.match(withFindings.user, /“Work” at 50% across, 42% down, seen 2×/);
+  assert.match(withFindings.user, /fractions of the frame \(0–100% across and down\), not screen pixels/);
   assert.match(withFindings.user, /A Chrome profile chooser covers the page\./);
   assert.match(withFindings.user, /choose the Work profile/);
 
@@ -137,7 +138,7 @@ test('a between-step reading passes the findings to the model', async () => {
     },
   });
   assert.equal(result.ok, true);
-  assert.match(String(prompts[0][1].content), /“Save” at \(0\.75,0\.12\) seen 2×/);
+  assert.match(String(prompts[0][1].content), /“Save” at 75% across, 12% down, seen 2×/);
 });
 
 /* -------------------------------------------------------------- engine wiring */
