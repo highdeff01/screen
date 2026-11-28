@@ -258,6 +258,94 @@ test('a run hands the reviewer’s finding to the page reader after a step', asy
   }
 });
 
+test('a reading one frame behind the session is passed on, and says which frame it describes', async () => {
+  const d = resetDb();
+  const wf = typeWorkflow('wf_page_read_lag');
+  d.workflows = [wf];
+  const seen = [];
+  const { probe } = probeWith();
+  probe.pageRead = async ({ step, findings }) => {
+    seen.push({ step: step.name, findings });
+    return { ok: true, reading: pageRead.parsePageRead(JSON.stringify(neutral())) };
+  };
+  findingsSource.setFindingsSource((options) =>
+    findingsSource.reviewerFindings({
+      review: { seq: 3, at: null, summary: 'Notepad is open with an empty document.', next: 'type the note', labels: [] },
+      elements: [{ label: 'Untitled - Notepad', x: 0.05, y: 0.02, w: 0.4, h: 0.05, seen: 2 }],
+      frameSeq: 4,
+      ...options,
+    })
+  );
+  try {
+    const run = engine.createRun(wf, { dryRun: false, probe, repair: false, aiReplan: false });
+    const done = await settle(run.id);
+    assert.equal(done.status, 'passed');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].findings.behind, 1, 'the reading is placed against the frame the reader is on');
+    assert.equal(seen[0].findings.liveSeq, 4);
+    assert.match(findingsSource.findingsBrief(seen[0].findings), /frame #3, 1 frame behind #4/);
+  } finally {
+    findingsSource.setFindingsSource(null);
+  }
+});
+
+test('a reading from a frame the run has already left is not offered to the page reader', async () => {
+  const d = resetDb();
+  const wf = typeWorkflow('wf_page_read_stale');
+  d.workflows = [wf];
+  const seen = [];
+  const { probe } = probeWith();
+  probe.pageRead = async ({ step, findings }) => {
+    seen.push({ step: step.name, findings });
+    return { ok: true, reading: pageRead.parsePageRead(JSON.stringify(neutral())) };
+  };
+  // The session has moved on to frame 30; the newest reading is from frame 2.
+  findingsSource.setFindingsSource((options) =>
+    findingsSource.reviewerFindings({
+      review: { seq: 2, at: null, summary: 'A sign-in wall is in front.', next: 'sign in', labels: [] },
+      elements: [],
+      frameSeq: 30,
+      ...options,
+    })
+  );
+  try {
+    const run = engine.createRun(wf, { dryRun: false, probe, repair: false, aiReplan: false });
+    const done = await settle(run.id);
+    assert.equal(done.status, 'passed');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].findings, null, 'a reading 28 frames behind is not this screen');
+  } finally {
+    findingsSource.setFindingsSource(null);
+  }
+});
+
+test('the desktop read carries the session reading, dropped when its frame is too far behind', async () => {
+  const automation = await load('server/automation.js');
+  findingsSource.setFindingsSource((options) =>
+    findingsSource.reviewerFindings({
+      review: { seq: 9, at: null, summary: 'A save dialog is open.', next: 'click Save', labels: [] },
+      elements: [{ label: 'Save', x: 0.7, y: 0.1, w: 0.1, h: 0.04, seen: 3 }],
+      frameSeq: 9,
+      ...options,
+    })
+  );
+  try {
+    const current = automation.screenReading();
+    assert.equal(current.behind, 0);
+    assert.equal(current.summary, 'A save dialog is open.');
+    assert.deepEqual(current.labels.map((label) => label.text), ['Save']);
+
+    const behind = automation.screenReading({ frameSeq: 12 });
+    assert.equal(behind.behind, findingsSource.REVIEW_MAX_LAG);
+    assert.match(findingsSource.findingsBrief(behind), /frame #9, 3 frames behind #12/);
+
+    assert.equal(automation.screenReading({ frameSeq: 13 }), null, 'four frames behind is another screen');
+    assert.equal(automation.screenReading({ review: { seq: 1, at: null, summary: 'An old dialog.' }, frameSeq: 9 }), null);
+  } finally {
+    findingsSource.setFindingsSource(null);
+  }
+});
+
 test('an input with no window is unblocked by the screen and retried once', async () => {
   const d = resetDb();
   const wf = typeWorkflow('wf_page_read_unblock');

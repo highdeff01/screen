@@ -2917,7 +2917,7 @@ Write-Output ('downloaded ' + $item.Length + ' bytes')`;
  * the reading names its frame and how far behind the current one that is, and a
  * reading that cannot be placed is not passed off as the current screen.
  */
-function reviewerReading({ review = null, frameSeq = null, maxLag = undefined } = {}) {
+export function screenReading({ review = null, frameSeq = null, maxLag = undefined } = {}) {
   const options = {};
   if (review) options.review = review;
   if (frameSeq !== null && frameSeq !== undefined) options.frameSeq = frameSeq;
@@ -2942,7 +2942,7 @@ function reviewerReading({ review = null, frameSeq = null, maxLag = undefined } 
  * is dropped when it is more than REVIEW_MAX_LAG frames behind.
  */
 export async function readScreenContext({ review = null, frameSeq = null, maxLag = undefined } = {}) {
-  const reading = reviewerReading({ review, frameSeq, maxLag });
+  const reading = screenReading({ review, frameSeq, maxLag });
   const screen = await probeScreen();
   return reading ? { ...screen, reading } : { ...screen, reading: null };
 }

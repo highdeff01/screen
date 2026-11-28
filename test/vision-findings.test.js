@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FINDINGS_MAX_AGE_MS,
+  REVIEW_MAX_LAG,
   currentFindings,
   findingsBrief,
   reviewerFindings,
@@ -91,6 +92,31 @@ test('the brief says which frame, how old, what was seen and what the reviewer s
   assert.equal(findingsBrief(null), '', 'no reading is no section');
   const empty = findingsBrief(reviewerFindings({ review: reading({ summary: '' }), elements: [{ label: '', x: 0, y: 0 }] }));
   assert.equal(empty, '');
+});
+
+test('a reading is placed against the frame being read, and dropped when that frame has moved on', () => {
+  const onThisFrame = reviewerFindings({ review: reading(), elements, nowMs: 10_500, frameSeq: 7 });
+  assert.equal(onThisFrame.behind, 0);
+  assert.equal(onThisFrame.liveSeq, 7);
+  assert.match(findingsBrief(onThisFrame), /frame #7, the current frame/);
+
+  const justBehind = reviewerFindings({ review: reading(), elements, nowMs: 10_500, frameSeq: 10 });
+  assert.equal(justBehind.behind, REVIEW_MAX_LAG, 'the same lag live control allows');
+  const brief = findingsBrief(justBehind);
+  assert.match(brief, /frame #7, 3 frames behind #10/);
+  assert.doesNotMatch(brief, /the current frame/, 'a reading three frames back is not called current');
+
+  assert.equal(
+    reviewerFindings({ review: reading(), elements, nowMs: 10_500, frameSeq: REVIEW_MAX_LAG + 8 }),
+    null,
+    'past the lag the screen has moved and the reading is dropped'
+  );
+  // A reading with no frame number cannot be placed in time: its summary is not
+  // offered as the current screen, while the labels the engine tracks stay.
+  const unplaceable = reviewerFindings({ review: reading({ seq: null, labels: [] }), elements, nowMs: 10_500, frameSeq: 7 });
+  assert.equal(unplaceable.summary, '');
+  assert.equal(unplaceable.next, '');
+  assert.deepEqual(unplaceable.labels.map((label) => label.text), ['Save', 'Cancel']);
 });
 
 test('a fresh reading with no labels still says what it saw, without inventing a control', () => {
