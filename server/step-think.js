@@ -31,6 +31,7 @@
  */
 import { db, persist, now, uid } from './store.js';
 import { captureScreenSignature, readFocusedElement, readScreenContext } from './automation.js';
+import { findingsBrief } from './vision-findings.js';
 import { signatureHash } from './visual.js';
 import { chat, parseJsonLoose } from './llm.js';
 import { gateDecision } from './gate.js';
@@ -669,13 +670,16 @@ export function runThinkOnce(step, {
 /* ---------------- the live loop ---------------- */
 
 async function observeDesktop({ budget, previousHash = null } = {}) {
-  const out = { foreground: null, windows: [], focused: null, elements: [], at: now() };
+  const out = { foreground: null, windows: [], focused: null, elements: [], reading: null, at: now() };
   if (!budget?.overview) return out;
   try {
     const screen = await readScreenContext();
     if (screen && !screen.error) {
       out.foreground = screen.foreground || null;
       out.windows = Array.isArray(screen.windows) ? screen.windows : [];
+      // The reviewer's labels and summary for this screen, already dropped by
+      // the shared rule when its frame is too far behind to be current.
+      out.reading = screen.reading || null;
     }
   } catch {
     // A failed read is recorded by the caller as an unavailable observation.
@@ -729,6 +733,13 @@ async function askThinkModel({ ask, goal, step, observation, choices, budget }) 
     `Goal: ${text(goal, 800) || 'not stated'}`,
     `Step that is running: ${step.type}: ${step.name}`,
     `Window in front: ${observation.foreground?.title || 'unknown'}${observation.foreground?.process ? ` (${observation.foreground.process})` : ''}`,
+    ...(observation.reading
+      ? [
+          findingsBrief(observation.reading, {
+            lead: 'Controls the vision reviewer already named on this screen (use the exact label instead of guessing a point)',
+          }),
+        ]
+      : []),
     `Focused control: ${observation.focused ? `${observation.focused.controlType || 'control'} “${observation.focused.name || ''}”, editable=${observation.focused.editable}` : 'not read'}`,
     `Perception budget: ${budget.pixels}px frame, ${budget.elements} element(s)`,
     `Candidates (each was already pre-tested against the screen):\n${list}`,

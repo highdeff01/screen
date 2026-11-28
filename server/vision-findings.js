@@ -19,6 +19,15 @@
 export const FINDINGS_MAX_LABELS = 12;
 /** Older than this and a reading describes a screen the run has already left. */
 export const FINDINGS_MAX_AGE_MS = 150000;
+/**
+ * How far behind the frame being read a reading may be before it is dropped.
+ *
+ * The same number live control uses, defined here so both paths cannot drift:
+ * the reviewer reads changed frames on a gap, so its newest reading is normally
+ * a frame or two behind the one a step is judged against. Past that the screen
+ * has moved and a summary quoted as current is worse than no summary.
+ */
+export const REVIEW_MAX_LAG = 3;
 
 const clean = (value, limit) =>
   String(value ?? '')
@@ -56,6 +65,8 @@ export function reviewerFindings({
   nowMs = Date.now(),
   maxAgeMs = FINDINGS_MAX_AGE_MS,
   maxLabels = FINDINGS_MAX_LABELS,
+  frameSeq = null,
+  maxLag = REVIEW_MAX_LAG,
 } = {}) {
   const summary = clean(review?.summary, 400);
   const next = clean(review?.next, 300);
@@ -89,12 +100,26 @@ export function reviewerFindings({
   const ageMs = Number.isFinite(readAt) ? Math.max(0, Number(nowMs) - readAt) : null;
   if (ageMs !== null && ageMs > Math.max(0, Number(maxAgeMs) || 0)) return null;
   const seq = Number(review?.seq);
+  const readSeq = Number.isFinite(seq) && seq > 0 ? Math.round(seq) : null;
+  const live = Math.round(Number(frameSeq));
+  const liveSeq = Number.isFinite(live) && live > 0 ? live : null;
+  // Frame provenance, not just age: a reading whose frame the caller can prove
+  // is behind the frame being read is not about this screen any more. A summary
+  // with no frame number cannot be placed in time at all, so it is dropped too;
+  // the labels are kept because the engine tracks those live.
+  const behind = readSeq !== null && liveSeq !== null ? Math.max(0, liveSeq - readSeq) : null;
+  if (behind !== null && behind > Math.max(0, Number(maxLag) || 0)) return null;
+  let current = summary;
+  if (summary && readSeq === null && liveSeq !== null) current = '';
+  if (!labels.length && !current) return null;
   return {
-    seq: Number.isFinite(seq) && seq > 0 ? Math.round(seq) : null,
+    seq: readSeq,
+    liveSeq,
+    behind,
     at,
     ageMs,
-    summary,
-    next,
+    summary: current,
+    next: current ? next : '',
     labels,
   };
 }
@@ -136,7 +161,19 @@ export function findingsBrief(
   const summary = clean(findings.summary, 400);
   if (!labels.length && !summary) return '';
   const age = Number.isFinite(findings.ageMs) ? Math.round(findings.ageMs / 1000) : null;
-  const when = [findings.seq ? `frame #${findings.seq}` : '', age === null ? '' : age < 1 ? 'read just now' : `read ${age} s ago`]
+  const behind = Number.isFinite(findings.behind) ? Number(findings.behind) : null;
+  const liveSeq = Number(findings.liveSeq) > 0 ? Math.round(Number(findings.liveSeq)) : null;
+  // Which frame the reading describes, and how far that is from the one being
+  // read now, in the same words live control uses. “Current” is only claimed
+  // when the frames are the same one.
+  const where = findings.seq
+    ? behind === 0
+      ? `frame #${findings.seq}, the current frame`
+      : behind !== null && liveSeq
+        ? `frame #${findings.seq}, ${behind} frame${behind === 1 ? '' : 's'} behind #${liveSeq}`
+        : `frame #${findings.seq}`
+    : '';
+  const when = [where, age === null ? '' : age < 1 ? 'read just now' : `read ${age} s ago`]
     .filter(Boolean)
     .join(', ');
   const parts = [

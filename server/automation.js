@@ -13,6 +13,7 @@ import { anchorWindowFor, hasWindowPoint, isWindowRelative, resolveWindowRelativ
 import { lineInk, matchOcrLine, ocrLineAnchor, ocrLines, ocrScreenPoint } from './ocr-locate.js';
 import { decidePreview, describeSurroundings } from './step-context.js';
 import { judgeMode, judgeTargetFor, mergeJudgement, recordJudgement, windowFacts } from './judgement.js';
+import { currentFindings } from './vision-findings.js';
 import {
   catalogEntry,
   discoverInstallerUrls,
@@ -2911,11 +2912,42 @@ Write-Output ('downloaded ' + $item.Length + ' bytes')`;
 }
 
 /**
+ * The reviewer's reading of the screen a caller is about, or nothing when its
+ * frame is too far behind the one being read. One rule for the whole console:
+ * the reading names its frame and how far behind the current one that is, and a
+ * reading that cannot be placed is not passed off as the current screen.
+ */
+function reviewerReading({ review = null, frameSeq = null, maxLag = undefined } = {}) {
+  const options = {};
+  if (review) options.review = review;
+  if (frameSeq !== null && frameSeq !== undefined) options.frameSeq = frameSeq;
+  if (maxLag !== undefined) options.maxLag = maxLag;
+  try {
+    return currentFindings(options) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Foreground plus the visible top-level windows (including dialogs) in one
  * call, so a step can be judged against the state that is really on screen
  * instead of a single window title.
+ *
+ * `reading` carries what the session reviewer last named on that screen — its
+ * labels and summary, with the frame they came from — so a prompt built from
+ * this read can use controls the console has already seen instead of guessing.
+ * A caller judging a particular frame passes it as `frameSeq` (and the reading
+ * of it as `review`); without that the session's newest reading is used, and it
+ * is dropped when it is more than REVIEW_MAX_LAG frames behind.
  */
-export async function readScreenContext() {
+export async function readScreenContext({ review = null, frameSeq = null, maxLag = undefined } = {}) {
+  const reading = reviewerReading({ review, frameSeq, maxLag });
+  const screen = await probeScreen();
+  return reading ? { ...screen, reading } : { ...screen, reading: null };
+}
+
+async function probeScreen() {
   const empty = { foreground: { title: '', process: '', className: '', handle: 0 }, windows: [], app: null };
   if (!IS_WINDOWS) return empty;
   const script = `${BASE_PRELUDE}

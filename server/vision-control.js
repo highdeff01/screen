@@ -42,6 +42,7 @@ import { executeStep, runPowerShell } from './automation.js';
 import { vision } from './vision-engine.js';
 import { visionReview } from './vision-review.js';
 import { visionBus } from './vision-bus.js';
+import { REVIEW_MAX_LAG } from './vision-findings.js';
 import { logActivity } from './store.js';
 
 export const MAX_STEPS = 40;
@@ -134,7 +135,7 @@ export function describeAction(action) {
  * describes a screen that has already moved: a dialog the model was told is open
  * may have closed, and a summary quoted as current is worse than no summary.
  */
-export const MAX_REVIEW_LAG = 3;
+export const MAX_REVIEW_LAG = REVIEW_MAX_LAG;
 
 /**
  * The reviewer's reading as one line that says which frame it describes and how

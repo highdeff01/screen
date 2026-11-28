@@ -2120,22 +2120,37 @@ function storePageReadEvidence(run, step, result) {
  * on the vision agent: a reading that is missing or broken leaves the prompt
  * without labels and the step is read from pixels exactly as before.
  */
-function readFindings() {
+function readFindings({ review = null, frameSeq = null, maxLag = undefined } = {}) {
+  // Only what the caller proved: a review of the frame being read, or the frame
+  // that read is about. Unset options leave the session's own accounting in
+  // place, which already drops a reading too far behind the current frame.
+  const options = {};
+  if (review) options.review = review;
+  if (frameSeq !== null && frameSeq !== undefined) options.frameSeq = frameSeq;
+  if (maxLag !== undefined) options.maxLag = maxLag;
   try {
-    return currentFindings();
+    return currentFindings(options);
   } catch {
     return null;
   }
 }
 
-async function takePageReading(run, step, workflow, probe = null, { enforceCap = true, shot = null } = {}) {
+async function takePageReading(
+  run,
+  step,
+  workflow,
+  probe = null,
+  { enforceCap = true, shot = null, review = null, frameSeq = null } = {}
+) {
   if (run.dryRun || run.shadow) return null;
   if (probe && typeof probe.pageRead !== 'function') return null;
   const cfg = pageReadSettings(run);
   if (!cfg.enabled) return null;
   if (enforceCap && !shouldReadPage(step, { reads: (run.pageReads || []).length, settings: cfg })) return null;
   try {
-    const findings = readFindings();
+    // The reader is told what the session reviewer named on the frame it is
+    // about, under the same frame-provenance rule live control uses.
+    const findings = readFindings({ review, frameSeq });
     const result = probe?.pageRead
       ? await probe.pageRead({ run, step, workflow, settings: cfg, findings })
       : await readPage({
@@ -2235,8 +2250,15 @@ function insertImpliedStep(run, step, reading, cfg, { followCursor = false } = {
   return fresh;
 }
 
-async function applyPageReading(run, step, workflow, probe = null, shot = null, { followCursor = false } = {}) {
-  const taken = await takePageReading(run, step, workflow, probe, { shot });
+async function applyPageReading(
+  run,
+  step,
+  workflow,
+  probe = null,
+  shot = null,
+  { followCursor = false, review = null, frameSeq = null } = {}
+) {
+  const taken = await takePageReading(run, step, workflow, probe, { shot, review, frameSeq });
   if (!taken) return null;
   const inserted = insertImpliedStep(run, step, taken.reading, taken.cfg, { followCursor });
   const entry = recordPageReading(run, step, taken, { inserted: inserted?.name || null });
@@ -2245,6 +2267,12 @@ async function applyPageReading(run, step, workflow, probe = null, shot = null, 
 }
 
 async function readPageAfterStep(run, step, workflow, probe = null, frame = null) {
+  // A frame that carries the reviewer's own reading of itself is the best
+  // evidence there is: same frame, no lag. Otherwise the reading is the
+  // session's newest, placed against the frame this read is about — and dropped
+  // by the shared rule when it is too far behind it to still be this screen.
+  const review = frame?.review || null;
+  const frameSeq = Number(frame?.seq) || (review ? Number(review.seq) || null : null);
   // A live read is judged on the frame taken with the step, so the reading no
   // longer blocks the next action. A probe keeps its own timing.
   if (!probe) {
@@ -2259,7 +2287,7 @@ async function readPageAfterStep(run, step, workflow, probe = null, frame = null
     if (!shot) return null;
     enqueueFrameJob(run.id, {
       kind: 'page-read',
-      run: () => applyPageReading(run, step, workflow, null, shot, { followCursor: true }),
+      run: () => applyPageReading(run, step, workflow, null, shot, { followCursor: true, review, frameSeq }),
       onBlind: (reason) => {
         run.pageReadSkips = [
           ...(run.pageReadSkips || []),
@@ -2269,7 +2297,7 @@ async function readPageAfterStep(run, step, workflow, probe = null, frame = null
     });
     return null;
   }
-  return applyPageReading(run, step, workflow, probe, frame);
+  return applyPageReading(run, step, workflow, probe, frame, { review, frameSeq });
 }
 
 /**

@@ -263,12 +263,17 @@ export function createVisionReviewer({
    */
   function findings(options = {}) {
     let elements = [];
+    // The frame the engine holds now, so a reading can be dropped as stale by
+    // its frame number instead of being quoted as the current screen.
+    let frameSeq = null;
     try {
-      elements = liveState().elements || [];
+      const live = liveState() || {};
+      elements = live.elements || [];
+      frameSeq = live.current?.seq ?? null;
     } catch {
       elements = [];
     }
-    return reviewerFindings({ review: lastReview, elements, ...options });
+    return reviewerFindings({ review: lastReview, elements, frameSeq, ...options });
   }
 
   function state() {
