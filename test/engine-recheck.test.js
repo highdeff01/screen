@@ -173,3 +173,22 @@ test('continue-after passes completed steps through and runs only the remainder'
   assert.equal(probe.executed.filter((type) => type === 'type').length, 1, 'the completed typing was not repeated');
   assert.match(JSON.stringify(retry.log || []), /Passed through/);
 });
+
+test('a run the recheck promotes to passed records the verdict again', async () => {
+  const d = resetDb();
+  const wf = workflow('wf_recheck_verdict');
+  d.workflows = [wf];
+  const probe = stubProbe();
+
+  const run = engine.createRun(wf, { dryRun: false, probe, repair: false, aiReplan: false });
+  const first = await settle(run.id);
+  assert.equal(first.steps[1].status, 'failed', 'the wait timed out, so the run ended open');
+  assert.notEqual(first.goalCheck?.status, 'complete', 'the failed run did not claim the goal');
+  const beforeAt = first.goalCheck?.at ?? null;
+
+  const rechecked = await engine.recheckRun(first.id, { probe });
+  assert.equal(rechecked.status, 'passed', 'the recheck promoted the run');
+  assert.equal(rechecked.goalCheck?.status, 'complete', 'the stored verdict describes the run that ended here');
+  assert.equal(rechecked.goalCheck?.complete, true);
+  assert.notEqual(rechecked.goalCheck?.at, beforeAt, 'and it was recorded after the promotion, not before it');
+});

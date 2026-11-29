@@ -338,7 +338,15 @@ export function checkGoal({
   else if (failedCommand || failedSteps.length || String(run?.status || '') === 'failed') complete = false;
   else if (skipped) complete = null;
   else if (typeof command?.complete === 'boolean') complete = command.complete;
-  else if (settledRun) complete = run.status === 'passed' && run.presenter?.summary?.goalMet !== false;
+  else if (settledRun) {
+    // A pending recheck can promote a still-failing run to passed after the
+    // presenter sealed its summary; that summary then says “goal not met” about
+    // the run that was open, and the recheck's own fresh reads are the newer
+    // evidence. A promoted run is judged by them, not by the stale line.
+    const presenterSuperseded =
+      run.status === 'passed' && run.recovered && String(run.recheck?.status || '') === 'resolved';
+    complete = run.status === 'passed' && (presenterSuperseded || run.presenter?.summary?.goalMet !== false);
+  }
   // A screen read shows what could be done next, never that it was done: a
   // visible Save button is not a saved form.
   else if (allowInference && trigger === 'command' && checked.length && !uncovered.length && evidence) complete = true;

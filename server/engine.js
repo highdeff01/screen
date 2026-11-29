@@ -4202,12 +4202,15 @@ async function executeRun(runId) {
   // It is recorded after every status decision — a run whose steps all passed
   // can still be sent to review just above — so the check describes how the run
   // actually ended instead of calling a run complete that ends in review.
-  try {
-    checkRunGoal(run, { goal: workflowGoal(workflow, run) });
-    persist();
-  } catch {
-    // Advisory, like every other goal check.
-  }
+  const recordVerdictGoal = () => {
+    try {
+      checkRunGoal(run, { goal: workflowGoal(workflow, run) });
+      persist();
+    } catch {
+      // Advisory, like every other goal check.
+    }
+  };
+  recordVerdictGoal();
   // Decide after follow-up and goal verification, so a run whose commands all
   // passed but whose goal was not proved still gets an evidence-gathering pass.
   if (!run.dryRun && !run.shadow && ['failed', 'needs_review'].includes(run.status)) {
@@ -4296,6 +4299,12 @@ async function executeRun(runId) {
   } catch (err) {
     pushLog(run, 'warn', `Hand-off draft could not be built: ${err.message}`);
   }
+
+  // The automatic recheck and the hand-off both run after that verdict: a recheck
+  // can promote the run to passed, and the hand-off settles the desk the goal
+  // described. Record the check once more so the stored verdict describes the
+  // run that ended here, not the one that was about to be rechecked.
+  recordVerdictGoal();
 
   if (runFinishedHook) {
     Promise.resolve(runFinishedHook(run)).catch((err) => {
@@ -4601,6 +4610,13 @@ export async function recheckRun(id, { continueAfter = null, probe = null } = {}
         summary.unresolved.length ? 'warn' : 'info',
         `Recheck ${String(summary.status).replace('_', ' ')}: ${summary.resolved.length} step(s) passed, ${summary.unresolved.length} still open, ${summary.needsRun.length} need a real re-run${summary.tasks.length ? `; ${summary.tasks.length} task(s) assigned` : ''}${run.screenReviewUnresolved ? '; the automatic screen check still does not match, so the run stays in review' : ''}.`
       );
+    }
+    // The verdict was written before this recheck ran; a run it just promoted
+    // must not keep the check that described it as still open.
+    try {
+      checkRunGoal(run, { goal: workflowGoal(workflow, run) });
+    } catch {
+      // Advisory, like every other goal check.
     }
     persist();
     const remaining = (run.steps || []).filter((step) => !['passed', 'skipped', 'superseded'].includes(step.status));
