@@ -46,6 +46,34 @@ const SUPPORTED_VERB =
 const UNSUPPORTED_VERB =
   /\b(?:save|install|download|uninstall|play|watch|search|copy|paste|select all|drag|scroll|record|extract|upload|attach|print|close)\b/i;
 
+// Words that carry no target of their own: they can sit in an instruction
+// without naming anything the parser failed to read.
+const FILLER_WORDS = new Set([
+  'the', 'a', 'an', 'and', 'then', 'next', 'after', 'afterwards', 'that', 'please',
+  'to', 'for', 'with', 'in', 'into', 'on', 'inside', 'at', 'of', 'it', 'its', 'my',
+  'now', 'also', 'just', 'there', 'this', 'go', 'navigate', 'press', 'send', 'up', 'down', 'again',
+]);
+
+/** What is left of an instruction once the spans the parser recognized are blanked. */
+function unassignedClauses(text, recognized) {
+  const blank = String(text).split('');
+  const blankOut = (entry) => {
+    const value = typeof entry === 'string' ? entry : entry?.[0];
+    if (!value) return;
+    let from = 0;
+    while (from <= text.length) {
+      const at = text.indexOf(value, from);
+      if (at < 0) return;
+      for (let index = at; index < at + value.length; index += 1) blank[index] = ' ';
+      from = at + value.length;
+    }
+  };
+  for (const entry of recognized) blankOut(entry);
+  return (blank.join('').toLowerCase().match(/[a-z0-9][\w'’-]*/g) || []).filter(
+    (word) => !FILLER_WORDS.has(word)
+  );
+}
+
 const VARIABLE_TEXT = {
   answer: 'extractedText',
   response: 'extractedText',
@@ -157,6 +185,23 @@ export function parseDirective(instruction) {
 
   if (!actions.length) return null;
   if (!SUPPORTED_VERB.test(text)) return null;
+  // A directive is a whole reading of the instruction, not a partial one. When a
+  // clause names something the parser could not assign — “chrome dan go to
+  // youtube type diamond lattice” names an app and a destination that came back
+  // as neither — the instruction belongs to the planner, which can read all of
+  // it. A half-parsed plan that wins the race is worse than no directive at all.
+  const leftover = unassignedClauses(text, [
+    openMatch,
+    inMatch,
+    quoted,
+    loose,
+    urlMatch,
+    waitMatch,
+    clickMatch,
+    ...keys,
+    ...(text.match(/\b(?:screenshot|capture|screen|check|verify)\b/gi) || []),
+  ]);
+  if (leftover.length) return null;
   // "open notepad" alone is still a usable directive; "type hi" without an app
   // is a usable directive too, but the destination is recorded as missing.
   const executors = actions.filter((action) => action.kind !== 'app');

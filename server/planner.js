@@ -466,6 +466,12 @@ function replaceNotepad(step, app) {
   return changed;
 }
 
+/** Did the operator ask to reach a place, by URL or by name? */
+function asksForDestination(goal) {
+  const text = String(goal || '');
+  return /https?:\/\//i.test(text) || /\b(?:go|navigate|browse|visit)\s+to\b/i.test(text);
+}
+
 /**
  * Small models fall back to Notepad from their training examples. If the goal
  * never says Notepad, replace that substitution with the app the user named.
@@ -690,7 +696,11 @@ export function alignPlanToGoal(steps, goal, context = {}) {
       corrected = true;
     }
   }
-  if (!/https?:\/\//i.test(String(goal || '')) && app?.window) {
+  // A goal that asks to reach a place keeps its navigation step even when it is
+  // not spelled as a URL: “go to youtube” names a destination, and the plan's
+  // openUrl is the only step that goes there. The step is dropped only for a
+  // goal that never asked to go anywhere, where an invented URL is noise.
+  if (!asksForDestination(goal) && app?.window) {
     for (let i = steps.length - 1; i >= 0; i--) {
       if (steps[i].type === 'openUrl') {
         steps.splice(i, 1);

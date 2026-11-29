@@ -1,14 +1,31 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
+// The planner reads and writes the console's data dir, so it gets its own.
 const root = process.cwd();
+const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-step-plan-'));
+process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
+
+const store = await load('server/store.js');
 const stepPlan = await load('server/step-plan.js');
 const screenReview = await load('server/screen-review.js');
 const judgement = await load('server/judgement.js');
 const planner = await load('server/planner.js');
+
+after(() => {
+  try {
+    store.flush();
+  } finally {
+    process.chdir(root);
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
 
 test('an explicit instruction becomes steps instead of a template', () => {
   const parsed = stepPlan.parseDirective('type hi in notepad');
@@ -32,6 +49,75 @@ test('open … and type … is one directive, unsupported work stays with the pl
 
   assert.equal(stepPlan.parseDirective('open chrome, download vlc and install it'), null);
   assert.equal(stepPlan.parseDirective('a long description of a workflow that should be planned by the model with history and screenshots'), null);
+});
+
+test('a directive that leaves clauses unassigned lets the model plan the whole goal', async () => {
+  const goal = 'chrome dan go to youtube type diamond lattice';
+  // The parser can read the input but not the app ("chrome dan") or the site
+  // ("youtube" is not a URL), so it must not answer with the two steps it did
+  // understand: that plan won the race against the model and the run never
+  // navigated anywhere.
+  assert.equal(stepPlan.parseDirective(goal), null, 'no partial directive claims this goal');
+  const local = planner.heuristicPlan(goal, {});
+  assert.equal(
+    local.some((step) => step.type === 'openUrl'),
+    false,
+    'the local planner has no navigation step to offer for this goal'
+  );
+
+  // A model that answers with the sequence the goal actually describes.
+  const answer = {
+    steps: [
+      { type: 'launchApp', name: 'Open Chrome', params: { target: 'chrome.exe' }, timeoutMs: 20000 },
+      { type: 'wait', name: 'Wait for Chrome', params: { ms: 1500 }, timeoutMs: 5000 },
+      { type: 'openUrl', name: 'Open YouTube', params: { url: 'https://www.youtube.com/' }, timeoutMs: 20000 },
+      { type: 'wait', name: 'Wait for the page', params: { ms: 2000 }, timeoutMs: 5000 },
+      {
+        type: 'type',
+        name: 'Type the search',
+        params: { text: 'diamond lattice', foreground: 'Chrome' },
+        timeoutMs: 10000,
+      },
+      { type: 'screenshot', name: 'Screen check', params: { caption: 'after typing' }, timeoutMs: 15000 },
+    ],
+  };
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: { content: JSON.stringify(answer) } }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const d = store.db();
+  const before = { ...d.settings };
+  d.settings.endpoint = `http://127.0.0.1:${port}/api/chat`;
+  d.settings.chatPath = '/api/chat';
+  d.settings.apiStyle = 'ollama';
+  d.settings.gatewayEnabled = false;
+  d.settings.model = 'test-planner';
+  try {
+    const plan = await planner.planSteps(goal, null, { isAppRunning: () => false });
+
+    assert.equal(plan.source, 'ai', 'the model planned it; the half-parsed directive did not');
+    const types = plan.steps.map((step) => step.type);
+    const url = plan.steps.find((step) => step.type === 'openUrl');
+    assert.ok(url, `the plan navigates: ${types.join(' -> ')}`);
+    assert.match(url.params.url, /youtube/i);
+    const typed = plan.steps.find((step) => step.type === 'type');
+    assert.equal(typed?.params?.text, 'diamond lattice', 'the input survives the model plan');
+    assert.ok(
+      types.indexOf('openUrl') < types.indexOf('type'),
+      'the page is opened before anything is typed into it'
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    Object.assign(d.settings, before);
+  }
 });
 
 test('the local heuristic keeps the requested input', () => {
