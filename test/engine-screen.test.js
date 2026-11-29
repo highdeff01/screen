@@ -204,6 +204,39 @@ async function clickRun({ id, clickPoint }) {
   return { finished: await settle(run.id), d };
 }
 
+test('typing text that is already present passes without a named window guard', async () => {
+  const d = resetDb();
+  const workflow = {
+    id: 'wf_engine_screen_unguarded_type',
+    name: 'Engine screen unguarded type',
+    description: 'Type the same text wherever it lands.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'stop', maxRetries: 0 },
+    // `foreground: true` is the workflow's "the window this run opened" form: it
+    // authorises the typing but names no title to search.
+    steps: [
+      { id: 'stp_same_anywhere', type: 'type', name: 'Type the same text', params: { text: 'same text', foreground: true }, timeoutMs: 8000 },
+    ],
+  };
+  d.workflows = [workflow];
+
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    probe: {
+      ...probe({ focused: { found: false }, output: 'typed' }),
+      // The perceived window is the only scope this step can be searched in.
+      readForegroundWindow: async () => ({ title: 'probe.txt - Notepad' }),
+      readWindowText: async ({ title } = {}) => ({ text: title === 'probe.txt - Notepad' ? 'first line' + String.fromCharCode(10) + 'same text' : '' }),
+      findUiElement: async () => ({ found: false }),
+    },
+  });
+  const finished = await settle(run.id);
+  const step = finished.steps[0];
+  assert.equal(step.status, 'passed');
+  assert.equal(finished.status, 'passed');
+  assert.equal(step.verification?.corroborated, 'the text is already present in the window');
+});
+
 test('a click that ticks a small control counts as a change where it landed', async () => {
   // Cell (col 16, row 8) is about x 960–1020, y 480–540 on a 1920×1080 desktop.
   const { finished } = await clickRun({ id: 'checkbox_hit', clickPoint: { x: 1000, y: 500 } });

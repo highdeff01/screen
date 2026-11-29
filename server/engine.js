@@ -38,7 +38,7 @@ import { afterRunAutoRepair, autoRepairSettings, focusLevelFor, importanceOf, in
 import { checkStepMonitor } from './monitors.js';
 import { beginRunObservation, endRunObservation } from './app-observer.js';
 import { liveControl, probeLiveBackend, isPlatformRefusal } from './platform.js';
-import { actionRegion, expectsScreenChange, windowChecksFor, resumePlan, corroboratesNoChange, lookupWindowFor, screenChangeVerdict, clickLandedOnInput } from './step-effects.js';
+import { actionRegion, expectsScreenChange, windowChecksFor, resumePlan, corroboratesNoChange, screenChangeVerdict, clickLandedOnInput } from './step-effects.js';
 
 // Per-run adapters supplied by tests so the screen policy can run without a UI.
 const runProbes = new Map();
@@ -1832,7 +1832,24 @@ async function corroborateNoChange(step, checks, probe = null) {
   }
   let textFound = false;
   const text = String(step.params?.text || '').trim();
-  const window = lookupWindowFor({ step, focused });
+  // A guard is a window title. `foreground: true` says only “the window this run
+  // opened” and names none, so it is not a scope to search.
+  const declared = step.params?.foreground;
+  const guard = typeof declared === 'string' ? declared.trim() : '';
+  let window = guard || String(focused?.window || '').trim();
+  if (!window && step.type === 'type' && text) {
+    // The perceived window is the scope of last resort: typing lands in whatever
+    // is in front of the operator, so text already sitting there is the same
+    // proof a named guard would give.
+    try {
+      const foreground = probe?.readForegroundWindow
+        ? await probe.readForegroundWindow()
+        : await readForegroundWindow();
+      window = String(foreground?.title || '').trim();
+    } catch {
+      window = '';
+    }
+  }
   if (step.type === 'type' && text && (window || step.params?.foregroundHandle)) {
     // The free proof: read the window's own text and look for what was typed.
     // Accessible names cannot prove a paragraph; the document text can.
