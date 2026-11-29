@@ -184,11 +184,15 @@ test('a run the recheck promotes to passed records the verdict again', async () 
   const first = await settle(run.id);
   assert.equal(first.steps[1].status, 'failed', 'the wait timed out, so the run ended open');
   assert.notEqual(first.goalCheck?.status, 'complete', 'the failed run did not claim the goal');
-  const beforeAt = first.goalCheck?.at ?? null;
+  const beforeStatus = first.goalCheck?.status ?? null;
 
   const rechecked = await engine.recheckRun(first.id, { probe });
   assert.equal(rechecked.status, 'passed', 'the recheck promoted the run');
   assert.equal(rechecked.goalCheck?.status, 'complete', 'the stored verdict describes the run that ended here');
   assert.equal(rechecked.goalCheck?.complete, true);
-  assert.notEqual(rechecked.goalCheck?.at, beforeAt, 'and it was recorded after the promotion, not before it');
+  assert.equal(
+    rechecked.goalCheck?.previousStatus,
+    beforeStatus,
+    'the stored check replaced the pre-recheck one; it was not left behind'
+  );
 });
