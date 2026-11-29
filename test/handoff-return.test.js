@@ -255,6 +255,68 @@ test('a different window, or a different workflow, reads its own start screen', 
   }
 });
 
+test('a start label that is gone from the start window drops the remembered marker, so the next run reads again', async () => {
+  engine.forgetStartScreens();
+  try {
+    const calls = [];
+    const probe = reuseProbe({ calls, labels: PROFILE_LABELS });
+    const workflow = { id: 'wf_handoff_stale', handoff: HANDOFF };
+    const start = await engine.recordStartScreen({ id: 'run_s1', workflowId: 'wf_handoff_stale' }, workflow, { probe });
+    assert.equal(start.reused, false);
+    assert.equal(start.label, 'Open Settings to edit your profile.');
+    assert.ok(
+      engine.rememberedStartScreen('wf_handoff_stale', start.window),
+      'the first run left a marker the next run would reuse'
+    );
+
+    // The hand-off comes back to the recorded window, but its label is gone: the
+    // marker described a screen that is no longer there.
+    const run = { id: 'run_s1', workflowId: 'wf_handoff_stale', status: 'passed', startScreen: start };
+    const check = await engine.verifyHandoffReturn(run, reader({ found: false }));
+
+    assert.equal(check.ok, false);
+    assert.match(check.note, /is not visible in “Sightline Profile” any more/);
+    assert.match(check.note, /the remembered start marker was dropped/);
+    assert.equal(
+      engine.rememberedStartScreen('wf_handoff_stale', start.window),
+      null,
+      'the stale marker is forgotten'
+    );
+
+    // So the next run reads the screen instead of reusing the label it could not
+    // find, and records whatever that screen shows now.
+    calls.length = 0;
+    probe.state.labels = ['Sightline Profile', 'Your changes are saved.', 'Back'];
+    const next = await engine.recordStartScreen({ id: 'run_s2', workflowId: 'wf_handoff_stale' }, workflow, { probe });
+    assert.equal(next.reused, false, 'not reused');
+    assert.equal(next.label, 'Your changes are saved.', 'the screen is read again and the new marker is its own');
+    assert.deepEqual(calls, ['foreground', 'labels'], 'a window read and one OCR pass');
+  } finally {
+    engine.forgetStartScreens();
+  }
+});
+
+test('a hand-off that landed in another window keeps the marker: nothing yet says the label is gone', async () => {
+  engine.forgetStartScreens();
+  try {
+    const probe = reuseProbe({ labels: PROFILE_LABELS });
+    const workflow = { id: 'wf_handoff_elsewhere', handoff: HANDOFF };
+    const start = await engine.recordStartScreen({ id: 'run_e1', workflowId: 'wf_handoff_elsewhere' }, workflow, { probe });
+
+    const run = { id: 'run_e1', workflowId: 'wf_handoff_elsewhere', status: 'passed', startScreen: start };
+    const check = await engine.verifyHandoffReturn(run, reader({ title: 'Notepad — notes.txt' }));
+
+    assert.equal(check.ok, false);
+    assert.doesNotMatch(check.note, /remembered start marker was dropped/);
+    assert.ok(
+      engine.rememberedStartScreen('wf_handoff_elsewhere', start.window),
+      'a different foreground is not evidence about the start screen'
+    );
+  } finally {
+    engine.forgetStartScreens();
+  }
+});
+
 test('a start screen with no distinctive label is not remembered', async () => {
   engine.forgetStartScreens();
   try {

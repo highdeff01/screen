@@ -2433,6 +2433,19 @@ export function rememberStartScreen(workflowId, window, marker) {
   return key;
 }
 
+/**
+ * Forget the marker recorded for one workflow window.
+ *
+ * Called when the hand-off return check comes back to that window and cannot
+ * find the recorded label: the marker no longer describes the screen, so the
+ * next run must read it again instead of asserting a label that is gone.
+ */
+export function forgetStartScreen(workflowId, window) {
+  const key = startScreenKey(workflowId, window);
+  if (!key) return false;
+  return START_SCREEN_MEMORY.delete(key);
+}
+
 /** Forget every remembered marker (tests, and a workflow whose window changed). */
 export function forgetStartScreens() {
   START_SCREEN_MEMORY.clear();
@@ -2557,6 +2570,13 @@ export async function verifyHandoffReturn(
   }
   const labelFound = Boolean(read?.found) && labelStillVisible(read?.text, start.label);
   const ok = inStartWindow && labelFound;
+  // The recorded label is the marker a later run reuses to skip its OCR pass. It
+  // was read in this window and this window no longer shows it, so the marker is
+  // stale: drop it, and the next run reads the screen instead of asserting a
+  // label that is gone. Landing in another window says nothing about the label,
+  // so the marker stays for a restore that may still come back to it.
+  const droppedMarker = !ok && inStartWindow ? forgetStartScreen(run?.workflowId, start.window) : false;
+  const stale = `“${start.label}” is not visible in “${expectedWindow}” any more`;
   return {
     at: now(),
     ok,
@@ -2569,7 +2589,9 @@ export async function verifyHandoffReturn(
       ? `Back on the start screen: “${start.label}” is visible in “${expectedWindow}”.`
       : !inStartWindow
         ? `the foreground is “${foregroundTitle || 'unknown'}”, not the start window “${expectedWindow}”`
-        : `“${start.label}” is not visible in “${expectedWindow}” any more`,
+        : droppedMarker
+          ? `${stale}; the remembered start marker was dropped, so the next run reads this screen again`
+          : stale,
   };
 }
 
