@@ -5,7 +5,7 @@ import { planSteps, workflowGoal, normalizeStep, parseGoalIntent, addSuggestion 
 import { shadowTestPlan } from './shadow-test.js';
 import { buildWorkflowResearch, compactResearch } from './research.js';
 import { listShortcuts } from './shortcuts.js';
-import { firstAppStep, opensTargetBefore, launchAndWaitSteps } from './app-launch-hints.js';
+import { withLaunchPrerequisite } from './app-launch-hints.js';
 import { revisePlan, isTransientFailure } from './replan.js';
 import { readScreenContext } from './automation.js';
 import { currentFindings } from './vision-findings.js';
@@ -118,19 +118,9 @@ function repairStepsFor(target) {
  * window instead of starting a duplicate.
  */
 export function ensureLeadingFocusLaunch(steps) {
-  const out = cloneSteps(steps);
-  const found = firstAppStep(out);
-  if (!found) return out;
-  const { index, hint } = found;
-  if (opensTargetBefore(out, index, hint)) return out;
-  out[index].params = { ...(out[index].params || {}) };
-  if (!out[index].params.process && hint.process) out[index].params.process = hint.process;
-  out.splice(
-    index,
-    0,
-    ...launchAndWaitSteps(hint).map((step, offset) => normalizeStep(step, index + offset))
-  );
-  return out;
+  // The same splice planning makes, without the probe: this runs while a run is
+  // being created and must not wait on the desktop.
+  return withLaunchPrerequisite(steps, { prepare: normalizeStep }).steps;
 }
 
 function cloneSteps(steps) {

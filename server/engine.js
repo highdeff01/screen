@@ -68,7 +68,8 @@ import {
   shouldReadPage,
   capturePageFrame,
 } from './page-read.js';
-import { analyzeRun, writeRunNote, addSuggestion, suggestionsFor, planSteps, workflowGoal } from './planner.js';
+import { analyzeRun, writeRunNote, addSuggestion, suggestionsFor, planSteps, workflowGoal, appIsRunning } from './planner.js';
+import { launchPrerequisite, withLaunchPrerequisite } from './app-launch-hints.js';
 import { checkRunStep, checkRunGoal } from './goal-check.js';
 import { canRetry, recordRetryOutcome } from './retry-budget.js';
 import { catalogEntry, isInstalledAppWindow } from './app-install.js';
@@ -436,12 +437,6 @@ export function createRun(workflow, { trigger = 'manual', dryRun = null, agentRo
   // real launch prerequisite would only add steps and real-timer waits the
   // simulation cannot use. Injection stays for live runs, which never pass one.
   const preparedSteps = probe ? workflow.steps : ensureLeadingFocusLaunch(workflow.steps);
-  if (preparedSteps.length !== workflow.steps.length) {
-    workflow.steps = preparedSteps;
-    workflow.updatedAt = now();
-    persist();
-    logActivity('workflow', `Added a launch prerequisite before the first focus in "${workflow.name}"`, { workflowId: workflow.id });
-  }
   if (preparedSteps.length !== workflow.steps.length) {
     workflow.steps = preparedSteps;
     workflow.updatedAt = now();
@@ -2788,6 +2783,59 @@ function recordRunStepGoalCheck(run, workflow, step) {
   }
 }
 
+/** The run's own shape for a step inserted after the plan was made. */
+function asRunStep(step) {
+  return {
+    id: uid('stp'),
+    type: step.type,
+    name: step.name,
+    params: { ...(step.params || {}) },
+    timeoutMs: step.timeoutMs ?? null,
+    optional: false,
+    condition: null,
+    status: 'pending',
+    attempts: 0,
+    repairs: [],
+    startedAt: null,
+    endedAt: null,
+    ms: null,
+    output: '',
+    error: null,
+    evidenceIds: [],
+    appContext: null,
+  };
+}
+
+/**
+ * The launch prerequisite is decided when the plan is made, against the desk as
+ * it was then — so a plan made while the app was open carries no launch step,
+ * and the app can be gone by the time the run starts.
+ *
+ * This is the last look before the run touches anything: when the app the first
+ * app-dependent step needs is not running now, the launch and its settle go in
+ * front of that step in this run's own steps. The saved workflow is left to
+ * createRun's repair, which has no probe and cannot wait on the desktop.
+ */
+export async function ensureRunLaunch(run, { isAppRunning: probeRunning = appIsRunning } = {}) {
+  const gap = launchPrerequisite(run?.steps);
+  if (!gap) return null;
+  let running = false;
+  try {
+    running = await probeRunning(gap.hint);
+  } catch {
+    running = false;
+  }
+  if (running) return null;
+  const { steps, inserted, index, hint } = withLaunchPrerequisite(run.steps, { prepare: asRunStep });
+  run.steps = steps;
+  pushLog(
+    run,
+    'info',
+    `“${hint.label}” was not running when the run started, so the launch and its settle were added before step ${index + 1}.`
+  );
+  return { index, hint, inserted };
+}
+
 async function executeRun(runId) {
   const run = findRun(runId);
   if (!run || run.status !== 'queued') return;
@@ -2865,6 +2913,15 @@ async function executeRun(runId) {
   run.startedAt = now();
   persist();
   logActivity('run', `Running "${run.workflowName}" (${run.dryRun ? 'simulated' : 'live'})`, { runId: run.id });
+  // The plan was made against the desk as it was then. A probe simulates the
+  // desk and cannot launch anything, so only a live run gets this last check.
+  if (!probe && !run.dryRun && !run.shadow) {
+    try {
+      await ensureRunLaunch(run);
+    } catch (err) {
+      pushLog(run, 'warn', `Launch prerequisite check failed: ${err.message}`);
+    }
+  }
   beginRunObservation(run);
   // Where the desk is before the run touches it. Recorded before the presenter
   // opens, because the presenter takes the foreground itself; the hand-off is

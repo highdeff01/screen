@@ -323,3 +323,75 @@ test('a planning result carries the launch prerequisite to the saved plan', asyn
   const unchanged = await planner.preparePlanForLaunch(result, { isAppRunning: () => true });
   assert.equal(unchanged, result, 'a running app must return the plan untouched');
 });
+test('a run start adds the launch when the app is gone, in the run’s own steps', async () => {
+  const d = freshProbeDb();
+  const workflow = probeWorkflow('wf_run_start_probe', 'Run start probe', [
+    { type: 'focusWindow', name: 'Focus Notepad', params: { title: 'Notepad' } },
+    { type: 'type', name: 'Type the note', params: { text: 'hello', foreground: 'Notepad' } },
+  ]);
+  d.workflows = [workflow];
+  // The plan as it was saved while the app was open: no launch, because planning
+  // probed the desk and found Notepad running.
+  const steps = workflow.steps.map((step) => ({ ...step, status: 'pending', attempts: 0, evidenceIds: [] }));
+
+  const gone = { log: [], steps: JSON.parse(JSON.stringify(steps)) };
+  const added = await engine.ensureRunLaunch(gone, { isAppRunning: async () => false });
+  assert.deepEqual(gone.steps.map((step) => step.type), ['launchApp', 'wait', 'focusWindow', 'type']);
+  assert.equal(gone.steps[0].params.target, 'notepad.exe', 'the same launch planning would have written');
+  assert.equal(gone.steps[2].params.process, 'Notepad', 'and the same process fallback on the focus step');
+  assert.equal(gone.steps[0].status, 'pending', 'the inserted launch is an ordinary run step');
+  assert.equal(added.index, 0);
+  assert.match(gone.log.at(-1).message, /“Notepad” was not running when the run started/);
+  assert.deepEqual(steps.map((step) => step.type), ['focusWindow', 'type'], 'the plan it came from is untouched');
+
+  const running = { log: [], steps: JSON.parse(JSON.stringify(steps)) };
+  assert.equal(await engine.ensureRunLaunch(running, { isAppRunning: async () => true }), null);
+  assert.deepEqual(running.steps.map((step) => step.type), ['focusWindow', 'type'], 'a running app needs no launch');
+
+  const opened = {
+    log: [],
+    steps: [
+      { id: 'a', type: 'launchApp', name: 'Open Notepad', params: { target: 'notepad.exe' } },
+      { id: 'b', type: 'focusWindow', name: 'Focus Notepad', params: { title: 'Notepad' } },
+    ],
+  };
+  assert.equal(await engine.ensureRunLaunch(opened, { isAppRunning: async () => false }), null, 'a plan that opens the app itself is left alone');
+  assert.deepEqual(opened.steps.map((step) => step.type), ['launchApp', 'focusWindow']);
+
+  // A probe that cannot answer is not permission to skip the launch.
+  const unreadable = { log: [], steps: JSON.parse(JSON.stringify(steps)) };
+  const forced = await engine.ensureRunLaunch(unreadable, { isAppRunning: async () => { throw new Error('no desktop'); } });
+  assert.ok(forced, 'an unreadable desk still gets the launch');
+  assert.deepEqual(unreadable.steps.map((step) => step.type), ['launchApp', 'wait', 'focusWindow', 'type']);
+});
+
+test('planning and createRun insert the same launch from one rule', async () => {
+  const steps = [
+    { id: 'stp_note', type: 'note', name: 'Record intent', params: { text: 'open notepad' }, timeoutMs: 10000 },
+    { id: 'stp_focus', type: 'focusWindow', name: 'Focus Notepad', params: { title: 'Notepad' }, timeoutMs: 10000 },
+  ];
+  const before = JSON.parse(JSON.stringify(steps));
+  const shape = (list) => list.map((step) => ({ type: step.type, name: step.name, params: step.params }));
+
+  const planned = await planner.ensurePlanLaunch(steps, { isAppRunning: async () => false });
+  const repaired = recovery.ensureLeadingFocusLaunch(steps);
+  assert.deepEqual(shape(planned), shape(repaired), 'a plan-time launch and a createRun repair are the same steps in the same place');
+  assert.deepEqual(steps, before, 'neither helper mutates the plan it was handed');
+
+  const running = await planner.ensurePlanLaunch(steps, { isAppRunning: async () => true });
+  assert.deepEqual(shape(running), shape(before), 'planning alone can skip the launch, because it looked at the desk');
+  assert.deepEqual(shape(recovery.ensureLeadingFocusLaunch(planned)), shape(planned), 'a repaired plan is not repaired twice');
+});
+
+test('the run itself asks the launch question before it starts', () => {
+  // executeRun drives the real desktop, so the wiring is checked at the source:
+  // the check runs for a live run (never a probe, a simulation or a shadow) and
+  // it happens before the first step.
+  const source = fs.readFileSync(path.join(root, 'server', 'engine.js'), 'utf8');
+  const runStart = source.slice(source.indexOf('async function executeRun'));
+  assert.match(runStart, /if \(!probe && !run\.dryRun && !run\.shadow\) \{\s*try \{\s*await ensureRunLaunch\(run\);/);
+  assert.ok(
+    runStart.indexOf('await ensureRunLaunch(run)') < runStart.indexOf('for (let stepIndex = 0;'),
+    'the check runs before the step loop'
+  );
+});

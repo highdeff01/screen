@@ -1,5 +1,5 @@
 import { STEP_TYPES, normalizeShortcutKeys, discoverApps, inspectWindowState } from './automation.js';
-import { firstAppStep, opensTargetBefore, launchAndWaitSteps } from './app-launch-hints.js';
+import { launchPrerequisite, withLaunchPrerequisite } from './app-launch-hints.js';
 import { uid, now, db, persist, logActivity, NOTES, writeFileDurable } from './store.js';
 import { chat, parseJsonLoose } from './llm.js';
 import fs from 'node:fs';
@@ -2209,7 +2209,7 @@ async function buildPlan(goal, workflow, options = {}) {
 
 const RUNNING_WINDOW_STATES = new Set(['foreground', 'background', 'minimized', 'hidden']);
 
-async function appIsRunning(hint) {
+export async function appIsRunning(hint) {
   try {
     const state = await inspectWindowState({ title: hint.label || '', process: hint.process || '' });
     return Boolean(state.processRunning) || RUNNING_WINDOW_STATES.has(state.state);
@@ -2225,19 +2225,12 @@ async function appIsRunning(hint) {
  */
 export async function ensurePlanLaunch(steps, { isAppRunning } = {}) {
   const plan = JSON.parse(JSON.stringify(Array.isArray(steps) ? steps : []));
-  const found = firstAppStep(plan);
-  if (!found) return plan;
-  const { index, hint } = found;
-  if (opensTargetBefore(plan, index, hint)) return plan;
-  if (typeof isAppRunning === 'function' && (await isAppRunning(hint))) return plan;
-  plan[index].params = { ...(plan[index].params || {}) };
-  if (!plan[index].params.process && hint.process) plan[index].params.process = hint.process;
-  plan.splice(
-    index,
-    0,
-    ...launchAndWaitSteps(hint).map((step, offset) => normalizeStep(step, index + offset))
-  );
-  return plan;
+  // The same rule createRun and a run start use; only the probe differs, because
+  // planning is the one that can afford to look at the desk.
+  const gap = launchPrerequisite(plan);
+  if (!gap) return plan;
+  if (typeof isAppRunning === 'function' && (await isAppRunning(gap.hint))) return plan;
+  return withLaunchPrerequisite(plan, { prepare: normalizeStep, clone: false }).steps;
 }
 
 /** Every planning result goes through here, so saved plans carry the launch step. */

@@ -69,6 +69,41 @@ export function launchAndWaitSteps(hint) {
   ];
 }
 
+/**
+ * Where a launch belongs: the first step that needs an app window whose app
+ * nothing earlier opens. `null` when the plan already opens it.
+ */
+export function launchPrerequisite(steps) {
+  const found = firstAppStep(steps);
+  if (!found) return null;
+  if (opensTargetBefore(steps, found.index, found.hint)) return null;
+  return found;
+}
+
+/**
+ * The plan with the launch-and-settle pair spliced in at that prerequisite.
+ *
+ * One implementation for the places that need it — planning decides it against
+ * the desk at plan time, createRun repairs a saved plan without a probe, and a
+ * run start checks again because the app can be closed since then — so they
+ * cannot insert different steps at different places.
+ *
+ * `prepare(step, index)` stamps a caller's own step shape (ids, statuses); the
+ * input is cloned unless `clone: false`.
+ */
+export function withLaunchPrerequisite(steps, { prepare = (step) => step, clone = true } = {}) {
+  const source = Array.isArray(steps) ? steps : [];
+  const plan = clone ? JSON.parse(JSON.stringify(source)) : source;
+  const gap = launchPrerequisite(plan);
+  if (!gap) return { steps: plan, inserted: [], index: -1, hint: null };
+  const { index, hint } = gap;
+  plan[index] = { ...plan[index], params: { ...(plan[index].params || {}) } };
+  if (!plan[index].params.process && hint.process) plan[index].params.process = hint.process;
+  const inserted = launchAndWaitSteps(hint).map((step, offset) => prepare(step, index + offset));
+  plan.splice(index, 0, ...inserted);
+  return { steps: plan, inserted, index, hint };
+}
+
 /** Resolve a step's window/process parameters to a launch target, if known. */
 export function resolveLaunchHint(params = {}) {
   const known = matchAppHint([
