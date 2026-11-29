@@ -293,21 +293,24 @@ export function createVisionEngine({
       // The worker is idle from here until the next request, and the frame work
       // below is exactly the time it could spend reading the next desktop.
       if (lookahead) prefetchShot();
-      const file = String(shot?.path || '');
-      if (!file) throw new Error('the capture did not name a file');
-      const absolute = path.resolve(dataDir, file);
-      let bytes;
-      try {
-        bytes = fs.readFileSync(absolute);
-      } finally {
-        // The engine keeps its own ring of frames; the capture that produced
-        // this one is a temporary no run will ever reference.
+      const shotPath = String(shot?.path || '');
+      if (!shotPath) throw new Error('the capture did not name a file');
+      const absolute = path.resolve(dataDir, shotPath);
+      // The capture is a temporary file nobody will reference unless this frame
+      // is kept, and a kept frame is the same file moved into the ring — not a
+      // second copy of half a megabyte written and then deleted.
+      const discardCapture = () => {
         try { fs.rmSync(absolute, { force: true }); } catch { /* a run may still hold it */ }
+      };
+      const bytes = fs.readFileSync(absolute);
+      if (!bytes.length) {
+        discardCapture();
+        throw new Error('the capture was empty');
       }
-      if (!bytes.length) throw new Error('the capture was empty');
 
       const hash = referenceHash(bytes);
       if (hash === lastHash) {
+        discardCapture();
         stats.skipped += 1;
         return { skipped: true, identical: true, at: now() };
       }
@@ -356,11 +359,19 @@ export function createVisionEngine({
         stats.quiet += 1;
         lastHash = hash;
         lastFrameAt = now();
+        discardCapture();
         return { skipped: true, quiet: true, changedPct, at };
       }
 
       const name = `frame-${String(seq).padStart(6, '0')}.png`;
-      fs.writeFileSync(path.join(frameDir, name), bytes);
+      try {
+        fs.renameSync(absolute, path.join(frameDir, name));
+      } catch {
+        // A move across devices (a session directory on another volume) falls
+        // back to the copy the ring has always written.
+        fs.writeFileSync(path.join(frameDir, name), bytes);
+        discardCapture();
+      }
       const pruned = pruneElements(tracked, seq);
       tracked = pruned.kept;
       const record = {
@@ -397,6 +408,7 @@ export function createVisionEngine({
     } catch (err) {
       stats.errors += 1;
       stats.lastError = String(err?.message || err).slice(0, 300);
+      try { fs.rmSync(path.resolve(dataDir, String(shotPath || '')), { force: true }); } catch { /* nothing to clean */ }
       if (err?.unreadable) throw err;
       return { skipped: true, error: stats.lastError };
     } finally {
