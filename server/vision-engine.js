@@ -240,8 +240,14 @@ export function createVisionEngine({
     if (inFlight) return { skipped: true, busy: true };
     inFlight = true;
     stats.captures += 1;
+    // Where a frame's time goes, kept on the engine so a console can say it: the
+    // worker takes the pixels, the loop does the decoding and the diffing, and
+    // only the two together explain a frame rate.
+    const tickStartedAt = now();
+    let captureMs = null;
     try {
       const shot = await captureFrame();
+      captureMs = now() - tickStartedAt;
       const file = String(shot?.path || '');
       if (!file) throw new Error('the capture did not name a file');
       const absolute = path.resolve(dataDir, file);
@@ -349,6 +355,16 @@ export function createVisionEngine({
       if (err?.unreadable) throw err;
       return { skipped: true, error: stats.lastError };
     } finally {
+      if (captureMs !== null) {
+        const totalMs = now() - tickStartedAt;
+        const workMs = Math.max(0, totalMs - captureMs);
+        stats.captureMs = Math.round(captureMs);
+        stats.workMs = Math.round(workMs);
+        stats.frameMs = Math.round(totalMs);
+        // A rolling average, so one slow frame does not read as the new rate.
+        stats.avgCaptureMs = stats.avgCaptureMs == null ? Math.round(captureMs) : Math.round(stats.avgCaptureMs * 0.8 + captureMs * 0.2);
+        stats.avgWorkMs = stats.avgWorkMs == null ? Math.round(workMs) : Math.round(stats.avgWorkMs * 0.8 + workMs * 0.2);
+      }
       inFlight = false;
     }
   }
