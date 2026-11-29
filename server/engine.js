@@ -2397,18 +2397,102 @@ export function pickStartLabel({ labels = [], windowTitle = '' } = {}) {
  * hand the desk back pay for the read — a workflow without a hand-off has nothing
  * to verify. One window read plus one OCR pass; the cost is recorded on the run.
  */
+/**
+ * Markers already read for a workflow window, so a second run does not pay for
+ * the same OCR pass. Keyed by workflow and window: the label describes that
+ * workflow's start screen in that window, not a global fact about the app.
+ * Bounded, because a console that runs for weeks must not keep every marker.
+ */
+const START_SCREEN_MEMORY = new Map();
+const START_SCREEN_MEMORY_LIMIT = 32;
+
+const leafName = (value) => String(value || '').trim().toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+
+/** The identity a recorded marker belongs to: this workflow, this window. */
+export function startScreenKey(workflowId, window) {
+  const id = String(workflowId || '').trim();
+  const title = String(window?.title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!id || !title) return '';
+  return `${id}\u0000${title}\u0000${leafName(window?.process)}`;
+}
+
+/** The marker a previous run recorded for this workflow and window, or null. */
+export function rememberedStartScreen(workflowId, window) {
+  const key = startScreenKey(workflowId, window);
+  if (!key) return null;
+  const found = START_SCREEN_MEMORY.get(key);
+  if (!found?.label) return null;
+  // Refresh its place in the map: the newest marker is the last evicted.
+  START_SCREEN_MEMORY.delete(key);
+  START_SCREEN_MEMORY.set(key, found);
+  return found;
+}
+
+export function rememberStartScreen(workflowId, window, marker) {
+  const key = startScreenKey(workflowId, window);
+  if (!key || !marker?.label) return null;
+  START_SCREEN_MEMORY.set(key, { label: marker.label, labels: Number(marker.labels) || 0, at: marker.at || now() });
+  while (START_SCREEN_MEMORY.size > START_SCREEN_MEMORY_LIMIT) {
+    START_SCREEN_MEMORY.delete(START_SCREEN_MEMORY.keys().next().value);
+  }
+  return key;
+}
+
+/** Forget every remembered marker (tests, and a workflow whose window changed). */
+export function forgetStartScreens() {
+  START_SCREEN_MEMORY.clear();
+}
+
+/**
+ * Record where a live run starts, so the hand-off can be checked against it.
+ *
+ * Read before the presenter or the first step touches the desktop: the point is
+ * the screen the operator left, not the one the run builds. Only runs that will
+ * hand the desk back pay for the read — a workflow without a hand-off has nothing
+ * to verify.
+ *
+ * The OCR pass is the expensive part (1.6–1.9 s), and it describes a screen that
+ * has not changed. The same workflow in the same window reuses the marker the
+ * last run recorded and pays only the foreground read: `reused: true` and
+ * `readMs` say which happened, so the saving is visible rather than assumed.
+ */
 export async function recordStartScreen(run, workflow, { probe = null } = {}) {
   const handoff = workflow?.handoff;
   const steps = Array.isArray(handoff?.steps) ? handoff.steps.filter((step) => step?.type) : [];
   if (!handoff?.enabled || !steps.length) return null;
-  const readScreen = probe?.readScreenContext || (probe ? null : readScreenContext);
   const readLabels = probe?.findUiElementByOcr || (probe ? null : findUiElementByOcr);
-  if (!readScreen || !readLabels) return null;
-  const screen = await readScreen();
-  const foreground = screen?.foreground || {};
-  const title = String(foreground.title || '').trim();
-  if (!title) return null;
+  const readForeground = probe?.readForegroundWindow || (probe ? null : readForegroundWindow);
+  const readScreen = probe?.readScreenContext || (probe ? null : readScreenContext);
+  if (!readLabels || (!readForeground && !readScreen)) return null;
   const startedAt = Date.now();
+  let foreground = null;
+  try {
+    // The window is all this needs from the screen, so the cheap read is enough.
+    foreground = readForeground ? await readForeground() : (await readScreen())?.foreground || null;
+  } catch {
+    foreground = null;
+  }
+  const title = String(foreground?.title || '').trim();
+  if (!title) return null;
+  const window = {
+    title,
+    process: String(foreground.process || '').trim(),
+    handle: Math.max(0, Number(foreground.handle) || 0),
+  };
+  const workflowId = workflow?.id || run?.workflowId || '';
+  const remembered = rememberedStartScreen(workflowId, window);
+  if (remembered) {
+    return {
+      at: now(),
+      window,
+      label: remembered.label,
+      labels: Number(remembered.labels) || 0,
+      readMs: Date.now() - startedAt,
+      reused: true,
+      recordedAt: remembered.at,
+    };
+  }
+  const ocrStartedAt = Date.now();
   let read = null;
   try {
     read = await readLabels({ window: title, labelsOnly: true, timeoutMs: 8000 });
@@ -2416,17 +2500,18 @@ export async function recordStartScreen(run, workflow, { probe = null } = {}) {
     read = null;
   }
   const label = pickStartLabel({ labels: read?.labels || [], windowTitle: title });
-  return {
+  const marker = {
     at: now(),
-    window: {
-      title,
-      process: String(foreground.process || '').trim(),
-      handle: Math.max(0, Number(foreground.handle) || 0),
-    },
+    window,
     label,
     labels: (read?.labels || []).length,
-    readMs: Date.now() - startedAt,
+    readMs: Date.now() - ocrStartedAt,
+    reused: false,
   };
+  // A screen with no distinctive label is not remembered: it would only teach
+  // the next run to skip a read it needs to try again.
+  rememberStartScreen(workflowId, window, marker);
+  return marker;
 }
 
 /**
@@ -2794,7 +2879,9 @@ async function executeRun(runId) {
           run,
           'info',
           start.label
-            ? `Start screen: “${start.label}” in “${start.window.title}” (read in ${start.readMs}ms); the hand-off will be checked against it.`
+            ? `Start screen: “${start.label}” in “${start.window.title}” (${
+                start.reused ? `reused from an earlier run in ${start.readMs}ms` : `read in ${start.readMs}ms`
+              }); the hand-off will be checked against it.`
             : `Start screen: “${start.window.title}” shows no distinctive label, so the hand-off return cannot be asserted.`
         );
       }

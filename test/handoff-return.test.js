@@ -180,3 +180,93 @@ test('a run with no recorded start screen or label asserts nothing', async () =>
   assert.equal(await engine.verifyHandoffReturn(startedRun({ startScreen: { window: { title: 'X' }, label: '' } }), options), null);
   assert.equal(read, 0, 'nothing is read when there is nothing to assert');
 });
+
+/** A probe whose foreground window and labels the test can change between runs. */
+function reuseProbe({ title = 'Sightline Profile', process: proc = 'pythonw', labels = [], calls = [] } = {}) {
+  const state = { title, process: proc, labels };
+  return {
+    calls,
+    state,
+    async readForegroundWindow() {
+      calls.push('foreground');
+      return { title: state.title, process: state.process, handle: 4242 };
+    },
+    async readScreenContext() {
+      calls.push('screen');
+      return { foreground: { title: state.title, process: state.process, handle: 4242 }, windows: [] };
+    },
+    async findUiElementByOcr(query) {
+      calls.push(query.labelsOnly ? 'labels' : 'label');
+      return { found: false, labels: state.labels, title: state.title };
+    },
+  };
+}
+
+const PROFILE_LABELS = ['Sightline Profile', 'Open Settings to edit your profile.', 'Settings'];
+
+test('a second run in the same workflow window reuses the marker instead of paying the OCR pass', async () => {
+  engine.forgetStartScreens();
+  try {
+    const calls = [];
+    const probe = reuseProbe({ calls, labels: PROFILE_LABELS });
+    const workflow = { id: 'wf_handoff_reuse', handoff: HANDOFF };
+    const first = await engine.recordStartScreen({ id: 'run_a', workflowId: 'wf_handoff_reuse' }, workflow, { probe });
+    assert.equal(first.reused, false, 'the first run has nothing recorded to reuse');
+    assert.equal(first.label, 'Open Settings to edit your profile.');
+    assert.deepEqual(calls, ['foreground', 'labels'], 'a window read and one OCR pass');
+
+    const second = await engine.recordStartScreen({ id: 'run_b', workflowId: 'wf_handoff_reuse' }, workflow, { probe });
+    assert.equal(second.reused, true, 'the second run reuses the recorded marker');
+    assert.equal(second.label, first.label);
+    assert.equal(second.labels, first.labels);
+    assert.deepEqual(second.window, first.window, 'it still describes this run’s own window handle');
+    assert.deepEqual(calls, ['foreground', 'labels', 'foreground'], 'no second OCR pass and no screen read');
+    assert.ok(second.readMs <= first.readMs + 50, 'the reuse path is not slower than the read');
+  } finally {
+    engine.forgetStartScreens();
+  }
+});
+
+test('a different window, or a different workflow, reads its own start screen', async () => {
+  engine.forgetStartScreens();
+  try {
+    const calls = [];
+    const probe = reuseProbe({ calls, labels: PROFILE_LABELS });
+    const workflow = { id: 'wf_handoff_a', handoff: HANDOFF };
+    await engine.recordStartScreen({ id: 'run_1', workflowId: 'wf_handoff_a' }, workflow, { probe });
+
+    // Same workflow, another window: the marker described the old screen only.
+    probe.state.title = 'Untitled - Notepad';
+    probe.state.process = 'notepad';
+    probe.state.labels = ['Untitled - Notepad', 'Type here to continue with the draft', 'File'];
+    const moved = await engine.recordStartScreen({ id: 'run_2', workflowId: 'wf_handoff_a' }, workflow, { probe });
+    assert.equal(moved.reused, false);
+    assert.equal(moved.label, 'Type here to continue with the draft');
+
+    // Same window, another workflow: the marker belongs to a workflow, not the app.
+    probe.state.title = 'Sightline Profile';
+    probe.state.process = 'pythonw';
+    probe.state.labels = PROFILE_LABELS;
+    const other = await engine.recordStartScreen({ id: 'run_3', workflowId: 'wf_handoff_b' }, { id: 'wf_handoff_b', handoff: HANDOFF }, { probe });
+    assert.equal(other.reused, false, 'another workflow reads its own screen');
+    assert.equal(calls.filter((call) => call === 'labels').length, 3);
+  } finally {
+    engine.forgetStartScreens();
+  }
+});
+
+test('a start screen with no distinctive label is not remembered', async () => {
+  engine.forgetStartScreens();
+  try {
+    const calls = [];
+    const probe = reuseProbe({ calls, labels: ['Settings', 'Profile', 'Back'] });
+    const workflow = { id: 'wf_handoff_blank', handoff: HANDOFF };
+    const first = await engine.recordStartScreen({ id: 'run_x', workflowId: 'wf_handoff_blank' }, workflow, { probe });
+    assert.equal(first.label, '');
+    const second = await engine.recordStartScreen({ id: 'run_y', workflowId: 'wf_handoff_blank' }, workflow, { probe });
+    assert.equal(second.reused, false, 'nothing was recorded to reuse');
+    assert.equal(calls.filter((call) => call === 'labels').length, 2, 'the screen is read again');
+  } finally {
+    engine.forgetStartScreens();
+  }
+});
