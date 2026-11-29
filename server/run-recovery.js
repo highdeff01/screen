@@ -471,8 +471,14 @@ export function reconcileStuckRecoveryPacks({ staleMs = 180000 } = {}) {
  * A background replan lives in memory (the caller's `replanning` set). After a
  * restart nothing is planning, so a run still marked `planning` would refuse
  * every new replan forever. Downgrade it with an honest reason; queue nothing.
+ *
+ * `startup` is the process's first look at the store: nothing can be planning
+ * yet, so every `planning` left there came from a process that is gone — however
+ * recently it began, and even if its record never got a usable timestamp. The
+ * age test alone would leave a run that restarted a minute ago refusing replans
+ * for the rest of the staleness window, and one with no timestamp forever.
  */
-export function reconcileStuckReplans({ live = null, staleMs = 180000 } = {}) {
+export function reconcileStuckReplans({ live = null, staleMs = 180000, startup = false } = {}) {
   const isLive = (id) => (typeof live?.has === 'function' ? live.has(id) : Array.isArray(live) && live.includes(id));
   const d = db();
   let changed = false;
@@ -480,7 +486,8 @@ export function reconcileStuckReplans({ live = null, staleMs = 180000 } = {}) {
     if (run?.replan?.status !== 'planning') continue;
     if (isLive(run.id)) continue;
     const startedAt = Date.parse(run.replan.startedAt || run.replan.at || 0) || 0;
-    if (!startedAt || Date.now() - startedAt < staleMs) continue;
+    const stale = startup || !startedAt || Date.now() - startedAt >= staleMs;
+    if (!stale) continue;
     run.replan = {
       ...run.replan,
       status: 'failed',

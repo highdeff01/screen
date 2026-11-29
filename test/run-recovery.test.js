@@ -628,3 +628,52 @@ test('a run stuck in replanning is unstuck without queueing a retry', () => {
   assert.equal(d.runs[0].replan.status, 'planning', 'a planning that is still running is untouched');
   store.flush();
 });
+
+test('a restart clears a replan that began a moment before it', () => {
+  const d = store.db();
+  const justNow = new Date(Date.now() - 5000).toISOString();
+  d.runs = [{
+    id: 'run_restart_replan',
+    status: 'needs_review',
+    recoveryPackId: 'rcp_restart_replan',
+    replan: { status: 'planning', startedAt: justNow, packId: 'rcp_restart_replan' },
+  }];
+  d.recoveryPacks = [{ id: 'rcp_restart_replan', status: 'planning', logs: [], candidates: [], createdAt: justNow, updatedAt: justNow }];
+
+  // Age alone cannot see it: five seconds of planning is inside the window, so
+  // the run would answer every /replan-retry with "already in progress".
+  assert.equal(recovery.reconcileStuckReplans({ staleMs: 180000 }), false);
+  assert.equal(d.runs[0].replan.status, 'planning');
+
+  // The first look after a restart is different: nothing can be planning in a
+  // process that has just booted, whatever the clock says.
+  assert.equal(recovery.reconcileStuckReplans({ startup: true }), true);
+  assert.equal(d.runs[0].replan.status, 'failed', 'the 409 gate is clear again');
+  assert.match(d.runs[0].replan.reason, /console restarted/);
+  assert.equal(d.recoveryPacks[0].status, 'needs_review');
+  assert.equal(recovery.reconcileStuckReplans({ startup: true }), false, 'and it stays cleared');
+  store.flush();
+});
+
+test('a planning record with no usable timestamp is not immortal', () => {
+  const d = store.db();
+  d.runs = [{ id: 'run_replan_no_time', status: 'failed', replan: { status: 'planning', startedAt: 'unknown' } }];
+  // There is no age to compare against, so the record must read as stale rather
+  // than as "too young to judge" — otherwise nothing but a restart clears it.
+  assert.equal(recovery.reconcileStuckReplans({}), true);
+  assert.equal(d.runs[0].replan.status, 'failed');
+  assert.match(d.runs[0].replan.reason, /Nothing was retried/);
+
+  d.runs = [{ id: 'run_replan_no_time_restart', status: 'failed', replan: { status: 'planning' } }];
+  assert.equal(recovery.reconcileStuckReplans({ startup: true }), true, 'and a restart clears a record with no time at all');
+  assert.equal(d.runs[0].replan.status, 'failed');
+  store.flush();
+});
+
+test('the console reconciles at its first look at the store', () => {
+  // Startup work lives in index.js, which cannot be imported without booting a
+  // console; this checks the call that makes the two tests above reach a real
+  // restart.
+  const source = fs.readFileSync(path.join(root, 'server', 'index.js'), 'utf8');
+  assert.match(source, /reconcileStuckReplans\(\{ live: replanning, startup: true \}\)/);
+});

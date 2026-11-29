@@ -5181,7 +5181,11 @@ function onListening() {
   ensureToolFiles();
   ensurePythonFiles();
   reconcileStuckRecoveryPacks();
-  reconcileStuckReplans({ live: replanning });
+  // Nothing is planning in a process that has just booted, so whatever the store
+  // still calls `planning` is from the console that is gone: clear it here, at
+  // the first look, or the run refuses every replan until the staleness window
+  // passes — and forever if its record has no timestamp.
+  reconcileStuckReplans({ live: replanning, startup: true });
   try {
     recoverInterruptedRuns();
   } catch (err) {
