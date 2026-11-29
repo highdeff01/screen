@@ -302,5 +302,12 @@ export async function watchPresentationDecks(agent = null) {
   owner.status = owner.enabled ? 'idle' : 'paused';
   persist();
   if (observed.length) logActivity('agent', `${owner.name} reviewed ${observed.length} deck(s)`, { deckIds: observed });
-  return { observed, notes, deckCount: decks.length };
+  // A deck whose proposal is still pending is a decision this watcher has not
+  // finished with; every other deck is only being watched, which is not work.
+  const stillPending = decks.filter((deck) => {
+    if (!deck.proposalId) return false;
+    const proposal = (d.proposals || []).find((entry) => entry.id === deck.proposalId);
+    return proposal?.status === 'pending';
+  }).length;
+  return { observed, notes, deckCount: decks.length, remaining: stillPending };
 }

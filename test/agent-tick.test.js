@@ -157,6 +157,145 @@ test('a scheduler reports its interval’s work done once the run is queued', as
   assert.equal(d.agents[0].goalCheck.status, 'unknown');
 });
 
+test('a companion reports its scan finished once nothing it found is left to reconcile', async () => {
+  const d = seed();
+  d.runs = [];
+  d.workflows = [];
+  d.settings.companionEnabled = true;
+  d.settings.companionSystemScan = false;
+  d.settings.companionNotifications = false;
+  d.companion = null;
+  d.agents = [
+    {
+      id: 'agt_companion',
+      name: 'Companion',
+      kind: 'companion',
+      status: 'idle',
+      enabled: true,
+      intervalMs: 60000,
+      goal: 'Learn this workstation and raise what needs a decision',
+      log: [],
+    },
+  ];
+  store.persist();
+  const agent = d.agents[0];
+
+  const first = await engine.tickAgentNow('agt_companion');
+  assert.equal(first.remaining, 0, 'nothing the scan raised is waiting for an answer');
+  assert.equal(first.goalComplete, true, 'the scan is its work, and the scan is done');
+  assert.equal(agent.goalCheck.status, 'complete');
+
+  // A run its presenter says did not meet the goal, recorded as passed: the
+  // companion's own consistency check cannot hold, so the scan is not finished.
+  d.runs.push({
+    id: 'run_disagrees',
+    workflowId: 'wf_disagrees',
+    workflowName: 'Presenter disagrees',
+    status: 'passed',
+    dryRun: true,
+    createdAt: new Date().toISOString(),
+    endedAt: new Date().toISOString(),
+    steps: [],
+    evidence: [],
+    log: [],
+    presenter: { summary: { goalMet: false } },
+  });
+  store.persist();
+
+  const second = await engine.tickAgentNow('agt_companion');
+  assert.equal(second.remaining, 1, 'the consistency check that does not hold is still owed');
+  assert.ok(!('goalComplete' in second));
+  assert.equal(agent.goalCheck.status, 'unknown');
+  assert.equal(agent.goalCheck.complete, null);
+});
+
+test('a continuity watch reports finished only when nothing is running or waiting for review', async () => {
+  const d = seed();
+  d.runs = [];
+  d.settings.continuityEnabled = true;
+  d.continuity = null;
+  d.agents = [
+    {
+      id: 'agt_continuity',
+      name: 'Continuity',
+      kind: 'continuity',
+      status: 'idle',
+      enabled: true,
+      intervalMs: 15000,
+      goal: 'Follow the run in flight and review what ended',
+      log: [],
+    },
+  ];
+  store.persist();
+  const agent = d.agents[0];
+
+  const idle = await engine.tickAgentNow('agt_continuity');
+  assert.ok(!idle.active, 'nothing is in flight');
+  assert.equal(idle.remaining, 0, 'and no failure is waiting for a review');
+  assert.equal(idle.goalComplete, true);
+  assert.equal(agent.goalCheck.status, 'complete');
+
+  d.runs.push({
+    id: 'run_live',
+    workflowId: 'wf_live',
+    workflowName: 'Live proof',
+    status: 'running',
+    dryRun: true,
+    startedAt: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
+    steps: [{ id: 'stp_wait', type: 'wait', name: 'Wait', params: { ms: 1000 }, status: 'running' }],
+    evidence: [],
+    log: [],
+  });
+  store.persist();
+
+  const watching = await engine.tickAgentNow('agt_continuity');
+  assert.ok(watching.active, 'the tick follows the run in flight');
+  assert.ok(!('goalComplete' in watching), 'a run still in flight is not a finished watch');
+  assert.equal(agent.goalCheck.status, 'unknown');
+  assert.equal(agent.goalCheck.complete, null);
+});
+
+test('a deck watcher reports finished once no deck is waiting on a proposal', async () => {
+  const d = seed();
+  d.runs = [];
+  d.presentations = [];
+  d.proposals = [];
+  d.agents = [
+    {
+      id: 'agt_presentation',
+      name: 'Deck watcher',
+      kind: 'presentation',
+      status: 'idle',
+      enabled: true,
+      intervalMs: 60000,
+      goal: 'Watch every deck and apply what it agrees with',
+      log: [],
+    },
+  ];
+  store.persist();
+  const agent = d.agents[0];
+
+  const first = await engine.tickAgentNow('agt_presentation');
+  assert.equal(first.remaining, 0, 'no deck holds an undecided proposal');
+  assert.equal(first.goalComplete, true);
+  assert.equal(agent.goalCheck.status, 'complete');
+
+  d.presentations.push({ id: 'deck_quarterly', name: 'Quarterly deck', workflowId: 'wf_quarterly', proposalId: 'prop_deck' });
+  d.proposals.push({
+    id: 'prop_deck',
+    status: 'pending',
+    workflowId: 'wf_quarterly',
+    steps: [{ id: 'stp_deck_wait', type: 'wait', name: 'Wait', params: { ms: 1 } }],
+  });
+  store.persist();
+
+  const second = await engine.tickAgentNow('agt_presentation');
+  assert.equal(second.remaining, 1, 'the deck still holds an undecided proposal');
+  assert.ok(!('goalComplete' in second));
+  assert.equal(agent.goalCheck.status, 'unknown');
+});
+
 test('a watchdog says it is finished only once nothing is left to triage', async () => {
   const d = seed();
   d.runs = ['run_1', 'run_2', 'run_3', 'run_4'].map((id) => ({

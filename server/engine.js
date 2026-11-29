@@ -4815,6 +4815,18 @@ function finished(remaining) {
   return Number(remaining) > 0 ? {} : { goalComplete: true };
 }
 
+/**
+ * Attach a runner's own report, from the count of what it still owes.
+ *
+ * `remaining` null means the pass had nothing of its own to judge — a kind that
+ * is turned off — so the tick stays unproven rather than claiming either answer.
+ */
+function reportFinished(result, remaining) {
+  if (!result || remaining === null || remaining === undefined) return result;
+  const owed = Math.max(0, Number(remaining) || 0);
+  return { ...result, remaining: owed, ...finished(owed) };
+}
+
 async function runWatchdog(agent) {
   const d = db();
   const handled = new Set(agent.handled || []);
@@ -4956,8 +4968,9 @@ async function tickAgent(agent) {
     // Each runner reports `goalComplete` from its own queue: the scheduler once
     // this interval's run is queued, the watchdog and the supervisor once no
     // failure is left untriaged or unsupervised, the observer once no mission is
-    // still due. Companion, continuity and presentation run a standing watch with
-    // no queue that empties, so they report nothing and their ticks stay unproven.
+    // still due. The three standing watches answer with what they still owe:
+    // the companion its unanswered proposals, the continuity watch its live run
+    // or unread failure, the deck watcher its undecided proposals.
     if (agent.kind === 'scheduler') result = await runScheduler(agent);
     else if (agent.kind === 'watchdog') result = await runWatchdog(agent);
     else if (agent.kind === 'supervisor') result = await runSupervisor(agent);
@@ -4968,6 +4981,16 @@ async function tickAgent(agent) {
       agent.learned = Number(result?.summary?.patterns || 0);
       agent.lastRunAt = now();
       agentLog(agent, `Learned ${result?.summary?.apps || 0} app(s), ${result?.summary?.files || 0} file habit(s); ${result?.summary?.proposals || 0} proposal(s) pending.`);
+      // The scan is its work, and it is finished when the scan found nothing it
+      // has to reconcile: a consistency check that does not hold is the
+      // companion's own outstanding item. A pending proposal is already raised
+      // and sits with the operator, so it is not counted here.
+      const summary = result?.summary || {};
+      const owed =
+        result?.ok === false || result?.enabled === false
+          ? null
+          : Math.max(0, Number(summary.checksTotal || 0) - Number(summary.checksOk || 0));
+      result = reportFinished(result, owed);
     }
     else if (agent.kind === 'continuity') {
       const { tickContinuity } = await import('./continuity-engine.js');
@@ -4984,10 +5007,23 @@ async function tickAgent(agent) {
             ? `Reviewed ${reviewed.runId || 'latest run'} · ${reviewed.status} · ${reviewed.score}%`
             : 'No active run or unreviewed failure; continuity idle.'
       );
+      // A watch with nothing in flight and nothing left to review has no work
+      // outstanding; a live run it is following, or a failure it has not read
+      // yet, is work it still owes.
+      const owed = result?.ok === false
+        ? null
+        : active
+          ? 1
+          : db().runs.filter((run) => !run.shadow && ['failed', 'needs_review'].includes(run.status) && !run.continuity)
+              .length;
+      result = reportFinished(result, owed);
     }
     else if (agent.kind === 'presentation') {
       const { watchPresentationDecks } = await import('./presentation-watch.js');
       result = await watchPresentationDecks(agent);
+      // The watcher reports how many decks still hold a pending proposal: until
+      // those are decided it has work left, and once none are it is finished.
+      result = reportFinished(result, result?.remaining ?? null);
     } else result = { skipped: 'unknown agent kind' };
     // Where the goal stands after this action. The check is a record, never a
     // reason to fail a tick, so a bad screen or goal cannot break the loop; a
