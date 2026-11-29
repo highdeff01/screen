@@ -47,7 +47,19 @@ export function createVisionSessions({
   log = null,
 } = {}) {
   const sessions = new Map();
+  // Listeners hear about a session that is gone, whatever closed it: the console
+  // (session-close), the cap, or the idle sweep. Everything bound to that
+  // session's engine has to go with it, so a later open of the same id starts
+  // from a live engine instead of inheriting a dead one's state.
+  const closeListeners = new Set();
   const make = typeof makeEngine === 'function' ? makeEngine : (dir) => createVisionEngine({ dataDir: dir });
+
+  /** Hear about every session that closes. Returns a function that unsubscribes. */
+  function onClose(listener) {
+    if (typeof listener !== 'function') return () => {};
+    closeListeners.add(listener);
+    return () => closeListeners.delete(listener);
+  }
 
   function mainSession() {
     return {
@@ -157,6 +169,13 @@ export function createVisionSessions({
       // A session whose engine is already stopped still has a directory to remove.
     }
     sessions.delete(key);
+    for (const listener of [...closeListeners]) {
+      try {
+        listener(key);
+      } catch {
+        // A listener that throws must not keep a closed session's frames alive.
+      }
+    }
     try {
       fs.rmSync(path.join(dataDir, SESSION_DIR, key), { recursive: true, force: true });
     } catch {
@@ -201,7 +220,7 @@ export function createVisionSessions({
     }
   }
 
-  return { get, view, engineFor, open, close, list, sweep, closeAll };
+  return { get, view, engineFor, open, close, list, sweep, closeAll, onClose };
 }
 
 export const visionSessions = createVisionSessions();

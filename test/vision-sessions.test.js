@@ -152,3 +152,42 @@ test('an idle session is swept, a running one is not', () => {
     h.cleanup();
   }
 });
+
+test('a closed session is announced, a swept one included, and main never is', () => {
+  const h = harness();
+  try {
+    const heard = [];
+    const off = h.sessions.onClose((id) => heard.push(id));
+    h.sessions.open({ id: 'idle' });
+    h.sessions.open({ id: 'kept' });
+    h.advance(5000);
+    h.sessions.view('kept');
+    assert.deepEqual(h.sessions.sweep(), ['idle']);
+    assert.deepEqual(heard, ['idle'], 'the sweep reports the session it closed');
+    h.sessions.close('kept');
+    assert.deepEqual(heard, ['idle', 'kept']);
+    assert.throws(() => h.sessions.close('main'), /cannot be closed/);
+    assert.deepEqual(heard, ['idle', 'kept'], 'the console stream is never announced');
+    off();
+    h.sessions.open({ id: 'after' });
+    h.sessions.close('after');
+    assert.deepEqual(heard, ['idle', 'kept'], 'a removed listener hears nothing');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('a listener that throws does not keep a closed session open', () => {
+  const h = harness();
+  try {
+    h.sessions.onClose(() => {
+      throw new Error('bad listener');
+    });
+    h.sessions.open({ id: 'brittle' });
+    assert.equal(h.sessions.close('brittle'), true);
+    assert.equal(h.sessions.get('brittle'), null, 'the session is gone even so');
+    assert.equal(fs.existsSync(path.join(h.dir, SESSION_DIR, 'brittle')), false, 'and its frames were cleaned up');
+  } finally {
+    h.cleanup();
+  }
+});

@@ -11,9 +11,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { registerVisionRoutes } from '../server/vision-api.js';
+import { registerVisionRoutes, __visionCaches } from '../server/vision-api.js';
 import { vision } from '../server/vision-engine.js';
-import { visionSessions, SESSION_DIR } from '../server/vision-sessions.js';
+import { visionSessions, SESSION_DIR, IDLE_MS } from '../server/vision-sessions.js';
 import { visionBus } from '../server/vision-bus.js';
 import { DATA } from '../server/store.js';
 
@@ -61,6 +61,13 @@ function fakeRes() {
       return this.chunks.join('');
     },
   };
+}
+
+/** GET a session's view: the route pattern matches the path, the query names it. */
+async function callSession(session, method = 'GET') {
+  const res = fakeRes();
+  await handlerFor(method, '/api/vision')({ url: `/api/vision?session=${session}` }, res);
+  return res;
 }
 
 async function call(method, url, payload = null) {
@@ -120,4 +127,39 @@ test('the stream route answers with server-sent events and a hello', async () =>
   assert.equal(visionBus.state().clients, 1);
   visionBus.stop();
   assert.equal(visionBus.state().clients, 0);
+});
+
+test('a swept session drops its controller and reviewer, and reopening builds new ones', async () => {
+  await call('POST', '/api/vision', { action: 'session-open', session: 'sweep-me', name: 'Sweep me' });
+  // Reading the session is what builds and caches both for it.
+  const opened = await callSession('sweep-me');
+  assert.equal(opened.code, 200);
+  assert.equal(opened.payload.session.id, 'sweep-me');
+
+  const { controllers, reviewers } = __visionCaches();
+  const controller = controllers.get('sweep-me');
+  const reviewer = reviewers.get('sweep-me');
+  assert.ok(controller, 'the open session has a cached controller');
+  assert.ok(reviewer, 'the open session has a cached reviewer');
+  const engine = visionSessions.get('sweep-me').engine;
+
+  // Idle: no poll for longer than the window, and the stream is not running.
+  visionSessions.get('sweep-me').touchedAt = Date.now() - IDLE_MS - 1000;
+  assert.deepEqual(visionSessions.sweep(), ['sweep-me']);
+  assert.equal(visionSessions.get('sweep-me'), null, 'the session is gone');
+  assert.equal(controllers.has('sweep-me'), false, 'its controller went with the session, not into a cache of the closed engine');
+  assert.equal(reviewers.has('sweep-me'), false, 'its reviewer went with the session');
+
+  // Re-opening the same id must not hand back the state bound to that engine.
+  await call('POST', '/api/vision', { action: 'session-open', session: 'sweep-me' });
+  await callSession('sweep-me');
+  const fresh = visionSessions.get('sweep-me');
+  assert.notEqual(fresh.engine, engine, 'the re-opened session runs a new engine');
+  assert.notEqual(controllers.get('sweep-me'), controller, 'the controller is bound to the new engine');
+  assert.notEqual(reviewers.get('sweep-me'), reviewer, 'the reviewer reads the new engine');
+
+  await call('POST', '/api/vision', { action: 'session-close', session: 'sweep-me' });
+  assert.equal(controllers.has('sweep-me'), false, 'a plain close releases them too');
+  assert.equal(reviewers.has('sweep-me'), false);
+  assert.ok(controllers.get('main') && reviewers.get('main'), 'the console stream keeps its own pair');
 });

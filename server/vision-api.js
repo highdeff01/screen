@@ -31,6 +31,20 @@ const controllers = new Map([['main', visionControl]]);
 const reviewers = new Map([['main', visionReview]]);
 const wired = new WeakSet();
 
+// A controller and a reviewer are bound to the engine of the session they were
+// built for. Both are dropped with that session — including an idle sweep — so
+// re-opening the id builds them against its new engine rather than handing back
+// a loop wired to the engine that was just stopped.
+visionSessions.onClose((id) => {
+  controllers.delete(id);
+  reviewers.delete(id);
+});
+
+/** The per-session caches, for tests that assert what a close releases. */
+export function __visionCaches() {
+  return { controllers, reviewers };
+}
+
 function requireSession(id) {
   const key = sessionId(id);
   const session = visionSessions.get(key);

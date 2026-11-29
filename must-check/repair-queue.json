@@ -1,13 +1,13 @@
 {
   "version": 1,
   "by": "sentinel",
-  "updatedAt": "2026-11-28T23:45:57.302Z",
-  "head": "dae06984737a",
+  "updatedAt": "2026-11-29T00:02:01.001Z",
+  "head": "a0f244166b80",
   "lastRun": {
-    "at": "2026-11-28T23:45:57.302Z",
+    "at": "2026-11-29T00:02:01.001Z",
     "ok": true,
-    "tests": 1038,
-    "pass": 1031,
+    "tests": 1044,
+    "pass": 1037,
     "fail": 0,
     "isolated": true,
     "failingTests": []
