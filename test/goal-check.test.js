@@ -105,6 +105,25 @@ test('a tick with nothing to do is unknown, with nothing outstanding', () => {
   assert.equal(agent.goalChecks.length, 1);
 });
 
+test('a finished tick that found nothing to do is complete, on the agent’s report', () => {
+  const agent = { id: 'agent_drained', name: 'Supervisor probe', kind: 'supervisor', goal: 'Supervise every failed run' };
+  // The agent looked at the queue it owns and found it empty: the skip and the
+  // report arrive together, and the report is what settles the tick.
+  const check = checkAgentAction(agent, { skipped: 'no failures awaiting supervision', remaining: 0, goalComplete: true });
+  assert.equal(check.status, 'complete');
+  assert.equal(check.complete, true);
+  assert.equal(check.remaining.length, 0);
+  assert.match(check.note, /Goal proved/);
+
+  // Without the report the same skip stays unproven, as before.
+  const quiet = checkAgentAction(
+    { id: 'agent_quiet', name: 'Quiet probe', kind: 'supervisor', goal: 'Supervise every failed run' },
+    { skipped: 'no failures awaiting supervision', remaining: 0 }
+  );
+  assert.equal(quiet.status, 'unknown');
+  assert.equal(quiet.complete, null);
+});
+
 test('a tick settles the goal only when the agent says it is finished', () => {
   const finished = checkAgentAction(
     { id: 'agent_done', name: 'Done', kind: 'watchdog', goal: 'Triage every failed run' },

@@ -1078,13 +1078,14 @@ export async function extractUserInput(mission, note, run = null) {
 
 export async function observeActiveMissions(agent = {}) {
   const interval = Math.max(20000, Number(agent.intervalMs) || 60000);
-  const active = db().missions.filter((mission) => {
+  const due = (mission) => {
     if (!ACTIVE_STATUSES.includes(mission.status)) return false;
     ensureMissionShape(mission);
     if (!mission.conditions?.observeEnabled) return false;
     const last = mission.observer?.lastAt ? new Date(mission.observer.lastAt).getTime() : 0;
     return Date.now() - last >= interval;
-  });
+  };
+  const active = db().missions.filter(due);
   const observed = [];
   for (const mission of active.slice(0, 2)) {
     const run = mission.lastRunId ? findRun(mission.lastRunId) : null;
@@ -1092,7 +1093,10 @@ export async function observeActiveMissions(agent = {}) {
     const result = await observeMission(mission, run, 'agent');
     if (result?.observed) observed.push(`${mission.id}:${result.applied || 0}`);
   }
-  return { observed, skipped: active.length ? undefined : 'no active mission due for observation' };
+  // What is still due after this pass, so the caller can say whether the
+  // observer's own queue emptied rather than guessing from the observed list.
+  const remaining = db().missions.filter(due).length;
+  return { observed, remaining, skipped: active.length ? undefined : 'no active mission due for observation' };
 }
 
 async function supervisorReview(mission) {

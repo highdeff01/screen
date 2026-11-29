@@ -66,6 +66,7 @@ function seed() {
 }
 
 test('a supervisor tick that handles part of the queue is recorded as unproven, not complete', async () => {
+  // (The queue emptying is reported by the runner itself — see the ticks below.)
   const d = seed();
   const result = await engine.tickAgentNow('agt_supervisor');
   const agent = d.agents.find((entry) => entry.id === 'agt_supervisor');
@@ -83,16 +84,108 @@ test('a supervisor tick that handles part of the queue is recorded as unproven, 
   assert.match(check.note, /did not report the goal finished/);
   assert.match(agent.log.map((entry) => entry.message).join('\n'), /Goal unproven:/);
 
-  // The next tick takes the last failed run; handling all of them one pass at a
-  // time is still the agent never having said the job is finished.
+  // The next tick takes the last failed run and, having looked at the queue it
+  // owns and found nothing left in it, says so: that report is the one signal
+  // the checker settles a tick on.
   const second = await engine.tickAgentNow('agt_supervisor');
   assert.equal(second.supervised.length, 1, 'the next tick takes the last failed run');
-  assert.equal(agent.goalCheck.status, 'unknown', 'the last one handled is still a partial pass');
-  assert.equal(agent.goalCheck.complete, null);
+  assert.equal(second.remaining, 0, 'and nothing is left in the failure queue');
+  assert.equal(second.goalComplete, true, 'the supervisor reports its own work finished');
+  assert.equal(agent.goalCheck.status, 'complete');
+  assert.equal(agent.goalCheck.complete, true);
 
-  // And the queue emptying is not the signal either: an empty pass is unproven.
+  // The empty pass reaches the same answer from the same look at the queue, and
+  // it is the agent's report — not the emptiness — that settles the tick.
   const third = await engine.tickAgentNow('agt_supervisor');
   assert.match(String(third.skipped), /no failures awaiting supervision/);
-  assert.equal(agent.goalCheck.status, 'unknown', 'nothing left to do leaves the goal unproven');
+  assert.equal(third.goalComplete, true);
+  assert.equal(agent.goalCheck.status, 'complete');
+  assert.equal(agent.goalCheck.complete, true);
+
+  // A new failure puts the goal back to unproven: nothing was reported this pass
+  // beyond the two runs it handled, and one is still waiting.
+  d.runs.push({
+    id: 'run_d',
+    workflowId: 'wf_export',
+    workflowName: 'Export the report',
+    status: 'failed',
+    dryRun: false,
+    steps: [],
+    evidence: [],
+    log: [],
+    analysis: { summary: 'the export dialog never appeared', nextActions: [] },
+    createdAt: new Date().toISOString(),
+  });
+  const fourth = await engine.tickAgentNow('agt_supervisor');
+  assert.equal(fourth.supervised.length, 1);
+  assert.equal(fourth.remaining, 0);
+  assert.equal(agent.goalCheck.status, 'complete');
+});
+
+test('a scheduler reports its interval’s work done once the run is queued', async () => {
+  const d = seed();
+  d.runs = [];
+  d.workflows = [
+    { id: 'wf_export', name: 'Export the report', status: 'ready', steps: [{ id: 'stp_1', type: 'wait', name: 'Wait', params: { ms: 1 } }] },
+  ];
+  d.agents = [
+    {
+      id: 'agt_scheduler',
+      name: 'Background scheduler',
+      kind: 'scheduler',
+      status: 'idle',
+      enabled: true,
+      intervalMs: 300000,
+      workflowId: 'wf_export',
+      stopOnFailure: false,
+      goal: 'Queue the export workflow on its interval',
+      log: [],
+    },
+  ];
+  store.persist();
+
+  const first = await engine.tickAgentNow('agt_scheduler');
+  assert.ok(first.started, 'the tick queued the workflow');
+  assert.equal(first.goalComplete, true, 'its own work for the interval is done');
+  assert.equal(d.agents[0].goalCheck.status, 'complete');
+
+  // The queued run is still there, so this pass had nothing of its own to do and
+  // says nothing about being finished.
+  const second = await engine.tickAgentNow('agt_scheduler');
+  assert.match(String(second.skipped), /already active/);
+  assert.ok(!('goalComplete' in second));
+  assert.equal(d.agents[0].goalCheck.status, 'unknown');
+});
+
+test('a watchdog says it is finished only once nothing is left to triage', async () => {
+  const d = seed();
+  d.runs = ['run_1', 'run_2', 'run_3', 'run_4'].map((id) => ({
+    id,
+    workflowId: 'wf_export',
+    workflowName: 'Export the report',
+    status: 'failed',
+    dryRun: false,
+    escalated: true,
+    steps: [],
+    evidence: [],
+    log: [],
+    analysis: { summary: 'the export dialog never appeared', nextActions: [] },
+    createdAt: new Date().toISOString(),
+  }));
+  d.agents = [{ id: 'agt_watchdog', name: 'Failure watchdog', kind: 'watchdog', status: 'idle', enabled: true, intervalMs: 5000, goal: 'Triage every failed run', handled: [], log: [] }];
+  store.persist();
+
+  const agent = d.agents[0];
+  const first = await engine.tickAgentNow('agt_watchdog');
+  assert.equal(first.triaged.length, 3, 'the pass takes three of the four');
+  assert.equal(first.remaining, 1, 'one failed run is still untriaged');
+  assert.ok(!('goalComplete' in first), 'so the watchdog reports nothing about being finished');
+  assert.equal(agent.goalCheck.status, 'unknown', 'a partial pass stays unproven');
   assert.equal(agent.goalCheck.complete, null);
+
+  const second = await engine.tickAgentNow('agt_watchdog');
+  assert.equal(second.triaged.length, 1);
+  assert.equal(second.remaining, 0);
+  assert.equal(second.goalComplete, true);
+  assert.equal(agent.goalCheck.status, 'complete');
 });

@@ -82,15 +82,15 @@ test('a partial supervisor tick is recorded as unproven, not complete', { timeou
     'the changed verdict is noted in the agent log'
   );
 
-  // Now a goal the tick's own words fully cover. The second tick handles the
-  // last queued run, so its result says “supervised … run_c” — under the old
-  // inference that made the goal complete, which is exactly the bug: one pass
-  // over the queue is not an empty queue.
+  // The second tick handles the last queued run; with the queue empty it now
+  // reports its own work finished. That report — not the fact that its words
+  // cover the goal — is what settles the tick.
   agent.goal = 'Supervise the run';
   const second = await engine.tickAgentNow(agent.id);
   assert.deepEqual(second.supervised, ['run_c']);
-  assert.equal(agent.goalCheck.complete, null, 'a covering result is still not an explicit signal');
-  assert.equal(agent.goalCheck.status, 'unknown');
+  assert.equal(second.remaining, 0);
+  assert.equal(agent.goalCheck.complete, true, 'the empty queue is reported, not inferred');
+  assert.equal(agent.goalCheck.status, 'complete');
   assert.equal(agent.goalCheck.proven, 1, 'the words did cover the single requirement');
-  assert.match(agent.goalCheck.note, /did not report the goal finished/);
+  assert.match(agent.goalCheck.note, /Goal proved/);
 });

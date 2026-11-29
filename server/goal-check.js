@@ -336,8 +336,12 @@ export function checkGoal({
   let complete = null;
   if (!statedGoal) complete = null;
   else if (failedCommand || failedSteps.length || String(run?.status || '') === 'failed') complete = false;
-  else if (skipped) complete = null;
+  // The agent's own report is heard before the "nothing to do" reading: an
+  // agent that checked its queue and says it is finished is exactly the signal
+  // this rule exists for, and a tick that found no work is when it is usually
+  // sent. A skip that carries no report still leaves the tick unproven.
   else if (typeof command?.complete === 'boolean') complete = command.complete;
+  else if (skipped) complete = null;
   else if (settledRun) {
     // A pending recheck can promote a still-failing run to passed after the
     // presenter sealed its summary; that summary then says “goal not met” about

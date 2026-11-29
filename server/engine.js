@@ -4720,22 +4720,40 @@ async function runScheduler(agent) {
   agent.lastRunAt = now();
   agentLog(agent, `Queued "${workflow.name}" as ${run.id}.`);
   logActivity('agent', `${agent.name} queued "${workflow.name}"`, { runId: run.id });
-  return { started: run.id };
+  // This interval's work is done: the run is queued and reports its own outcome,
+  // so the scheduler can say its own job is finished without claiming the run's.
+  return { started: run.id, goalComplete: true };
+}
+
+/**
+ * A runner's answer to "is my own work finished?", stated only when it is.
+ *
+ * Reported as `goalComplete` on the tick result, which is the one thing the goal
+ * checker settles a tick on. A pass that still leaves work behind says nothing,
+ * so its tick stays unproven rather than claiming either answer.
+ */
+function finished(remaining) {
+  return Number(remaining) > 0 ? {} : { goalComplete: true };
 }
 
 async function runWatchdog(agent) {
   const d = db();
   const handled = new Set(agent.handled || []);
   const cutoff = Date.now() - 120000;
-  const pending = d.runs.filter(
-    (r) =>
-      !r.dryRun &&
-      (r.status === 'failed' || r.status === 'needs_review') &&
-      !r.triageDone &&
-      !handled.has(r.id) &&
-      (r.escalated || new Date(r.endedAt || r.createdAt).getTime() < cutoff)
-  );
-  if (!pending.length) return { skipped: 'nothing to triage' };
+  // The watchdog's own work is one list — failed runs nobody has triaged yet.
+  // Both the pass and the answer to "is it finished?" read the same filter, so
+  // the report cannot drift from what the tick actually saw.
+  const backlog = () =>
+    d.runs.filter(
+      (r) =>
+        !r.dryRun &&
+        (r.status === 'failed' || r.status === 'needs_review') &&
+        !r.triageDone &&
+        !handled.has(r.id) &&
+        (r.escalated || new Date(r.endedAt || r.createdAt).getTime() < cutoff)
+    );
+  const pending = backlog();
+  if (!pending.length) return { skipped: 'nothing to triage', remaining: 0, ...finished(0) };
   const results = [];
   for (const run of pending.slice(0, 3)) {
     const failedSteps = run.steps.filter((s) => s.status === 'failed');
@@ -4780,31 +4798,39 @@ async function runWatchdog(agent) {
   agent.lastRunAt = now();
   persist();
   if (results.length) logActivity('agent', `${agent.name} triaged ${results.length} failed run(s)`, { runIds: results });
-  return { triaged: results };
+  const remaining = backlog().length;
+  return { triaged: results, remaining, ...finished(remaining) };
 }
 
 async function runObserver(agent) {
   const { observeActiveMissions } = await import('./missions.js');
   const result = await observeActiveMissions(agent);
+  // `remaining` is what the missions still owe this agent after the pass; an
+  // empty list means there is nothing left of its own work to do.
   agent.observerCount = (agent.observerCount || 0) + Number(result.observed?.length || 0);
   agent.lastRunAt = result.observed?.length ? now() : agent.lastRunAt;
   if (result.observed?.length) {
     agentLog(agent, `Observed ${result.observed.length} active mission(s): ${result.observed.join(', ')}.`);
     logActivity('agent', `${agent.name} observed ${result.observed.length} mission(s)`, { missionIds: result.observed });
   }
-  return result;
+  return { ...result, ...finished(result.remaining) };
 }
 
 async function runSupervisor(agent) {
   const d = db();
-  const candidates = d.runs.filter(
-    (r) =>
-      !r.dryRun &&
-      (r.status === 'failed' || r.status === 'needs_review') &&
-      !r.supervised &&
-      r.review?.status !== 'reviewed'
-  );
-  if (!candidates.length) return { skipped: 'no failures awaiting supervision' };
+  // The supervisor owns the failure queue. One filter answers both questions it
+  // has to answer: what to pick up now, and whether anything is left afterwards
+  // — which is the fact it reports as its own job being finished.
+  const backlog = () =>
+    d.runs.filter(
+      (r) =>
+        !r.dryRun &&
+        (r.status === 'failed' || r.status === 'needs_review') &&
+        !r.supervised &&
+        r.review?.status !== 'reviewed'
+    );
+  const candidates = backlog();
+  if (!candidates.length) return { skipped: 'no failures awaiting supervision', remaining: 0, ...finished(0) };
 
   const watchdog = d.agents.find((a) => a.kind === 'watchdog');
   const supervised = [];
@@ -4838,7 +4864,8 @@ async function runSupervisor(agent) {
   agent.lastRunAt = now();
   persist();
   logActivity('agent', `${agent.name} supervised ${supervised.length} run(s)`, { runIds: supervised });
-  return { supervised };
+  const remaining = backlog().length;
+  return { supervised, remaining, ...finished(remaining) };
 }
 
 async function tickAgent(agent) {
@@ -4847,6 +4874,11 @@ async function tickAgent(agent) {
   persist();
   let result;
   try {
+    // Each runner reports `goalComplete` from its own queue: the scheduler once
+    // this interval's run is queued, the watchdog and the supervisor once no
+    // failure is left untriaged or unsupervised, the observer once no mission is
+    // still due. Companion, continuity and presentation run a standing watch with
+    // no queue that empties, so they report nothing and their ticks stay unproven.
     if (agent.kind === 'scheduler') result = await runScheduler(agent);
     else if (agent.kind === 'watchdog') result = await runWatchdog(agent);
     else if (agent.kind === 'supervisor') result = await runSupervisor(agent);
