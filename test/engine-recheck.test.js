@@ -10,6 +10,7 @@ process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
 const engine = await load('server/engine.js');
+const goalCheck = await load('server/goal-check.js');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -172,6 +173,38 @@ test('continue-after passes completed steps through and runs only the remainder'
   assert.equal(retry.steps[2].status, 'passed', 'the remaining note step ran');
   assert.equal(probe.executed.filter((type) => type === 'type').length, 1, 'the completed typing was not repeated');
   assert.match(JSON.stringify(retry.log || []), /Passed through/);
+});
+
+test('a run promoted late, after it was already in review, records the verdict again', async () => {
+  const d = resetDb();
+  const wf = workflow('wf_recheck_late');
+  d.workflows = [wf];
+  const probe = stubProbe();
+
+  const run = engine.createRun(wf, { dryRun: false, probe, repair: false, aiReplan: false });
+  const first = await settle(run.id);
+  assert.equal(first.steps[1].status, 'failed');
+
+  // The late case: the run went to review after the finish, its verdict check was
+  // recorded then, and a presenter summary sealed the goal as not met. The
+  // recheck is what turns this run into a pass, well after that record.
+  first.status = 'needs_review';
+  first.presenter = { ...(first.presenter || {}), summary: { ...(first.presenter?.summary || {}), goalMet: false } };
+  goalCheck.checkRunGoal(first, { goal: wf.description });
+  store.persist();
+  assert.equal(first.goalCheck.status, 'incomplete', 'the reviewed run has an unmet goal on record');
+  assert.equal(first.goalCheck.complete, false);
+
+  const rechecked = await engine.recheckRun(first.id, { probe });
+
+  assert.equal(rechecked.status, 'passed', 'the recheck promoted the run it reviewed');
+  assert.equal(rechecked.goalCheck.status, 'complete', 'the stored check describes the run that ends here');
+  assert.equal(rechecked.goalCheck.complete, true);
+  assert.equal(rechecked.goalCheck.previousStatus, 'incomplete', 'the reviewed record is history, not the latest');
+  assert.ok(
+    (rechecked.goalChecks || []).some((check) => check.status === 'incomplete'),
+    'the record made while the run was in review stays in the trace'
+  );
 });
 
 test('a run the recheck promotes to passed records the verdict again', async () => {
