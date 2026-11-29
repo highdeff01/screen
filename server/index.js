@@ -313,12 +313,12 @@ import {
   runSetupCommand,
   setupSummary,
 } from './setup-commands.js';
+import { portTaken, PORT_ATTEMPTS } from './port-range.js';
 
 const START_PORT = Number(process.env.PORT) || 4317;
 // Mutable: when the requested port is taken the console listens on the next
 // free one, and the links and exports it hands out use the port it actually got.
 let PORT = START_PORT;
-const PORT_ATTEMPTS = 20;
 // The desktop-control API stays loopback-only by default, especially on Windows.
 // This explicit Linux-only flag is for isolated sandbox previews, not remote control.
 const HOST = process.platform !== 'win32' && process.argv.includes('--sandbox-preview') ? '0.0.0.0' : '127.0.0.1';
@@ -5161,13 +5161,14 @@ setRunFinishedHook(async (run) => {
 // every port in the range is taken does this stop with a message.
 server.on('error', (err) => {
   if (err?.code !== 'EADDRINUSE') return;
-  if (PORT - START_PORT + 1 >= PORT_ATTEMPTS || PORT >= 65535) {
-    console.error(`Ports ${START_PORT}-${PORT} are all in use — start on a free one: PORT=<port> npm start`);
+  const plan = portTaken({ port: PORT, startPort: START_PORT, attempts: PORT_ATTEMPTS });
+  if (plan.exhausted) {
+    console.error(plan.message);
     releaseDataFolder(DATA);
     process.exit(1);
   }
-  console.warn(`Port ${PORT} is already in use — trying ${PORT + 1}.`);
-  PORT += 1;
+  console.warn(plan.message);
+  PORT = plan.next;
   // The failed handle is closed, so the same server can listen again; startup
   // work still runs once, on whichever port actually binds.
   server.listen(PORT, HOST, onListening);
