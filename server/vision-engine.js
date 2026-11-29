@@ -188,8 +188,50 @@ export function createVisionEngine({
   // without the loop waiting for it: a model call is slower than the stream.
   const listeners = new Set();
   const stats = { captures: 0, skipped: 0, quiet: 0, changed: 0, undecodable: 0, errors: 0, lastError: '' };
+  // The next capture, already asked for while this frame is being judged.
+  // Reading the desktop is the slow half of a frame and the judging is the
+  // other; running them one after the other pays for both, every frame.
+  let prefetched = null;
+
+  function takeShot() {
+    if (prefetched) {
+      const shot = prefetched;
+      prefetched = null;
+      return shot;
+    }
+    return captureFrame();
+  }
+
+  function prefetchShot() {
+    if (prefetched) return;
+    // Start it now, not on a later microtask: the point is that the worker is
+    // already reading the desktop while this frame is decoded and judged.
+    try {
+      prefetched = Promise.resolve(captureFrame());
+    } catch (err) {
+      prefetched = Promise.reject(err);
+    }
+    // A prefetch nobody claims (a stream that just stopped) must not surface as
+    // an unhandled rejection; whoever takes it next reports the failure.
+    prefetched.catch(() => {});
+  }
+
+  /** Throw away a prefetched frame: its file belongs to nobody now. */
+  function dropPrefetch() {
+    const pending = prefetched;
+    prefetched = null;
+    if (!pending) return;
+    pending
+      .then((shot) => {
+        const file = String(shot?.path || '');
+        if (file) fs.rmSync(path.resolve(dataDir, file), { force: true });
+      })
+      .catch(() => {});
+  }
 
   function resetFrames() {
+    // A stream that is starting does not inherit the last one's capture.
+    dropPrefetch();
     fs.rmSync(frameDir, { recursive: true, force: true });
     fs.mkdirSync(frameDir, { recursive: true });
     // A crashed run can leave raw captures behind; they are this engine's own
@@ -236,7 +278,7 @@ export function createVisionEngine({
    * Capture one frame and judge it. Public because a caller may want a single
    * look now, and because it is what the loop calls: the tests drive it directly.
    */
-  async function step() {
+  async function step({ lookahead = false } = {}) {
     if (inFlight) return { skipped: true, busy: true };
     inFlight = true;
     stats.captures += 1;
@@ -246,8 +288,11 @@ export function createVisionEngine({
     const tickStartedAt = now();
     let captureMs = null;
     try {
-      const shot = await captureFrame();
+      const shot = await takeShot();
       captureMs = now() - tickStartedAt;
+      // The worker is idle from here until the next request, and the frame work
+      // below is exactly the time it could spend reading the next desktop.
+      if (lookahead) prefetchShot();
       const file = String(shot?.path || '');
       if (!file) throw new Error('the capture did not name a file');
       const absolute = path.resolve(dataDir, file);
@@ -380,7 +425,7 @@ export function createVisionEngine({
         // cannot be read, which is a stop with a reason rather than a retry.
         let failed = false;
         try {
-          const outcome = await step();
+          const outcome = await step({ lookahead: running });
           failed = Boolean(outcome?.error);
         } catch (err) {
           failed = true;
@@ -437,6 +482,8 @@ export function createVisionEngine({
     stopReason = reason;
     if (timer !== null) cancel(timer);
     timer = null;
+    // A frame already on its way was captured for a stream that is ending.
+    dropPrefetch();
     // The worker exists only to feed this stream; a stopped stream leaves no
     // PowerShell host behind.
     if (stream) {

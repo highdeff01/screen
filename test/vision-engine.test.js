@@ -241,3 +241,39 @@ test('the pieces are the ones the engine claims', () => {
   assert.equal(tracked.elements[0].id, 'el-4-1');
   assert.equal(pruneElements(tracked.elements, 4 + ELEMENT_MISSES + 1).vanished[0].label, 'Retry');
 });
+
+test('the next capture is asked for while the frame in hand is being judged', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-lookahead-'));
+  let captures = 0;
+  const capture = async () => {
+    captures += 1;
+    const file = `captures/cap_${captures}.png`;
+    fs.mkdirSync(path.join(dir, 'captures'), { recursive: true });
+    // A different frame every time, so each one is recorded and announced.
+    fs.writeFileSync(path.join(dir, file), makePng(WIDTH, HEIGHT, (x) => [((x + captures * 13) % 256), 40, 90]));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    return { path: file };
+  };
+  const engine = createVisionEngine({ dataDir: dir, capture });
+  const seenAtFrame = [];
+  engine.onFrame(() => seenAtFrame.push(captures));
+  try {
+    engine.start({ fps: 10 });
+    for (let attempt = 0; attempt < 200 && seenAtFrame.length < 2; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(seenAtFrame.length >= 2, 'the stream produced frames');
+    assert.ok(
+      seenAtFrame[0] >= 2,
+      `the second capture was already requested when the first frame was announced (saw ${seenAtFrame[0]})`
+    );
+    engine.stop();
+    // A frame captured for a stream that just stopped is nobody's: its file goes.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const leftovers = fs.existsSync(path.join(dir, 'captures')) ? fs.readdirSync(path.join(dir, 'captures')) : [];
+    assert.deepEqual(leftovers, [], 'no prefetched capture is left behind');
+  } finally {
+    engine.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
