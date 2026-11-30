@@ -4647,8 +4647,27 @@ route('PATCH', /^\/api\/settings$/, async (req, res) => {
  * (eight full records per agent) that nothing on the page reads.
  */
 function agentStateView(agent) {
-  const { goalChecks, ...rest } = agent;
-  return rest;
+  const { goalChecks, goalCheck, ...rest } = agent;
+  // The polled state carries one short summary of the latest goal check, not
+  // its full trace or its requirement list: the panel reads status, note and a
+  // few pending items, and shipping the whole record (eight checks per agent)
+  // on every poll is what slowed the panel down.
+  if (!goalCheck) return rest;
+  const summary = {
+    at: goalCheck.at,
+    trigger: goalCheck.trigger,
+    status: goalCheck.status,
+    complete: goalCheck.complete,
+    note: goalCheck.note,
+    proven: goalCheck.proven,
+    total: goalCheck.total,
+    goalDiverged: goalCheck.goalDiverged,
+    previousStatus: goalCheck.previousStatus,
+    remaining: Array.isArray(goalCheck.remaining) ? goalCheck.remaining.slice(0, 4) : [],
+    wentWrong: Array.isArray(goalCheck.wentWrong) ? goalCheck.wentWrong.slice(0, 3) : [],
+    tryNext: Array.isArray(goalCheck.tryNext) ? goalCheck.tryNext.slice(0, 4) : [],
+  };
+  return { ...rest, goalCheck: summary };
 }
 
 route('PATCH', /^\/api\/agents\/([^/]+)$/, async (req, res, [id]) => {
