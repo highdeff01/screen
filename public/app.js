@@ -2405,7 +2405,7 @@ function renderRunDetail(run) {
           ${(full.patternTags || []).length ? `<div class="chip-row" style="margin-top:7px">${full.patternTags.map((tag) => `<span class="badge">${esc(tag)}</span>`).join('')}</div>` : ''}
           ${full.failureSignature ? `<p class="dim small mono" style="margin-top:5px">signature: ${esc(full.failureSignature)}</p>` : ''}
           ${full.errorSummary ? `<div class="hint-box" style="margin-top:8px;border-color:rgba(251,113,133,.35)"><strong>${failedSteps.length ? `${failedSteps.length} step${failedSteps.length === 1 ? '' : 's'} failed` : full.screenReviewUnresolved ? 'Screen check needs your review' : 'Needs attention'}</strong><div class="small" style="margin-top:4px">${esc(full.errorSummary)}</div>${full.continuedAfterFailure ? '<div class="small dim" style="margin-top:4px">The run continued with the remaining independent steps after the failure.</div>' : ''}</div>` : ''}
-          ${renderRunGoalCheck(full.goalCheck)}
+          ${renderRunGoalCheck(full.goalCheck)}${renderGoalCheckDelta(full.goalChecks)}
           ${full.recheck && full.recheck.status !== 'checking' ? `<div class="hint-box" style="margin-top:8px;border-color:${full.recheck.status === 'resolved' ? 'rgba(74,222,128,.3)' : 'rgba(56,189,248,.35)'}"><strong>Pending recheck · ${esc(String(full.recheck.status || '').replace(/_/g, ' '))}</strong><div class="small" style="margin-top:4px">${Number(full.recheck.resolved || 0)} step(s) passed · ${Number(full.recheck.unresolved || 0)} still open · ${Number(full.recheck.needsRun || 0)} to re-run${full.recheck.continued ? ` · continuing as ${esc(full.recheck.retryRunId || 'a new run')}` : ''}</div>${(full.recheck.notes || []).slice(-3).map((note) => `<div class="small dim" style="margin-top:2px">${esc(note)}</div>`).join('')}</div>` : ''}
           ${(full.carriedSteps || []).length ? `<div class="hint-box" style="margin-top:8px;border-color:rgba(74,222,128,.25)"><strong>Passed through ${full.carriedSteps.length} completed step(s)</strong><div class="small dim" style="margin-top:3px">${full.carriedSteps.slice(0, 6).map((step) => esc(step.name || step.type || 'step')).join(' · ')}</div></div>` : ''}
           ${(full.recheckTasks || []).filter((task) => task.status === 'open').length ? `<div class="hint-box" style="margin-top:8px;border-color:rgba(251,191,36,.35)"><strong>Tasks assigned by the recheck</strong>${(full.recheckTasks || []).filter((task) => task.status === 'open').slice(-4).map((task) => `<div class="small" style="margin-top:3px"><b>${esc(task.name || task.type || 'step')}</b> · ${esc(task.reason || '')} <span class="dim">(${esc(task.assignedTo || 'operator')})</span></div>`).join('')}</div>` : ''}
@@ -6300,6 +6300,72 @@ function renderRunGoalCheck(check) {
     ${(check.remaining || []).length ? `<div class="small" style="margin-top:4px"><span class="dim">Remains</span>${list(check.remaining.slice(0, 4).map((item) => item.text))}</div>` : ''}
     ${(check.wentWrong || []).length ? `<div class="small" style="margin-top:4px"><span class="dim">Went wrong</span>${list(check.wentWrong.slice(0, 3).map((item) => `${item.what}${item.detail ? ` — ${item.detail}` : ''}`))}</div>` : ''}
     ${(check.tryNext || []).length ? `<div class="small" style="margin-top:4px"><span class="dim">Try next</span>${list(check.tryNext.slice(0, 4))}</div>` : ''}
+  </div>`;
+}
+
+function goalCheckDelta(current, previous) {
+  if (!current || !previous) return null;
+  const wasCovered = new Set(
+    (Array.isArray(previous.requirements) ? previous.requirements : [])
+      .filter((requirement) => requirement?.covered)
+      .map((requirement) => String(requirement.id))
+  );
+  const closed = (Array.isArray(current.requirements) ? current.requirements : []).filter(
+    (requirement) => requirement?.covered && !wasCovered.has(String(requirement.id))
+  );
+  const wrongKey = (item) => `${String(item?.what || '').trim()}\u0000${String(item?.detail || '').trim()}`;
+  const wasWrong = new Set(
+    (Array.isArray(previous.wentWrong) ? previous.wentWrong : []).map(wrongKey)
+  );
+  const seenWrong = new Set();
+  const newlyWrong = (Array.isArray(current.wentWrong) ? current.wentWrong : []).filter((item) => {
+    const key = wrongKey(item);
+    if (wasWrong.has(key) || seenWrong.has(key)) return false;
+    seenWrong.add(key);
+    return true;
+  });
+  const stepOf = (item) => {
+    const match = String(item?.text || '').match(/^Step “(.+)” (\w+)$/);
+    return match ? { name: match[1], status: match[2] } : null;
+  };
+  const beforeSteps = new Set(
+    (Array.isArray(previous.remaining) ? previous.remaining : [])
+      .map(stepOf)
+      .filter(Boolean)
+      .map((step) => step.name)
+  );
+  const newPending = [];
+  const seenStep = new Set();
+  for (const item of Array.isArray(current.remaining) ? current.remaining : []) {
+    const step = stepOf(item);
+    if (!step || step.status !== 'pending' || beforeSteps.has(step.name) || seenStep.has(step.name)) continue;
+    seenStep.add(step.name);
+    newPending.push(step);
+  }
+  return { closed, newlyWrong, newPending };
+}
+
+function renderGoalCheckDelta(checks) {
+  if (!Array.isArray(checks) || checks.length < 2) return '';
+  const current = checks[0];
+  const previous = checks[1];
+  const delta = goalCheckDelta(current, previous);
+  if (!delta) return '';
+  const list = (items) => `<ul class="small" style="margin:2px 0 0 16px">${items.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`;
+  const where = previous.stepName ? `after “${previous.stepName}”` : 'from the previous verdict';
+  const rows = [];
+  if (delta.closed.length) {
+    rows.push(`<div class="small" style="margin-top:4px"><span class="dim">Closed</span>${list(delta.closed.slice(0, 4).map((requirement) => requirement.text || requirement.id))}</div>`);
+  }
+  if (delta.newlyWrong.length) {
+    rows.push(`<div class="small" style="margin-top:4px"><span class="dim">Newly wrong</span>${list(delta.newlyWrong.slice(0, 3).map((item) => `${item.what}${item.detail ? ` — ${item.detail}` : ''}`))}</div>`);
+  }
+  if (delta.newPending.length) {
+    rows.push(`<div class="small" style="margin-top:4px"><span class="dim">New pending</span>${list(delta.newPending.slice(0, 4).map((step) => step.name))}</div>`);
+  }
+  return `<div class="hint-box" style="margin-top:6px;border-color:rgba(129,140,248,.3)">
+    <div class="row wrap" style="gap:6px;align-items:center"><strong>Since previous check</strong><span class="dim small">${esc(where)} · ${esc(fmtTime(previous.at))} → ${esc(fmtTime(current.at))}</span></div>
+    ${rows.length ? rows.join('') : '<div class="small dim" style="margin-top:4px">No requirement closed, nothing new went wrong, and no step became pending.</div>'}
   </div>`;
 }
 
