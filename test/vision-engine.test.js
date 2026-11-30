@@ -277,3 +277,37 @@ test('the next capture is asked for while the frame in hand is being judged', as
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('a fresh step discards the prefetched capture instead of judging it', async () => {
+  // The prefetch is started while the previous frame is judged — for a live loop,
+  // that is while the model is still deciding, so it shows the screen from before
+  // the action. A check that must describe the action cannot use it.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-fresh-'));
+  let captures = 0;
+  const capture = async () => {
+    captures += 1;
+    const file = `captures/cap_${captures}.png`;
+    fs.mkdirSync(path.join(dir, 'captures'), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), makePng(WIDTH, HEIGHT, (x) => [((x + captures * 61) % 256), 40, 90]));
+    return { path: file };
+  };
+  const engine = createVisionEngine({ dataDir: dir, capture });
+  try {
+    const first = await engine.step({ lookahead: true });
+    assert.equal(captures, 2, 'the stream asked for the next capture while judging the first');
+
+    const fresh = await engine.step({ fresh: true });
+    assert.equal(captures, 3, 'the prefetched capture was thrown away and a new one taken');
+    assert.ok(fresh.seq > first.seq, 'the frame that was judged is newer than the one it replaces');
+
+    // Without `fresh`, the stream still takes the prefetch: the fast path is kept.
+    const prefetched = await engine.step({ lookahead: true });
+    assert.equal(captures, 5, 'the frame and one lookahead capture were taken');
+    const reused = await engine.step();
+    assert.equal(captures, 5, 'the ordinary step used the capture already waiting');
+    assert.ok(reused.seq > prefetched.seq);
+  } finally {
+    engine.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

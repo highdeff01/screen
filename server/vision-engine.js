@@ -277,8 +277,15 @@ export function createVisionEngine({
   /**
    * Capture one frame and judge it. Public because a caller may want a single
    * look now, and because it is what the loop calls: the tests drive it directly.
+   *
+   * `lookahead` asks the next capture to start while this frame is judged, which
+   * is what keeps the stream fast. That prefetched shot may be older than the
+   * caller's question — a live loop cleans up after an action and the prefetch
+   * was taken before it — so `fresh` throws the prefetched capture away and pays
+   * for one taken after this call.
    */
-  async function step({ lookahead = false } = {}) {
+  async function step({ lookahead = false, fresh = false } = {}) {
+    if (fresh) dropPrefetch();
     if (inFlight) return { skipped: true, busy: true };
     inFlight = true;
     stats.captures += 1;

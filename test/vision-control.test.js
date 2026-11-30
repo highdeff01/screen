@@ -191,11 +191,13 @@ test('the after-action check waits for a frame captured after the action, not th
   let current = null;
   let acted = false;
   let busyReads = 0;
+  const stepOptions = [];
   const engine = {
     reached: null,
     state: () => ({ goal: { text: 'the goal', reachedAt: engine.reached }, elements: [], current }),
     digest: () => '',
-    async step() {
+    async step(options) {
+      stepOptions.push(options);
       if (!acted) {
         seq += 1;
         current = { seq, at: 'before', changedPct: 100, dirtySections: [], labels: [], elements: [] };
@@ -239,6 +241,10 @@ test('the after-action check waits for a frame captured after the action, not th
   assert.equal(state.history[0].changed, true, 'the fresh frame after the action judged it');
   assert.equal(prompts.length, 1, 'the model was asked once — the click was never re-planned');
   assert.doesNotMatch(String(prompts[0][1].content), /did not change/);
+  assert.ok(
+    stepOptions.some((options) => options?.fresh === true),
+    'the after-action check told the engine to discard the frame it prefetched'
+  );
 });
 
 test('a check that never gets a fresh frame is unknown, not a miss', async () => {

@@ -372,10 +372,10 @@ export function createVisionController({
   }
 
   /** One capture attempt, in the outcome shape the engine reports. */
-  async function read() {
+  async function read({ fresh = false } = {}) {
     let outcome = null;
     try {
-      outcome = await engine.step();
+      outcome = await engine.step({ fresh });
     } catch (err) {
       throw Object.assign(new Error(`The screen could not be read: ${String(err?.message || err).slice(0, 200)}`), {
         unreadable: Boolean(err?.unreadable),
@@ -397,11 +397,14 @@ export function createVisionController({
    *
    * The stream is already capturing, so the frame sitting in the engine may have
    * been taken before the action being judged — `busy` hands back exactly that
-   * one. Judging it calls a click that worked a screen that “did not change” and
-   * re-plans work already done. So every poll asks for its own capture, and only
-   * an answer produced by one counts: a capture that was already in flight is
-   * `busy` and is asked again rather than trusted. A capture that reports the
-   * desktop identical to the last frame it kept is a real “nothing changed”.
+   * one, and the lookahead capture the stream started while the model was still
+   * deciding is another. Judging either calls a click that worked a screen that
+   * “did not change” and re-plans work already done. So every poll asks the
+   * engine for a `fresh` capture: the prefetched shot is discarded, and a
+   * capture already in flight is `busy` and is asked again rather than trusted.
+   * Only an answer produced by a capture this poll started counts. A capture
+   * that reports the desktop identical to the last frame it kept is a real
+   * “nothing changed”, because that capture happened after the question.
    *
    * `changed: null` means no fresh frame arrived in time. That is not a failed
    * action, and it must never become a replan.
@@ -409,7 +412,7 @@ export function createVisionController({
   async function verify({ sinceSeq = 0, timeoutMs = verifyTimeoutMs } = {}) {
     const deadline = clock() + Math.max(0, timeoutMs);
     for (;;) {
-      const outcome = await read();
+      const outcome = await read({ fresh: true });
       if (outcome?.identical === true || outcome?.quiet === true) {
         return { frame: engine.state?.().current || null, changed: false, fresh: true };
       }
