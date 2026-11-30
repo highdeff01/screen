@@ -4377,13 +4377,6 @@ async function executeRun(runId) {
     pushLog(run, 'warn', `Hand-off draft could not be built: ${err.message}`);
   }
 
-  // The automatic recheck and the hand-off both run after the verdict above: a
-  // recheck can promote the run to passed, and a run can still settle into
-  // review from work that only finishes here. Record the final verdict now, so
-  // the stored check describes the run that actually ended — not one that was
-  // about to be rechecked or still in review.
-  recordVerdictGoal();
-
   if (runFinishedHook) {
     Promise.resolve(runFinishedHook(run)).catch((err) => {
       run.log.push({ at: now(), level: 'warn', message: `Run-finished hook failed: ${err.message}` });
@@ -4431,6 +4424,12 @@ async function executeRun(runId) {
   for (const text of suggestionsFor(workflow, run)) {
     addSuggestion(text, 'workflow', run.workflowId, run.id);
   }
+
+  // Re-record the verdict as the very last step: the automatic recheck (above)
+  // may have promoted the run to passed, and the hand-off / suggestions may have
+  // settled further state. Recording here ensures the stored check describes the
+  // run that actually ended — not one that was about to be rechecked.
+  recordVerdictGoal();
 }
 
 function runnerMs(a, b) {
