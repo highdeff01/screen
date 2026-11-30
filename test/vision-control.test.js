@@ -247,6 +247,73 @@ test('the after-action check waits for a frame captured after the action, not th
   );
 });
 
+test('a click that only moved the control it touched is a change, not a miss', async () => {
+  // A checkbox tick moves a few pixels: the whole frame reports 0.2% changed.
+  // The box around the click moved, so the action landed and must not be
+  // re-planned.
+  let seq = 0;
+  let current = null;
+  let acted = false;
+  let beforeAction = null;
+  const stepOptions = [];
+  const engine = {
+    reached: null,
+    state: () => ({ goal: { text: 'the goal', reachedAt: engine.reached }, elements: [], current }),
+    digest: () => '',
+    async step(options) {
+      stepOptions.push(options);
+      if (!acted) {
+        seq += 1;
+        current = { seq, at: 'before', changedPct: 100, dirtySections: [], labels: [], elements: [] };
+        return current;
+      }
+      seq += 1;
+      current = {
+        seq,
+        at: 'after',
+        changedPct: 0.2,
+        dirtySections: [],
+        region: { x: 0.45, y: 0.45, w: 0.1, h: 0.1, cells: 4, changedCells: 1, changedPct: 25, peakDelta: 42, moved: true },
+        labels: [],
+        elements: [],
+      };
+      return current;
+    },
+    markGoalReached(reason) {
+      engine.reached = reason;
+      return { reason };
+    },
+    setGoal() {},
+    onFrame: () => () => {},
+  };
+  let clicks = 0;
+  const { controller: loop, prompts } = controller({
+    engine,
+    answers: [
+      { action: { type: 'click', x: 0.5, y: 0.5 } },
+      { done: true, why: 'the box is ticked' },
+    ],
+    act: async () => {
+      clicks += 1;
+      acted = true;
+      beforeAction = engine.state().current;
+      return { output: 'clicked' };
+    },
+  });
+  loop.start({ goal: 'tick the remember-me box' });
+  await waitFor(() => loop.state().running === false);
+
+  const state = loop.state();
+  assert.equal(clicks, 1, 'the click that landed was not repeated');
+  assert.equal(state.replans, 0, 'a small control that moved is not a miss');
+  assert.equal(state.history[0].changed, true, 'movement in the touched box is the change');
+  const check = stepOptions.find((options) => options?.fresh && options?.focus);
+  assert.ok(check, 'the after-action check told the engine which point the click touched');
+  assert.deepEqual(check.focus, { x: 0.5, y: 0.5 });
+  assert.equal(check.baselineSeq, beforeAction.seq, 'the check compares with the frame the action started from');
+  assert.equal(prompts.length, 1, 'the model was asked once — the click was never re-planned');
+});
+
 test('a check that never gets a fresh frame is unknown, not a miss', async () => {
   let seq = 0;
   let current = null;

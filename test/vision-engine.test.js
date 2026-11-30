@@ -77,9 +77,9 @@ function harness() {
   return {
     dir,
     engine,
-    feed(png) {
+    feed(png, options = {}) {
       buffer = png;
-      return engine.step();
+      return engine.step(options);
     },
     files: () => fs.readdirSync(path.join(dir, 'vision')).filter((name) => name.endsWith('.png')),
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
@@ -122,6 +122,70 @@ test('a capture dropped for changing too little is reported as skipped', async (
     assert.equal(state.stats.skipped, 0);
     assert.equal(state.stats.skipRate, 50, 'the unchanged share counts both kinds of drop');
     assert.match(h.engine.digest(), /1 capture\(s\) dropped as unchanged or below the change threshold/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('a small control the action names is kept even when the whole screen barely moved', async () => {
+  const h = harness();
+  const W = 640;
+  const H = 480;
+  // A checkbox tick: 8x8 pixels at the centre of a 640x480 desktop. The whole
+  // frame changes by a third of one percent, under MIN_CHANGE_PCT.
+  const ticked = (x, y) => (x >= 316 && x < 324 && y >= 236 && y < 244 ? [250, 250, 250] : [24, 26, 32]);
+  try {
+    const first = await h.feed(makePng(W, H, flat(24, 26, 32)));
+    const tick = await h.feed(makePng(W, H, ticked), { fresh: true, focus: { x: 0.5, y: 0.5 } });
+    assert.ok(tick.changedPct < 1, `the whole screen moved only ${tick.changedPct}%`);
+    assert.equal(tick.quiet, undefined, 'the box the click touched moved, so the frame is not quiet');
+    assert.equal(tick.region.moved, true);
+    assert.ok(tick.region.peakDelta >= 1, 'the tick is visible on the box’s own scale');
+    assert.ok(tick.region.cells > 0 && tick.region.cells < 32 * 18, 'only the box is compared');
+    assert.equal(h.engine.state().current.seq, tick.seq, 'the updated control is the frame the next decision sees');
+    assert.ok(tick.seq > first.seq);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('a tick the stream dropped as quiet is still a change against the frame the action started from', async () => {
+  const h = harness();
+  const W = 640;
+  const H = 480;
+  const ticked = (x, y) => (x >= 316 && x < 324 && y >= 236 && y < 244 ? [250, 250, 250] : [24, 26, 32]);
+  try {
+    const first = await h.feed(makePng(W, H, flat(24, 26, 32)));
+    // The stream sees the tick first and drops it: the whole screen is still.
+    const quiet = await h.feed(makePng(W, H, ticked));
+    assert.equal(quiet.quiet, true, 'without a focus the tick is below the whole-screen threshold');
+
+    // The after-action check captures the same screen, byte for byte, but the
+    // frame the action started from did not have the tick: the box moved, so the
+    // capture is kept instead of dropped and the next decision sees the tick.
+    const same = await h.feed(makePng(W, H, ticked), { fresh: true, focus: { x: 0.5, y: 0.5 }, baselineSeq: first.seq });
+    assert.equal(same.identical, undefined, 'the matching capture became a kept frame');
+    assert.equal(same.region.moved, true, 'the box differs from the frame the action started from');
+    assert.ok(same.region.peakDelta >= 1);
+    assert.ok(same.seq > first.seq);
+    assert.equal(h.engine.state().current.seq, same.seq, 'the ticked screen is now the current frame');
+    assert.equal(h.engine.state().stats.quiet, 1, 'only the stream’s first look at the tick was dropped');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('a tick outside the box the action names is not the action’s change', async () => {
+  const h = harness();
+  const W = 640;
+  const H = 480;
+  // The same tiny square, but in the top-left while the click was at the centre.
+  const ticked = (x, y) => (x >= 20 && x < 28 && y >= 20 && y < 28 ? [250, 250, 250] : [24, 26, 32]);
+  try {
+    await h.feed(makePng(W, H, flat(24, 26, 32)));
+    const outside = await h.feed(makePng(W, H, ticked), { fresh: true, focus: { x: 0.5, y: 0.5 } });
+    assert.equal(outside.quiet, true, 'movement far from the click does not count as its change');
+    assert.equal(outside.region.moved, false);
   } finally {
     h.cleanup();
   }

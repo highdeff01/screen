@@ -372,10 +372,10 @@ export function createVisionController({
   }
 
   /** One capture attempt, in the outcome shape the engine reports. */
-  async function read({ fresh = false } = {}) {
+  async function read({ fresh = false, focus = null, baselineSeq = 0 } = {}) {
     let outcome = null;
     try {
-      outcome = await engine.step({ fresh });
+      outcome = await engine.step({ fresh, focus, baselineSeq });
     } catch (err) {
       throw Object.assign(new Error(`The screen could not be read: ${String(err?.message || err).slice(0, 200)}`), {
         unreadable: Boolean(err?.unreadable),
@@ -406,22 +406,40 @@ export function createVisionController({
    * that reports the desktop identical to the last frame it kept is a real
    * “nothing changed”, because that capture happened after the question.
    *
+   * `focus` is the normalized point the action touched, and `baselineSeq` the
+   * kept frame it started from. A click that only ticks a checkbox moves too few
+   * pixels for the whole-screen share, so the movement inside the box around
+   * that point counts too. The baseline lets that still work when the stream
+   * already saw the tick, dropped it as below the whole-screen threshold, and
+   * made it the reference: an identical capture is then compared with the frame
+   * from before the action, not with the frame it just matched.
+   *
    * `changed: null` means no fresh frame arrived in time. That is not a failed
    * action, and it must never become a replan.
    */
-  async function verify({ sinceSeq = 0, timeoutMs = verifyTimeoutMs } = {}) {
+  async function verify({ sinceSeq = 0, baselineSeq = 0, focus = null, timeoutMs = verifyTimeoutMs } = {}) {
     const deadline = clock() + Math.max(0, timeoutMs);
     for (;;) {
-      const outcome = await read({ fresh: true });
-      if (outcome?.identical === true || outcome?.quiet === true) {
-        return { frame: engine.state?.().current || null, changed: false, fresh: true };
+      const outcome = await read({ fresh: true, focus, baselineSeq });
+      const region = outcome?.region || null;
+      if (outcome?.identical === true) {
+        // Nothing moved in the whole file, but the box the action touched may
+        // have moved since the frame the action started from — the stream may
+        // have eaten the tick as a quiet frame before this check asked.
+        return { frame: engine.state?.().current || null, changed: region?.moved === true, fresh: true, region };
+      }
+      if (outcome?.quiet === true) {
+        return { frame: engine.state?.().current || null, changed: region?.moved === true, fresh: true, region };
       }
       const seq = Number(outcome?.seq);
       if (Number.isFinite(seq) && seq > 0) {
         return {
           frame: outcome,
-          changed: seq > sinceSeq && (outcome.changedPct === null || outcome.changedPct === undefined || outcome.changedPct >= NO_CHANGE_PCT),
+          changed:
+            seq > sinceSeq &&
+            (region?.moved === true || outcome.changedPct === null || outcome.changedPct === undefined || outcome.changedPct >= NO_CHANGE_PCT),
           fresh: true,
+          region,
         };
       }
       if (clock() >= deadline) return { frame: engine.state?.().current || null, changed: null, fresh: false };
@@ -558,6 +576,10 @@ export function createVisionController({
       }
       let acted = false;
       let reason = '';
+      // The frame the action is measured from: whatever the stream had kept
+      // just before it ran. A tick that is too small for the whole screen can
+      // still be compared around the point inside this frame.
+      let actionSeq = 0;
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         if (!running) return state();
         if (attempt) {
@@ -566,6 +588,7 @@ export function createVisionController({
           await wait(retryDelayMs);
         }
         const before = clock();
+        actionSeq = Number(engine.state?.().current?.seq) || actionSeq;
         try {
           await perform(action);
           acted = true;
@@ -595,9 +618,15 @@ export function createVisionController({
       // this one can be evidence about the action, so the check below asks for a
       // capture of its own instead of reading this one back.
       const sinceSeq = Number(engine.state?.().current?.seq) || Number(frame?.seq) || 0;
+      // The point the click touched, in the normalized frame the model used.
+      // Typing and keystrokes have no point, so their check stays whole-screen.
+      const focus =
+        POINT_TYPES.has(action.type) && Number.isFinite(Number(action.x)) && Number.isFinite(Number(action.y))
+          ? { x: Number(action.x), y: Number(action.y) }
+          : null;
       let check = { frame: null, changed: null, fresh: false };
       try {
-        check = await verify({ sinceSeq });
+        check = await verify({ sinceSeq, baselineSeq: actionSeq, focus });
       } catch (err) {
         lastError = String(err?.message || err).slice(0, 240);
         errors += 1;

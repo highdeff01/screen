@@ -34,7 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA } from './store.js';
 import { decodePng, cellSignature } from './png.js';
-import { diffSignatures, signatureHash } from './visual.js';
+import { diffRegion, diffSignatures, signatureHash } from './visual.js';
 import { createCaptureStream, RAW_DIR } from './vision-capture.js';
 
 export const MIN_FPS = 1;
@@ -47,6 +47,12 @@ export const SECTION_COLS = 4;
 export const SECTION_ROWS = 3;
 /** A section changed when its own signature moved by more than this. */
 export const DIRTY_PCT = 1;
+/**
+ * How far around the point an action named the after-action check looks. A
+ * checkbox, a radio button or a small tab repaints inside this box, while the
+ * screen-wide share of the same repaint is under the whole-frame threshold.
+ */
+export const FOCUS_RADIUS_PX = 28;
 /**
  * How much of the screen must move before a frame is worth keeping. This is the
  * same rule the run loop already uses to call a screen settled: a blinking caret
@@ -72,6 +78,29 @@ export function referenceHash(buffer) {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * The normalized box around a point the caller touched, or null when the point
+ * or the frame's size cannot place it. The radius is in pixels of the captured
+ * frame; the edges are clamped to the frame instead of shrinking the box off it.
+ */
+export function regionAroundFocus(focus, width, height, radiusPx = FOCUS_RADIUS_PX) {
+  const x = Number(focus?.x);
+  const y = Number(focus?.y);
+  const w = Number(width);
+  const h = Number(height);
+  if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+  const radius = Math.max(1, Number(radiusPx) || 0);
+  const rx = radius / w;
+  const ry = radius / h;
+  const left = clamp01(x - rx);
+  const right = clamp01(x + rx);
+  const top = clamp01(y - ry);
+  const bottom = clamp01(y + ry);
+  if (!(right > left) || !(bottom > top)) return null;
+  return { x: left, y: top, w: right - left, h: bottom - top };
 }
 
 /** The grid a frame is split into, in normalized coordinates. */
@@ -174,6 +203,12 @@ export function createVisionEngine({
   let seq = 0;
   let previous = null;
   let previousSections = null;
+  // The signature of every kept frame, by seq. The after-action check may ask
+  // about a frame captured before the action after the stream has already seen
+  // and dropped the small change as quiet; comparing against that frame is how
+  // it can still tell the control moved.
+  const signatures = new Map();
+  let lastSize = null;
   let lastHash = null;
   let frames = [];
   let tracked = [];
@@ -241,6 +276,8 @@ export function createVisionEngine({
     tracked = [];
     previous = null;
     previousSections = null;
+    lastSize = null;
+    signatures.clear();
     lastHash = null;
     seq = 0;
   }
@@ -270,6 +307,7 @@ export function createVisionEngine({
       } catch {
         // A frame already gone is not a problem; the history is what matters.
       }
+      signatures.delete(dropped.seq);
       frames.pop();
     }
   }
@@ -283,8 +321,16 @@ export function createVisionEngine({
    * caller's question — a live loop cleans up after an action and the prefetch
    * was taken before it — so `fresh` throws the prefetched capture away and pays
    * for one taken after this call.
+   *
+   * `focus` is the normalized point an action touched. The caller then gets the
+   * movement inside a small box around that point as well as the whole-screen
+   * share, so a checkbox tick that moves a few pixels counts as a change even
+   * though the rest of the desktop is still. `baselineSeq` is the kept frame the
+   * action was measured from: when the stream has already seen the small change
+   * and dropped it as quiet, an identical capture is compared against that frame
+   * instead of against the frame it was just dropped after.
    */
-  async function step({ lookahead = false, fresh = false } = {}) {
+  async function step({ lookahead = false, fresh = false, focus = null, baselineSeq = 0 } = {}) {
     if (fresh) dropPrefetch();
     if (inFlight) return { skipped: true, busy: true };
     inFlight = true;
@@ -316,10 +362,28 @@ export function createVisionEngine({
       }
 
       const hash = referenceHash(bytes);
+      // A byte-identical capture is still evidence when the last captures were
+      // quiet ones the stream dropped: the change may have arrived, been below
+      // the whole-screen threshold, and become the reference. Against the frame
+      // the action started from, the box the action touched can show the
+      // movement the frame cannot. When it does, the capture is kept rather than
+      // dropped, so the next decision sees the control as it is now instead of
+      // the screen before it updated.
+      let identicalRegion = null;
       if (hash === lastHash) {
-        discardCapture();
-        stats.skipped += 1;
-        return { skipped: true, identical: true, at: now() };
+        const baseline = Number(baselineSeq) > 0 ? signatures.get(Number(baselineSeq)) : null;
+        if (focus && previous && baseline && lastSize) {
+          const box = regionAroundFocus(focus, lastSize.width, lastSize.height);
+          if (box) {
+            const diff = diffRegion(baseline, previous, box);
+            if (diff.cells) identicalRegion = { ...box, ...diff };
+          }
+        }
+        if (!identicalRegion?.moved) {
+          discardCapture();
+          stats.skipped += 1;
+          return { skipped: true, identical: true, at: now(), ...(identicalRegion ? { region: identicalRegion } : {}) };
+        }
       }
 
       seq += 1;
@@ -327,8 +391,10 @@ export function createVisionEngine({
       const decoded = decodePng(bytes);
       let global = null;
       let dirtySections = [];
+      let focusDiff = identicalRegion;
       let changedPct = 100;
       if (decoded) {
+        lastSize = { width: decoded.width, height: decoded.height };
         global = cellSignature(decoded, { cols: 32, rows: 18 });
         const own = sections.map((section) => cellSignature(decoded, {
           cols: 8,
@@ -341,6 +407,11 @@ export function createVisionEngine({
         if (previous) {
           const delta = diffSignatures(previous, global);
           changedPct = delta.changedPct;
+          const box = !focusDiff && focus ? regionAroundFocus(focus, decoded.width, decoded.height) : null;
+          if (box) {
+            const diff = diffRegion(previous, global, box);
+            if (diff.cells) focusDiff = { ...box, ...diff };
+          }
         }
         if (previousSections) {
           dirtySections = own
@@ -358,7 +429,11 @@ export function createVisionEngine({
         previous = null;
       }
 
-      const quiet = changedPct !== null && changedPct < minChangedPct;
+      // Movement in the box the action touched is a change the whole screen is
+      // too coarse to see: a checkbox, a tab, a radio button. It keeps the
+      // frame, so the next decision is looking at the screen that really is
+      // there instead of the one before the control updated.
+      const quiet = changedPct !== null && changedPct < minChangedPct && !focusDiff?.moved;
       if (quiet) {
         // A frame the caller asked to ignore is a skipped frame in every way
         // that matters, but it still advanced the reference. Nothing is written:
@@ -367,7 +442,7 @@ export function createVisionEngine({
         lastHash = hash;
         lastFrameAt = now();
         discardCapture();
-        return { skipped: true, quiet: true, changedPct, at };
+        return { skipped: true, quiet: true, changedPct, region: focusDiff, at };
       }
 
       const name = `frame-${String(seq).padStart(6, '0')}.png`;
@@ -389,6 +464,7 @@ export function createVisionEngine({
         signatureHash: global ? signatureHash(global) : null,
         changedPct,
         dirtySections,
+        region: focusDiff,
         labels: [],
         elements: tracked.map((element) => ({ id: element.id, label: element.label, kind: element.kind, x: element.x, y: element.y, w: element.w, h: element.h, seen: element.seen })),
         vanished: pruned.vanished.map((element) => ({ id: element.id, label: element.label })),
@@ -396,6 +472,7 @@ export function createVisionEngine({
         height: decoded?.height || null,
       };
       frames.unshift(record);
+      signatures.set(seq, global);
       lastHash = hash;
       lastFrameAt = now();
       stats.changed += 1;
