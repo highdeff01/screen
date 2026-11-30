@@ -291,16 +291,6 @@ export function reorderPending(run, desiredIds = [], { fromId = null } = {}) {
   return record;
 }
 
-/**
- * The decision only: given what is on screen, which pending step should go
- * first? The next pending step wins unless its own control is missing and a
- * later step's control is visible.
- *
- * Guard rails, learned the hard way: a reorder only happens while a step is
- * already running (the leading focus/launch of a plan is never rewritten), a
- * lifecycle step or a step with its own skip rule is never moved or crossed,
- * and a run accepts at most two moves.
- */
 const LIFECYCLE_STEPS = new Set(['launchApp', 'focusWindow', 'windowAction', 'closeWindow']);
 const MAX_REORDERS_PER_RUN = 2;
 
@@ -316,8 +306,8 @@ function movable(step) {
  * knows nothing about `currentStepId`.
  *
  * Guard rails, learned the hard way: only click steps that name a control are
- * ever moved, a lifecycle step or a step with its own skip rule is never moved
- * or crossed, and a run accepts at most two moves.
+ * ever moved; a lifecycle step or a step with its own skip rule is never moved
+ * or crossed.
  */
 export function chooseReorder(run, labels = [], clicks = []) {
   const labelSet = new Set((labels || []).map(norm).filter(Boolean));

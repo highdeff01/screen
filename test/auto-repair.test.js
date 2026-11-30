@@ -225,9 +225,10 @@ test('the monitor moves a visible later step ahead of a missing one', () => {
       { id: 'c', type: 'clickElement', name: 'Notifications', params: { name: 'Notifications' }, status: 'pending' },
     ],
   });
-  const decision = repair.chooseReorder(entry, ['Profile', 'Notifications']);
+  const clicks = entry.steps.slice(1);
+  const decision = repair.chooseReorder(entry, ['Profile', 'Notifications'], clicks);
   assert.equal(decision.ids[0], 'c');
-  assert.equal(repair.chooseReorder(entry, ['Continue']), null, 'no move when the next step is already possible');
+  assert.equal(repair.chooseReorder(entry, ['Continue'], clicks), null, 'no move when the next step is already possible');
 });
 
 test('the monitor only ever moves a click that names a control', () => {
@@ -241,8 +242,9 @@ test('the monitor only ever moves a click that names a control', () => {
       { id: 'd', type: 'clickElement', name: 'Settings', params: { name: 'Settings' }, status: 'pending' },
     ],
   });
-  assert.deepEqual(repair.monitorCandidates(entry).map((step) => step.id), ['b'], 'a non-click step ends the candidates');
-  assert.equal(repair.chooseReorder(entry, ['Settings']), null, 'no click is moved over a typing step');
+  const candidates = repair.reorderCandidates(entry, entry.steps[1]);
+  assert.deepEqual(candidates.map((step) => step.id), ['b'], 'a non-click step ends the candidates');
+  assert.equal(repair.chooseReorder(entry, ['Settings'], candidates), null, 'no click is moved over a typing step');
   const unnamed = run({
     id: 'run_unnamed',
     status: 'running',
@@ -253,10 +255,11 @@ test('the monitor only ever moves a click that names a control', () => {
       { id: 'c', type: 'click', name: 'Click at 300,400', params: { x: 300, y: 400 }, status: 'pending' },
     ],
   });
-  assert.equal(repair.chooseReorder(unnamed, ['Click at 300,400']), null, 'a coordinate click names no control');
+  const unnamedCandidates = repair.reorderCandidates(unnamed, unnamed.steps[1]);
+  assert.equal(repair.chooseReorder(unnamed, ['Click at 300,400'], unnamedCandidates), null, 'a coordinate click names no control');
 });
 
-test('the monitor never rewrites a plan before a step is running', () => {
+test('a leading focus step offers no reorder candidates', () => {
   const entry = run({
     status: 'running',
     currentStepId: null,
@@ -265,7 +268,8 @@ test('the monitor never rewrites a plan before a step is running', () => {
       { id: 'b', type: 'clickElement', name: 'Notifications', params: { name: 'Notifications' }, status: 'pending' },
     ],
   });
-  assert.equal(repair.chooseReorder(entry, ['Notifications']), null, 'the leading focus step is never moved');
+  assert.deepEqual(repair.reorderCandidates(entry, entry.steps[0]), [], 'the leading focus step is never moved');
+  assert.equal(repair.chooseReorder(entry, ['Notifications'], []), null);
 });
 
 test('the monitor never crosses a focus/launch step or a skip rule', () => {
@@ -279,7 +283,9 @@ test('the monitor never crosses a focus/launch step or a skip rule', () => {
       { id: 'd', type: 'clickElement', name: 'Notifications', params: { name: 'Notifications' }, status: 'pending' },
     ],
   });
-  assert.equal(repair.chooseReorder(entry, ['Notifications']), null, 'a step after a focus guard stays after it');
+  const guarded = repair.reorderCandidates(entry, entry.steps[1]);
+  assert.deepEqual(guarded.map((step) => step.id), ['b'], 'a step after a focus guard stays after it');
+  assert.equal(repair.chooseReorder(entry, ['Notifications'], guarded), null);
   const skipEntry = run({
     id: 'run_skip',
     status: 'running',
@@ -290,10 +296,12 @@ test('the monitor never crosses a focus/launch step or a skip rule', () => {
       { id: 'c', type: 'clickElement', name: 'Settings', params: { name: 'Settings' }, skipIfVisible: 'Notifications', status: 'pending' },
     ],
   });
-  assert.equal(repair.chooseReorder(skipEntry, ['Settings']), null, 'a step with its own skip rule is left alone');
+  const skipCandidates = repair.reorderCandidates(skipEntry, skipEntry.steps[1]);
+  assert.equal(repair.chooseReorder(skipEntry, ['Settings'], skipCandidates), null, 'a step with its own skip rule is left alone');
 });
 
-test('the monitor stops after two moves in one run', () => {
+test('the check stops after two moves in one run', async () => {
+  reset();
   const entry = run({
     status: 'running',
     currentStepId: 'a',
@@ -304,7 +312,15 @@ test('the monitor stops after two moves in one run', () => {
       { id: 'c', type: 'clickElement', name: 'Notifications', params: { name: 'Notifications' }, status: 'pending' },
     ],
   });
-  assert.equal(repair.chooseReorder(entry, ['Notifications']), null);
+  let reads = 0;
+  const result = await repair.reorderBeforeStep(entry, entry.steps[1], {
+    read: async () => {
+      reads += 1;
+      return ['Notifications'];
+    },
+  });
+  assert.equal(result, null);
+  assert.equal(reads, 0, 'the cap is checked before a screen read');
 });
 
 test('the screen check runs before a pending click, so a fast pair cannot outrun it', async () => {
