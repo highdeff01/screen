@@ -256,3 +256,75 @@ test('a click far from the only change on screen is still a miss', async () => {
   assert.match(step.error || '', /nothing on screen changed and no check confirmed it/);
   assert.equal(finished.effectFailures, 1);
 });
+
+/** Two pending clicks whose controls can be found by the injected label reader. */
+function reorderWorkflow(id) {
+  return {
+    id: `wf_engine_reorder_${id}`,
+    name: 'Engine reorder',
+    description: 'Continue, then open notifications.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'stop', maxRetries: 0 },
+    steps: [
+      { id: 'stp_continue', type: 'clickElement', name: 'Continue', params: { name: 'Continue' }, timeoutMs: 8000 },
+      { id: 'stp_notifications', type: 'clickElement', name: 'Notifications', params: { name: 'Notifications' }, timeoutMs: 8000 },
+    ],
+  };
+}
+
+test('the engine moves a visible later click into the slot before it runs', async () => {
+  const d = resetDb();
+  d.settings.visualChecks = false;
+  const workflow = reorderWorkflow('seam');
+  d.workflows = [workflow];
+  const executed = [];
+  const readArgs = [];
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    probe: {
+      ...probe({ focused: { found: true, name: 'Notifications', value: '', window: 'Sightline' }, output: 'clicked' }),
+      // The seam: a probe-supplied label reader keeps the check off the desktop.
+      readMonitorLabels: async (args) => {
+        readArgs.push(args);
+        return ['Notifications'];
+      },
+      executeStep: async (step) => {
+        executed.push(step.id);
+        return { output: 'clicked', evidence: [] };
+      },
+    },
+  });
+  const finished = await settle(run.id);
+
+  assert.deepEqual(executed, ['stp_notifications', 'stp_continue'], 'the visible control ran before the missing one');
+  assert.equal(readArgs.length, 1, 'the injected reader supplied the labels');
+  assert.equal(readArgs[0]?.run?.id, run.id, 'the reader saw the run being checked');
+  assert.equal(finished.monitor?.reads, 1);
+  assert.equal(finished.monitor?.reorders, 1);
+  assert.equal(finished.reorders?.[0]?.movedName, 'Notifications');
+  assert.equal(finished.reorders?.[0]?.aheadOfName, 'Continue');
+  assert.match(finished.monitor?.lastNote || '', /moved “Notifications” ahead of “Continue”/);
+});
+
+test('a probe without a label reader still skips the screen check', async () => {
+  const d = resetDb();
+  d.settings.visualChecks = false;
+  const workflow = reorderWorkflow('no_reader');
+  d.workflows = [workflow];
+  const executed = [];
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    probe: {
+      ...probe({ focused: { found: true, name: 'Notifications', value: '', window: 'Sightline' }, output: 'clicked' }),
+      executeStep: async (step) => {
+        executed.push(step.id);
+        return { output: 'clicked', evidence: [] };
+      },
+    },
+  });
+  const finished = await settle(run.id);
+
+  assert.deepEqual(executed, ['stp_continue', 'stp_notifications'], 'the plan keeps its order');
+  assert.equal(finished.monitor, undefined, 'no screen read was taken');
+  assert.equal((finished.reorders || []).length, 0);
+});
