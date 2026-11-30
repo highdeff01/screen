@@ -4277,10 +4277,9 @@ async function executeRun(runId) {
     run.errorSummary = `Goal not verified: ${reason}.`;
     pushLog(run, 'warn', `Marked needs review: ${reason}.`);
   }
-  // The verdict is part of the goal's story: one last check with the run settled.
-  // It is recorded after every status decision — a run whose steps all passed
-  // can still be sent to review just above — so the check describes how the run
-  // actually ended instead of calling a run complete that ends in review.
+  // The verdict is recorded once, at the very end (after the automatic recheck
+  // below), so a run that flips to review late is not described as complete.
+  // (The definition lives here so the final call below can use it.)
   const recordVerdictGoal = () => {
     try {
       checkRunGoal(run, { goal: workflowGoal(workflow, run) });
@@ -4289,7 +4288,6 @@ async function executeRun(runId) {
       // Advisory, like every other goal check.
     }
   };
-  recordVerdictGoal();
   // Decide after follow-up and goal verification, so a run whose commands all
   // passed but whose goal was not proved still gets an evidence-gathering pass.
   if (!run.dryRun && !run.shadow && ['failed', 'needs_review'].includes(run.status)) {
@@ -4379,10 +4377,11 @@ async function executeRun(runId) {
     pushLog(run, 'warn', `Hand-off draft could not be built: ${err.message}`);
   }
 
-  // The automatic recheck and the hand-off both run after that verdict: a recheck
-  // can promote the run to passed, and the hand-off settles the desk the goal
-  // described. Record the check once more so the stored verdict describes the
-  // run that ended here, not the one that was about to be rechecked.
+  // The automatic recheck and the hand-off both run after the verdict above: a
+  // recheck can promote the run to passed, and a run can still settle into
+  // review from work that only finishes here. Record the final verdict now, so
+  // the stored check describes the run that actually ended — not one that was
+  // about to be rechecked or still in review.
   recordVerdictGoal();
 
   if (runFinishedHook) {

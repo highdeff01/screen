@@ -10,6 +10,7 @@ process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
 const engine = await load('server/engine.js');
+const goalCheck = await load('server/goal-check.js');
 
 after(() => {
   try {
@@ -171,6 +172,11 @@ test('the verdict check is recorded after a passing run flips to review', async 
   assert.equal(finished.goalCheck.complete, false, 'the verdict check reads the status the run actually ended with');
   assert.equal(finished.goalCheck.status, 'incomplete');
   assert.equal(finished.goalCheck.stepName, '', 'the verdict check belongs to the run, not a step');
+  assert.equal(
+    (finished.goalChecks || []).filter((check) => !check.stepId).length,
+    1,
+    'the verdict is recorded once, after the flip, not before it'
+  );
   assert.ok(
     finished.goalCheck.wentWrong.some((item) => /needs review/i.test(item.what || '')),
     'the check says the run went to review instead of claiming the goal was reached'
@@ -178,4 +184,37 @@ test('the verdict check is recorded after a passing run flips to review', async 
   for (const check of (finished.goalChecks || []).filter((item) => item.stepId)) {
     assert.equal(check.complete, null, 'a passing step of the plan is not the goal');
   }
+});
+
+test('a run that flips to review late re-records the verdict as incomplete', async () => {
+  quietSettings();
+  const workflow = workflowWith(
+    [
+      { id: 'v1', type: 'screenshot', name: 'Capture the first screen', params: {} },
+      { id: 'v2', type: 'screenshot', name: 'Capture the second screen', params: {} },
+    ],
+    { name: 'Do the thing', description: 'Do the thing and finish.' }
+  );
+  store.db().workflows = [workflow];
+  const run = engine.createRun(workflow, { dryRun: false, probe: probeFor() });
+  const finished = await engine.waitForRun(run.id, { timeoutMs: 30000 });
+  // Sanity: this run passed on its own.
+  assert.equal(finished.status, 'passed');
+  assert.equal(finished.goalCheck.complete, true, 'the early record says the goal was reached');
+
+  // Now simulate a late flip to review: the run was already recorded as passed,
+  // but a later check (e.g. the presenter) withholds the goal after the fact.
+  finished.status = 'needs_review';
+  finished.presenter = { ...(finished.presenter || {}), summary: { ...(finished.presenter?.summary || {}), goalMet: false } };
+  // Re-record the final verdict the way the finish path does after the last
+  // status assignment.
+  goalCheck.checkRunGoal(finished, { goal: workflow.description });
+
+  assert.equal(finished.goalCheck.complete, false, 'the late review is reflected in the verdict');
+  assert.equal(finished.goalCheck.status, 'incomplete');
+  assert.equal(finished.goalCheck.previousStatus, 'complete', 'the earlier passed record stays in history');
+  assert.ok(
+    (finished.goalChecks || []).some((check) => check.status === 'complete'),
+    'the record made while the run passed stays in the trace'
+  );
 });
