@@ -371,8 +371,8 @@ for ($y = 0; $y -lt ${h}; $y++) {
   }
 }
 $tg.Dispose(); $thumb.Dispose(); $g.Dispose(); $src.Dispose()
-// The source rectangle travels with the grid so a caller can turn a click's own
-// pixel point into cells of this signature.
+# The source rectangle travels with the grid so a caller can turn a click's own
+# pixel point into cells of this signature.
 [pscustomobject]@{ width = ${w}; height = ${h}; screen = @{ x = $b.X; y = $b.Y; width = $b.Width; height = $b.Height }; cells = $cells } | ConvertTo-Json -Compress`;
   const res = await runPowerShell(`${BASE_PRELUDE}${script}`, 20000);
   if (!res.ok) throw new Error(`Screen signature failed: ${res.stderr || res.stdout || 'unknown error'}`);
@@ -6023,3 +6023,134 @@ export {
   describe,
   IS_WINDOWS,
 };
+
+/**
+ * One fast screen read for the live map: presence, the foreground window's rect
+ * and a 32x18 signature in a single PowerShell process. Compiling the P/Invoke
+ * types once (instead of three times) is what makes this cheap enough to poll.
+ */
+export async function captureLiveMapFrame() {
+  const script = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class SightlineInput {
+  public struct POINT { public int X; public int Y; }
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+}
+"@
+[void][SightlineInput]::SetProcessDPIAware()
+
+$info = New-Object SightlineInput+LASTINPUTINFO
+$info.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($info)
+[void][SightlineInput]::GetLastInputInfo([ref]$info)
+$idle = [Environment]::TickCount - [int]$info.dwTime
+if ($idle -lt 0) { $idle = 0 }
+$fg = [SightlineInput]::GetForegroundWindow()
+$title = ''
+$proc = ''
+if ($fg -ne [IntPtr]::Zero) {
+  $sb = New-Object System.Text.StringBuilder 512
+  [void][SightlineInput]::GetWindowText($fg, $sb, $sb.Capacity)
+  $title = [string]$sb.ToString()
+  [uint32]$fgPid = 0
+  [void][SightlineInput]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+  if ($fgPid) { try { $proc = (Get-Process -Id $fgPid -ErrorAction Stop).ProcessName } catch { } }
+}
+$cursor = New-Object SightlineInput+POINT
+$cursorX = -1; $cursorY = -1
+if ([SightlineInput]::GetCursorPos([ref]$cursor)) { $cursorX = [int]$cursor.X; $cursorY = [int]$cursor.Y }
+
+# window rect from the foreground handle directly
+$window = $null
+if ($fg -ne [IntPtr]::Zero -and $title -ne '') {
+  if (-not [SightlineInput]::IsIconic($fg)) {
+    $r = New-Object SightlineInput+RECT
+    if ([SightlineInput]::GetWindowRect($fg, [ref]$r)) {
+      $window = @{ found = $true; left = [int]$r.Left; top = [int]$r.Top; width = [int]($r.Right - $r.Left); height = [int]($r.Bottom - $r.Top); title = $title }
+    }
+  }
+}
+if (-not $window) { $window = @{ found = $false } }
+
+# signature (32x18) via LockBits
+$w = 32; $h = 18
+$b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$src = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+$g = [System.Drawing.Graphics]::FromImage($src)
+$g.CopyFromScreen($b.X, $b.Y, 0, 0, $src.Size)
+$thumb = New-Object System.Drawing.Bitmap $w, $h
+$tg = [System.Drawing.Graphics]::FromImage($thumb)
+$tg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
+$tg.DrawImage($src, 0, 0, $w, $h)
+$rect = New-Object System.Drawing.Rectangle 0, 0, $w, $h
+$bd = $thumb.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+$cells = New-Object System.Collections.Generic.List[string]
+$stride = $bd.Stride
+$ptr = $bd.Scan0
+for ($y = 0; $y -lt $h; $y++) {
+  for ($x = 0; $x -lt $w; $x++) {
+    $off = $y * $stride + $x * 3
+    $blue = [System.Runtime.InteropServices.Marshal]::ReadByte($ptr, $off)
+    $green = [System.Runtime.InteropServices.Marshal]::ReadByte($ptr, $off + 1)
+    $red = [System.Runtime.InteropServices.Marshal]::ReadByte($ptr, $off + 2)
+    $cells.Add(('{0:x2}{1:x2}{2:x2}' -f $red, $green, $blue))
+  }
+}
+$thumb.UnlockBits($bd)
+$tg.Dispose(); $thumb.Dispose(); $g.Dispose(); $src.Dispose()
+$signature = @{ width = $w; height = $h; screen = @{ x = $b.X; y = $b.Y; width = $b.Width; height = $b.Height }; cells = $cells }
+
+[pscustomobject]@{
+  idleMs = [int]$idle
+  title = $title
+  process = $proc
+  cursorX = $cursorX
+  cursorY = $cursorY
+  window = $window
+  signature = $signature
+} | ConvertTo-Json -Compress -Depth 4`;
+  const res = await runPowerShell(script, 20000);
+  if (!res.ok) throw new Error('Live-map capture failed: ' + (res.stderr || res.stdout || 'unknown error'));
+  const line = res.stdout.split(/\r?\n/).filter(Boolean).pop();
+  let parsed;
+  try { parsed = JSON.parse(line); } catch { throw new Error('Live-map capture was not JSON'); }
+  const activity = {
+    idleMs: Math.max(0, Number(parsed?.idleMs) || 0),
+    foreground: parsed?.title ? { title: String(parsed.title), process: String(parsed.process || '') } : null,
+    cursor: Number(parsed?.cursorX) >= 0 && Number(parsed?.cursorY) >= 0 ? { x: Math.round(Number(parsed.cursorX)), y: Math.round(Number(parsed.cursorY)) } : null,
+  };
+  const window = parsed?.window?.found ? {
+    found: true,
+    left: Number(parsed.window.left) || 0,
+    top: Number(parsed.window.top) || 0,
+    width: Number(parsed.window.width) || 0,
+    height: Number(parsed.window.height) || 0,
+    title: String(parsed.window.title || ''),
+  } : { found: false, reason: 'window not found' };
+  const shot = parsed?.signature ? {
+    width: Number(parsed.signature.width) || 32,
+    height: Number(parsed.signature.height) || 18,
+    screen: parsed.signature.screen ? { x: Number(parsed.signature.screen.x) || 0, y: Number(parsed.signature.screen.y) || 0, width: Number(parsed.signature.screen.width) || 0, height: Number(parsed.signature.screen.height) || 0 } : null,
+    cells: Array.isArray(parsed.signature.cells) ? parsed.signature.cells : [],
+    at: new Date().toISOString(),
+  } : null;
+  return {
+    window,
+    foreground: activity.foreground,
+    cursor: activity.cursor,
+    idleMs: activity.idleMs,
+    signature: shot,
+  };
+}

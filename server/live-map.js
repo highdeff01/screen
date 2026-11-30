@@ -18,7 +18,7 @@
  * a fake clock; `captureDesktopFrame` is the real one, built from the reads the
  * console already makes.
  */
-import { captureScreenSignature, readPresence, readWindowRect } from './automation.js';
+import { captureLiveMapFrame, captureScreenSignature, readPresence, readWindowRect } from './automation.js';
 import { diffSignatures, signatureHash } from './visual.js';
 import { describeMotion, motionBetween } from './motion.js';
 
@@ -187,6 +187,11 @@ export function createLiveMap({ capture, now = () => Date.now(), max = LIVE_MAP_
  * there is no foreground title to ask about, rather than asking for "".
  */
 export async function captureDesktopFrame({ presence = readPresence, signature = captureScreenSignature, rectOf = readWindowRect } = {}) {
+  // The live map's own path: one process instead of three, so a sample is cheap
+  // enough to poll. Tests inject their own readers, which bypass this.
+  if (presence === readPresence && signature === captureScreenSignature && rectOf === readWindowRect) {
+    return await captureLiveMapFrame();
+  }
   const activity = await presence();
   const title = String(activity?.foreground?.title || '').trim();
   let window = null;
