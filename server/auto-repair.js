@@ -310,40 +310,19 @@ function movable(step) {
 }
 
 /**
- * The pending steps after the running one, in order, up to the first
- * focus/launch guard: nothing beyond a guard may jump ahead of it.
+ * The decision only: given what is on screen and the candidates the caller may
+ * permute, which pending step should go first? `reorderBeforeStep` selects the
+ * candidates from the step about to run; this function does no selection and
+ * knows nothing about `currentStepId`.
+ *
+ * Guard rails, learned the hard way: only click steps that name a control are
+ * ever moved, a lifecycle step or a step with its own skip rule is never moved
+ * or crossed, and a run accepts at most two moves.
  */
-function pendingTail(run) {
-  const steps = run?.steps || [];
-  const index = run?.currentStepId ? steps.findIndex((step) => step.id === run.currentStepId && step.status === 'running') : -1;
-  if (index < 0) return [];
-  const tail = [];
-  for (const step of steps.slice(index + 1)) {
-    if (LIFECYCLE_STEPS.has(step.type)) break;
-    if (step.status === 'pending') tail.push(step);
-  }
-  return tail;
-}
-
-/**
- * Whether a reorder is possible at all, checked before reading the screen: the
- * next pending step must be a click that names a control, and at least one more
- * such click must follow it with no other kind of step in between.
- */
-export function monitorCandidates(run) {
-  if ((run?.reorders || []).length >= MAX_REORDERS_PER_RUN) return [];
-  const clicks = [];
-  for (const step of pendingTail(run)) {
-    if (!movable(step)) break;
-    clicks.push(step);
-  }
-  return clicks;
-}
-
-export function chooseReorder(run, labels = [], clicks = monitorCandidates(run)) {
+export function chooseReorder(run, labels = [], clicks = []) {
   const labelSet = new Set((labels || []).map(norm).filter(Boolean));
   if (!labelSet.size) return null;
-  if (clicks.length < 2) return null;
+  if (!Array.isArray(clicks) || clicks.length < 2) return null;
   const [next, ...later] = clicks;
   if (visible(next, labelSet)) return null; // the next click's own control is already on screen
   const pick = later.find((step) => visible(step, labelSet));
