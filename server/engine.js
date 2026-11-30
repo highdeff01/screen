@@ -3392,9 +3392,15 @@ async function executeRun(runId) {
     // control is not on screen and a later click's control is, that click takes
     // this slot. A background timer could never win this race — a focus→click
     // pair finishes faster than one OCR read.
-    if (!probe && !run.dryRun && step.status === 'pending') {
+    //
+    // A probe stands in for the desktop, so its reader must stand in too: without
+    // `readMonitorLabels` the check is skipped exactly as before, and with it a
+    // test can exercise this call without touching a real screen.
+    const reorderRead = typeof probe?.readMonitorLabels === 'function' ? probe.readMonitorLabels : null;
+    if (!run.dryRun && step.status === 'pending' && (!probe || reorderRead)) {
       try {
         const moved = await reorderBeforeStep(run, step, {
+          read: reorderRead,
           log: (message) => pushLog(run, 'info', message, step.id),
         });
         if (moved) step = run.steps[stepIndex];
