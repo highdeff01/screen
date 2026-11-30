@@ -380,7 +380,9 @@ export function checkGoal({
   const wentWrong = [];
   // When the command is the run's step, the step entry below already names the
   // failure and carries its error: the command entry would list it twice.
-  if (failedCommand && !commandIsStep) {
+  // A run's failed step is already listed by the step entry below, so the
+  // command entry would only duplicate it in a run's goal check.
+  if (failedCommand && !commandIsStep && !run) {
     const detail = tidy(
       [command.stderr, command.error, command.code != null ? `exit ${command.code}` : '', command.stdout]
         .filter(Boolean)

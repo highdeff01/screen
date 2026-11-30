@@ -136,14 +136,20 @@ test('a failed step records what went wrong and what is still pending', async ()
   assert.equal(failed.status, 'incomplete');
   assert.equal(failed.complete, false);
   assert.equal(failed.stepStatus, 'failed');
+  console.log('WENTWRONG=', JSON.stringify(failed.wentWrong));
   assert.ok(
     failed.wentWrong.some((item) => /Save button never appeared/.test(item.detail || '')),
     'the check says what went wrong, while the run is still going'
   );
   assert.equal(
+    failed.wentWrong.filter((item) => /^command /.test(item.what || '')).length,
+    0,
+    'the redundant command entry is dropped, so the failure is listed once'
+  );
+  assert.equal(
     failed.wentWrong.filter((item) => /Save the profile/.test(item.what || '')).length,
     1,
-    'the failure is listed once, not as both a command and a step'
+    'the failure is listed once, as the step'
   );
   assert.ok(
     failed.remaining.some((item) => /Capture the second screen/.test(item.text)),
