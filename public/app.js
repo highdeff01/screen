@@ -1294,7 +1294,8 @@ function renderBuilderMain(wf, lastRun, sim, liveAvailable, liveReason) {
   </section>`;
 }
 
-function blankHandoffDraft(workflowId, type = 'focusWindow') {
+function blankHandoffDraft(workflowId) {
+  const type = 'focusWindow';
   return {
     workflowId,
     index: null,
@@ -1305,24 +1306,28 @@ function blankHandoffDraft(workflowId, type = 'focusWindow') {
   };
 }
 
-/** One parameter input of the hand-off editor. Same shapes as the step inspector. */
-function handoffFieldHtml(field, params) {
+/**
+ * One parameter input for a step. The inspector and the hand-off editor show the
+ * same step types with the same fields, so both render them here; `scope` is the
+ * data-scope the input handler reads the edit from.
+ */
+function paramFieldHtml(field, params, scope) {
   const raw = params?.[field.key];
   const value = raw == null ? '' : raw;
   if (field.type === 'textarea') {
-    return `<label class="field"><span>${esc(field.label)}</span><textarea rows="${field.rows || 3}" data-scope="handoff" data-key="${field.key}" placeholder="${esc(field.placeholder || '')}">${esc(value)}</textarea>${field.help ? `<span class="help">${esc(field.help)}</span>` : ''}</label>`;
+    return `<label class="field"><span>${esc(field.label)}</span><textarea rows="${field.rows || 3}" data-scope="${scope}" data-key="${field.key}" placeholder="${esc(field.placeholder || '')}">${esc(value)}</textarea>${field.help ? `<span class="help">${esc(field.help)}</span>` : ''}</label>`;
   }
   if (field.type === 'select') {
-    return `<label class="field"><span>${esc(field.label)}</span><select data-scope="handoff" data-key="${field.key}">${(field.options || [])
+    return `<label class="field"><span>${esc(field.label)}</span><select data-scope="${scope}" data-key="${field.key}">${(field.options || [])
       .map((option) => `<option value="${esc(option)}" ${String(value) === String(option) ? 'selected' : ''}>${esc(option)}</option>`)
       .join('')}</select></label>`;
   }
   if (field.type === 'tool') {
-    return `<label class="field"><span>${esc(field.label)}</span><select data-scope="handoff" data-key="${field.key}">${ui.data.tools
+    return `<label class="field"><span>${esc(field.label)}</span><select data-scope="${scope}" data-key="${field.key}">${ui.data.tools
       .map((tool) => `<option value="${tool.id}" ${value === tool.id ? 'selected' : ''}>${esc(tool.name)}${tool.status !== 'approved' ? ' (unapproved)' : ''}</option>`)
       .join('')}</select></label>`;
   }
-  return `<label class="field"><span>${esc(field.label)}</span><input type="${field.type === 'number' ? 'number' : 'text'}" value="${esc(value)}" data-scope="handoff" data-key="${field.key}" placeholder="${esc(field.placeholder || '')}" />${
+  return `<label class="field"><span>${esc(field.label)}</span><input type="${field.type === 'number' ? 'number' : 'text'}" value="${esc(value)}" data-scope="${scope}" data-key="${field.key}" placeholder="${esc(field.placeholder || '')}" />${
     field.help ? `<span class="help">${esc(field.help)}</span>` : ''
   }</label>`;
 }
@@ -1367,7 +1372,6 @@ function renderHandoffPanel(wf) {
           .join('')}
       </ul>`
     : `<p class="muted small" style="margin:0">No hand-off steps yet, so a live run leaves the app wherever it ends. Add the step that puts it back — a click on “Back”, or a focus on the window it should end in.</p>`;
-  const fields = FIELDS[draft?.type] || [];
   const editor = draft
     ? `<div class="hint-box section-gap">
       <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -1378,7 +1382,7 @@ function renderHandoffPanel(wf) {
       <label class="field"><span>Step type</span><select data-scope="handofftype">${ui.data.stepTypes
         .map((type) => `<option value="${esc(type.type)}" ${draft.type === type.type ? 'selected' : ''}>${esc(type.label)}</option>`)
         .join('')}</select></label>
-      ${fields.map((field) => handoffFieldHtml(field, draft.params)).join('') || '<p class="muted small">This step takes no parameters.</p>'}
+      ${(FIELDS[draft?.type] || []).map((field) => paramFieldHtml(field, draft.params, 'handoff')).join('') || '<p class="muted small">This step takes no parameters.</p>'}
       <label class="field"><span>Timeout (ms)</span><input type="number" value="${esc(draft.timeoutMs || 20000)}" data-scope="handoff" data-key="timeoutMs" /></label>
       <div class="row" style="margin-top:4px">
         <button class="btn btn-primary" data-act="handoff-save" data-id="${esc(wf.id)}">Save step</button>
@@ -1412,8 +1416,7 @@ function renderHandoffPanel(wf) {
  * on, removing the last turns it off), so an explicit off is not undone by an edit.
  */
 async function saveHandoff(wf, steps, { enableWhenFirst = false } = {}) {
-  const before = (wf.handoff?.steps || []).length;
-  const enabled = steps.length === 0 ? false : Boolean(wf.handoff?.enabled) || (enableWhenFirst && before === 0);
+  const enabled = steps.length > 0 && (wf.handoff?.enabled === true || (enableWhenFirst && !(wf.handoff?.steps || []).length));
   return api(`/api/workflows/${encodeURIComponent(wf.id)}`, {
     method: 'PATCH',
     body: { handoff: { enabled, steps } },
@@ -1483,33 +1486,7 @@ function renderInspector(wf) {
     </div></div>`;
   }
   const draft = ui.draft;
-  const fields = FIELDS[draft.type] || [];
-  const fieldHtml = fields
-    .map((f) => {
-      const raw = draft.params[f.key];
-      const value = raw == null ? '' : raw;
-      if (f.type === 'textarea') {
-        return `<label class="field"><span>${esc(f.label)}</span><textarea rows="${f.rows || 3}" data-scope="draft" data-key="${f.key}" placeholder="${esc(
-          f.placeholder || ''
-        )}">${esc(value)}</textarea>${f.help ? `<span class="help">${esc(f.help)}</span>` : ''}</label>`;
-      }
-      if (f.type === 'select') {
-        return `<label class="field"><span>${esc(f.label)}</span><select data-scope="draft" data-key="${f.key}">${(f.options || [])
-          .map((o) => `<option value="${esc(o)}" ${String(value) === String(o) ? 'selected' : ''}>${esc(o)}</option>`)
-          .join('')}</select></label>`;
-      }
-      if (f.type === 'tool') {
-        return `<label class="field"><span>${esc(f.label)}</span><select data-scope="draft" data-key="${f.key}">${ui.data.tools
-          .map((t) => `<option value="${t.id}" ${value === t.id ? 'selected' : ''}>${esc(t.name)}${t.status !== 'approved' ? ' (unapproved)' : ''}</option>`)
-          .join('')}</select></label>`;
-      }
-      return `<label class="field"><span>${esc(f.label)}</span><input type="${f.type === 'number' ? 'number' : 'text'}" value="${esc(
-        value
-      )}" data-scope="draft" data-key="${f.key}" placeholder="${esc(f.placeholder || '')}" />${
-        f.help ? `<span class="help">${esc(f.help)}</span>` : ''
-      }</label>`;
-    })
-    .join('');
+  const fieldHtml = (FIELDS[draft.type] || []).map((field) => paramFieldHtml(field, draft.params, 'draft')).join('');
 
   return `
   <div class="side-card">
