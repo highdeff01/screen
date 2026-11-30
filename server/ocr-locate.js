@@ -67,11 +67,23 @@ export function ocrLabelScore(lineText, wanted) {
   const needle = String(wanted || '').toLowerCase().trim();
   if (!text || !needle) return 0;
   if (text === needle) return 120;
-  if (text.startsWith(needle)) return 100;
-  if (text.includes(needle)) return 80;
+  // A line only "starts with" the name when the name ends on a word boundary:
+  // "Notifications" must not count as starting with "No".
+  if (text.startsWith(needle) && (needle.length === text.length || !/[a-z0-9]/i.test(text.charAt(needle.length)))) return 100;
+  // Same boundary rule for a contained phrase: "no" is not a control inside
+  // "Notifications" just because the letters happen to line up.
+  if (text.includes(needle)) {
+    const index = text.indexOf(needle);
+    const before = index > 0 ? text.charAt(index - 1) : '';
+    const after = text.charAt(index + needle.length);
+    if ((!before || !/[a-z0-9]/i.test(before)) && (!after || !/[a-z0-9]/i.test(after))) return 80;
+  }
   const tokens = needle.split(/[^a-z0-9]+/).filter((token) => token.length > 1);
   if (!tokens.length) return 0;
-  const matched = tokens.filter((token) => text.includes(token)).length;
+  // Tokens must be whole words, not substrings hiding inside another word:
+  // "Notifications" does not contain the word "no".
+  const words = new Set(text.split(/[^a-z0-9]+/).filter(Boolean));
+  const matched = tokens.filter((token) => words.has(token)).length;
   if (matched === tokens.length) return 60;
   return matched ? 20 + 10 * matched : 0;
 }

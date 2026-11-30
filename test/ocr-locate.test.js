@@ -56,6 +56,14 @@ test('a control the window does not name matches nothing', () => {
   assert.equal(matchOcrLine(ocrLines(WORDS, { minY: 46 }), ['Settings']), null);
 });
 
+test('a nearby label that only shares a substring does not match', () => {
+  // "Notifications" contains the letters of "No" but is not the control "No
+  // such control" (or "No"); clicking it would hit the wrong control.
+  assert.equal(matchOcrLine(ocrLines(WORDS, { minY: 46 }), ['No such control']), null);
+  assert.equal(matchOcrLine(ocrLines(WORDS, { minY: 46 }), ['No']), null);
+  assert.equal(ocrLabelScore('Notifications', 'No such control'), 0);
+});
+
 test('the label’s ink, not its line box, is where the click goes', () => {
   const lines = ocrLines(WORDS, { minY: 46 });
   const line = lines.find((entry) => entry.text === 'Notifications');
