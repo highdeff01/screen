@@ -6347,12 +6347,27 @@ function goalCheckDelta(current, previous) {
 
 function renderGoalCheckDelta(checks) {
   if (!Array.isArray(checks) || checks.length < 2) return '';
-  const current = checks[0];
-  const previous = checks[1];
-  const delta = goalCheckDelta(current, previous);
-  if (!delta) return '';
+  // The finish path can record the same verdict twice, so the newest pair is
+  // often identical. Walk back to the most recent consecutive pair that
+  // actually changed; the latest pair is still shown when none did.
+  let pair = null;
+  let fallback = null;
+  for (let index = 0; index < checks.length - 1; index += 1) {
+    const delta = goalCheckDelta(checks[index], checks[index + 1]);
+    if (!delta) continue;
+    const candidate = { current: checks[index], previous: checks[index + 1], delta, latest: index === 0 };
+    if (!fallback) fallback = candidate;
+    if (delta.closed.length || delta.newlyWrong.length || delta.newPending.length) {
+      pair = candidate;
+      break;
+    }
+  }
+  const chosen = pair || fallback;
+  if (!chosen) return '';
+  const { current, previous, delta } = chosen;
   const list = (items) => `<ul class="small" style="margin:2px 0 0 16px">${items.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`;
-  const where = previous.stepName ? `after “${previous.stepName}”` : 'from the previous verdict';
+  const from = previous.stepName ? `after “${previous.stepName}”` : 'previous verdict';
+  const to = current.stepName ? `after “${current.stepName}”` : 'verdict';
   const rows = [];
   if (delta.closed.length) {
     rows.push(`<div class="small" style="margin-top:4px"><span class="dim">Closed</span>${list(delta.closed.slice(0, 4).map((requirement) => requirement.text || requirement.id))}</div>`);
@@ -6364,7 +6379,7 @@ function renderGoalCheckDelta(checks) {
     rows.push(`<div class="small" style="margin-top:4px"><span class="dim">New pending</span>${list(delta.newPending.slice(0, 4).map((step) => step.name))}</div>`);
   }
   return `<div class="hint-box" style="margin-top:6px;border-color:rgba(129,140,248,.3)">
-    <div class="row wrap" style="gap:6px;align-items:center"><strong>Since previous check</strong><span class="dim small">${esc(where)} · ${esc(fmtTime(previous.at))} → ${esc(fmtTime(current.at))}</span></div>
+    <div class="row wrap" style="gap:6px;align-items:center"><strong>${chosen.latest ? 'Since previous check' : 'Last change between checks'}</strong><span class="dim small">${esc(from)} · ${esc(fmtTime(previous.at))} → ${esc(to)} · ${esc(fmtTime(current.at))}</span></div>
     ${rows.length ? rows.join('') : '<div class="small dim" style="margin-top:4px">No requirement closed, nothing new went wrong, and no step became pending.</div>'}
   </div>`;
 }
