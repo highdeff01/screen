@@ -387,15 +387,19 @@ export async function aimBeforeStep(run, step, options = {}) {
       target.fallback = { x: Number(remembered.x), y: Number(remembered.y) };
     } else if (remembered.window) {
       // The window is not where the point was recorded, so the coordinates no
-      // longer name the same place. Carry the point across the move instead of
-      // either trusting it blind or dropping what the click taught us: the
-      // control keeps its place in the window, so translate by the movement and
-      // scale by any resize, then keep the result inside the window itself.
+      // longer name the same place. The click that learned the point also
+      // recorded its place inside the window, so a window that only moved needs
+      // no reconstruction: put the same offset back into the window where it is
+      // now. A resized window still scales the old point with the rects, since a
+      // fixed pixel offset would sit in the wrong place in a differently-sized
+      // window.
       const saved = remembered.window;
       // `motionBetween` is the validity check too: an unreadable or minimized
       // window has no usable rect, so it yields null and nothing is carried.
       const motion = motionBetween(saved, rect);
-      const carried = motion ? adjustPoint(remembered, saved, rect) : null;
+      const offset = remembered.offset;
+      const held = offset && !motion?.resized ? fromWindowOffset(offset, rect) : null;
+      const carried = held || (motion ? adjustPoint(remembered, saved, rect) : null);
       const zone = carried ? workableZone(carried, rect) : null;
       if (zone) {
         target.fallback = { x: zone.x, y: zone.y };
@@ -403,12 +407,17 @@ export async function aimBeforeStep(run, step, options = {}) {
           from: { x: Number(remembered.x), y: Number(remembered.y) },
           to: { x: zone.x, y: zone.y },
           motion,
+          ...(held ? { via: 'window offset' } : {}),
         };
         if (typeof options.log === 'function') {
           options.log(
-            `The point remembered for “${target.label}” was recorded at ${remembered.x},${remembered.y} in a window at ${saved.left},${saved.top}; ${describeMotion(
-              motion
-            )}, so it was carried to ${zone.x},${zone.y}. The control is still located afresh first; the carried point is used only if that fails.`
+            held
+              ? `The point remembered for “${target.label}” is ${offset.x},${offset.y} inside the window it was recorded in; ${describeMotion(
+                  motion
+                )}, so the same offset now lands at ${zone.x},${zone.y}. The control is still located afresh first; the remembered point is used only if that fails.`
+              : `The point remembered for “${target.label}” was recorded at ${remembered.x},${remembered.y} in a window at ${saved.left},${saved.top}; ${describeMotion(
+                  motion
+                )}, so it was carried to ${zone.x},${zone.y}. The control is still located afresh first; the carried point is used only if that fails.`
           );
         }
       } else if (typeof options.log === 'function') {

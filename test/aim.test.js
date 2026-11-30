@@ -336,6 +336,42 @@ test('when the control cannot be found fresh, the carried point is the aim', asy
   assert.deepEqual(moves, [{ x: 221, y: 344 }], 'the recorded point, translated by the window’s movement');
 });
 
+test('a point learned inside its window is reused from that offset after the window moves', async () => {
+  const run = liveRun();
+  const moves = [];
+  const messages = [];
+  const result = await aim.aimBeforeStep(
+    run,
+    { id: 's9', type: 'clickElement', params: { window: 'Sightline Profile', name: 'Notifications' } },
+    {
+      // The screen coordinates are stale; the offset is the fact the click
+      // recorded, so the moved window puts it back without arithmetic on them.
+      workflow: {
+        clickPoints: {
+          s9: {
+            x: 10,
+            y: 10,
+            name: 'Notifications',
+            window: { left: 156, top: 156, width: 776, height: 559 },
+            offset: { x: 169, y: 292 },
+          },
+        },
+      },
+      windowRect: async () => ({ left: 52, top: 52, width: 776, height: 559 }),
+      presence: async () => presenceAt(4000, 'Sightline Profile'),
+      find: async () => ({ found: false, reason: 'no UI Automation tree' }),
+      readText: async () => ({ found: false, reason: 'no text read' }),
+      move: async (_run, point) => moves.push(point),
+      cursor: async () => ({ x: 900, y: 700 }),
+      log: (message) => messages.push(message),
+    }
+  );
+  assert.equal(result.ok, true);
+  assert.deepEqual(moves, [{ x: 221, y: 344 }], 'the offset inside the window, not the stale screen point');
+  assert.match(messages.join(' '), /169,292 inside the window/);
+  assert.match(messages.join(' '), /same offset now lands at 221,344/);
+});
+
 test('a carried point is scaled when the window was resized, and kept inside the window', async () => {
   const run = liveRun();
   const moves = [];
@@ -347,7 +383,15 @@ test('a carried point is scaled when the window was resized, and kept inside the
         clickPoints: {
           // 325,448 in a 700x500 window at 100,100 is 225,348 into it; in the
           // window's new 1400x1000 size that is twice as far from its corner.
-          s8: { x: 325, y: 448, name: 'Notifications', window: { left: 100, top: 100, width: 700, height: 500 } },
+          // The stored offset must not win over that scale: a fixed offset is
+          // only right for a window that moved without resizing.
+          s8: {
+            x: 325,
+            y: 448,
+            name: 'Notifications',
+            window: { left: 100, top: 100, width: 700, height: 500 },
+            offset: { x: 225, y: 348 },
+          },
         },
       },
       windowRect: async () => ({ left: 100, top: 100, width: 1400, height: 1000 }),

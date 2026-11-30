@@ -99,9 +99,21 @@ test('a learned point carries the window rect it was recorded in', () => {
   assert.deepEqual([workflow.clickPoints.r.x, workflow.clickPoints.r.y], [5, 6], 'the point itself is unchanged');
 });
 
-test('a point learned without a readable window keeps no rect, so it is not trusted', () => {
+test('a learned point also keeps its place inside the window it was clicked in', () => {
+  const workflow = { id: 'wf_points_offset', steps: [] };
+  engine.rememberClickPoint(
+    workflow,
+    { id: 'o', type: 'click', params: { x: 325, y: 448 }, output: 'clicked' },
+    { windowRect: { left: 234, top: 234, width: 1164, height: 839 } }
+  );
+  assert.deepEqual(workflow.clickPoints.o.offset, { x: 91, y: 214 }, 'the click held its place 91,214 inside the window');
+  assert.deepEqual(workflow.clickPoints.o.window, { left: 234, top: 234, width: 1164, height: 839 });
+});
+
+test('a point learned without a readable window keeps no rect or offset, so it is not trusted', () => {
   const workflow = { id: 'wf_points_no_rect', steps: [] };
   engine.rememberClickPoint(workflow, { id: 'n', type: 'click', params: { x: 5, y: 6 }, output: 'clicked' });
   assert.equal(workflow.clickPoints.n.window, undefined);
+  assert.equal(workflow.clickPoints.n.offset, undefined);
   assert.equal(workflow.clickPoints.n.x, 5);
 });

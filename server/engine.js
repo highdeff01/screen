@@ -23,7 +23,7 @@ import {
 import { judgeTargetFor, normalizeText } from './judgement.js';
 import { enqueueFrameJob, drainFrameQueue, clearFrameQueue, markReaderBlind, readerIsBlind } from './frame-queue.js';
 import { aimBeforeStep, aimAt, aimTargetForChoice, aimWithin, resetAimState } from './aim.js';
-import { isWindowRelative } from './window-relative.js';
+import { isWindowRelative, toWindowOffset } from './window-relative.js';
 import { registerActiveStep, clearActiveStep } from './nudge.js';
 import { assessStep, launchProducedNewWindow, looksLikeSavedDocument, reviewPrevious } from './step-context.js';
 import { classifyPresence, holdDecision, learnHold, completionFor, isFocusStealing, isQuickStep, silentChecksFor, isOwnInput } from './presence.js';
@@ -1410,6 +1410,12 @@ export function rememberClickPoint(workflow, step, { windowRect = null } = {}) {
       width: Math.round(Number(windowRect.width)),
       height: Math.round(Number(windowRect.height)),
     };
+    // The point's place inside the window, recorded while the click that
+    // taught it still knows the rect. A window that is later dragged can put
+    // the same offset back without reconstructing it from the old screen
+    // coordinates; a resize still uses the rect arithmetic in the aimer.
+    const offset = toWindowOffset(point, windowRect);
+    if (offset) entry.offset = offset;
   }
   // A run can work from a snapshot of the workflow, and a snapshot is not what
   // the store holds: where a control lives is a fact about the workflow, so the
