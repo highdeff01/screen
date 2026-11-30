@@ -448,6 +448,10 @@ export function createRun(workflow, { trigger = 'manual', dryRun = null, agentRo
     workflowId: workflow.id,
     workflowName: workflow.name,
     goal: String(workflow.description || workflow.name || '').trim().slice(0, 2000),
+    // Frozen at run start: a replan or repair can rewrite workflow.description
+    // mid-run, and the per-step and verdict checks must stay comparable to the
+    // goal the run actually started with.
+    goalSnapshot: String(workflowGoal(workflow) || workflow.description || workflow.name || '').trim().slice(0, 2000),
     status: 'queued',
     dryRun: dryRun == null ? Boolean(d.settings.dryRun) : Boolean(dryRun),
     trigger,
@@ -2798,7 +2802,7 @@ function regionMovement(before, after, step, point = null) {
  */
 function recordRunStepGoalCheck(run, workflow, step) {
   try {
-    checkRunStep(run, step, { goal: workflowGoal(workflow, run) });
+    checkRunStep(run, step, { goal: run.goalSnapshot || run.goal, liveGoal: workflowGoal(workflow, run) });
     persist();
   } catch {
     // The check is advice; the step's own outcome is the record.
@@ -4282,7 +4286,7 @@ async function executeRun(runId) {
   // (The definition lives here so the final call below can use it.)
   const recordVerdictGoal = () => {
     try {
-      checkRunGoal(run, { goal: workflowGoal(workflow, run) });
+      checkRunGoal(run, { goal: run.goalSnapshot || run.goal, liveGoal: workflowGoal(workflow, run) });
       persist();
     } catch {
       // Advisory, like every other goal check.
@@ -4691,7 +4695,7 @@ export async function recheckRun(id, { continueAfter = null, probe = null } = {}
     // The verdict was written before this recheck ran; a run it just promoted
     // must not keep the check that described it as still open.
     try {
-      checkRunGoal(run, { goal: workflowGoal(workflow, run) });
+      checkRunGoal(run, { goal: run.goalSnapshot || run.goal, liveGoal: workflowGoal(workflow, run) });
     } catch {
       // Advisory, like every other goal check.
     }

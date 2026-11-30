@@ -598,7 +598,7 @@ export function shouldCheckScreen(
  * an agent tick does not: one step of a longer plan finishing is not the goal.
  * A failed step does settle it, in the negative.
  */
-export function checkRunStep(run, step, { goal = '', at = null } = {}) {
+export function checkRunStep(run, step, { goal = '', at = null, liveGoal = null } = {}) {
   if (!run || !step) return null;
   const settled = (Array.isArray(run.steps) ? run.steps : []).filter((entry) =>
     ['passed', 'failed', 'skipped', 'superseded', 'unverified'].includes(String(entry?.status || ''))
@@ -610,20 +610,26 @@ export function checkRunStep(run, step, { goal = '', at = null } = {}) {
     error: String(step.status || '') === 'failed' ? tidy(step.error, 300) : '',
     stdout: tidy([step.output, step.error].filter(Boolean).join(' '), 2000),
   };
-  return runGoalCheck(run, { goal, at, command, evidenceSteps: settled, step, commandIsStep: true });
+  return runGoalCheck(run, { goal, at, command, evidenceSteps: settled, step, commandIsStep: true, liveGoal });
 }
 
 /** The verdict's own check: the run is settled, so it can say yes or no. */
-export function checkRunGoal(run, { goal = '', at = null } = {}) {
+export function checkRunGoal(run, { goal = '', at = null, liveGoal = null } = {}) {
   if (!run) return null;
-  return runGoalCheck(run, { goal, at });
+  return runGoalCheck(run, { goal, at, liveGoal });
 }
 
-function runGoalCheck(run, { goal = '', at = null, command = null, evidenceSteps = null, step = null, commandIsStep = false }) {
+function runGoalCheck(run, { goal = '', at = null, command = null, evidenceSteps = null, step = null, commandIsStep = false, liveGoal = null } = {}) {
+  // The goal is frozen at run start (run.goalSnapshot), so a replan or repair
+  // that rewrites workflow.description mid-run cannot make these checks
+  // incomparable. Fall back to the run's own goal, then its name.
+  const frozen = tidy(goal, 600) || tidy(run?.goalSnapshot, 600) || tidy(run?.goal, 600) || tidy(run?.workflowName, 600);
+  const live = liveGoal != null ? tidy(liveGoal, 600) : frozen;
+  const goalDiverged = Boolean(frozen && live && frozen !== live);
   const record = recordGoalCheck(
     run,
     checkGoal({
-      goal: tidy(goal, 600) || tidy(run.goal, 600) || tidy(run.workflowGoal, 600) || tidy(run.workflowName, 600),
+      goal: frozen,
       trigger: 'command',
       command,
       run,
@@ -640,6 +646,10 @@ function runGoalCheck(run, { goal = '', at = null, command = null, evidenceSteps
     record.stepId = step?.id || '';
     record.stepName = step ? step.name || step.type || '' : '';
     record.stepStatus = step?.status || '';
+    record.goalDiverged = goalDiverged;
+    if (goalDiverged) {
+      record.note = (record.note ? record.note + ' ' : '') + 'The live goal diverged from the goal frozen at run start.';
+    }
   }
   return record;
 }
