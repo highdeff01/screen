@@ -19,7 +19,31 @@
  * The console must be running (npm start); set SIGHTLINE_URL to reach another
  * instance. Exit code is 1 when the action failed, so scripts can gate on it.
  */
-const base = (process.env.SIGHTLINE_URL || 'http://127.0.0.1:4317').replace(/\/+$/, '');
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+function readConsolePort() {
+  if (process.env.SIGHTLINE_URL) return null; // explicit override wins
+  const dataDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'data');
+  // Prefer a plain port file, then the owner lock written by the console.
+  for (const name of ['port', 'console.port']) {
+    try {
+      const value = readFileSync(join(dataDir, name), 'utf8').trim();
+      const port = Number(value);
+      if (Number.isInteger(port) && port > 0 && port < 65536) return port;
+    } catch {}
+  }
+  try {
+    const lock = JSON.parse(readFileSync(join(dataDir, 'console.lock'), 'utf8'));
+    const port = Number(lock?.port);
+    if (Number.isInteger(port) && port > 0 && port < 65536) return port;
+  } catch {}
+  return 4317;
+}
+
+const consolePort = readConsolePort();
+const base = (process.env.SIGHTLINE_URL || `http://127.0.0.1:${consolePort}`).replace(/\/+$/, '');
 
 async function call(method, path, body) {
   let response;

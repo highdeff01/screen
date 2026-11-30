@@ -5253,6 +5253,11 @@ function onListening() {
   // Front the model provider with the local Respan Gateway when it is enabled.
   if (db().settings.gatewayEnabled) ensureGateway().catch((err) => console.warn(`[gateway] ${err.message}`));
   setInterval(scanElementLinks, 5000).unref?.();
+  try {
+    fs.writeFileSync(path.join(DATA, 'port'), String(PORT));
+  } catch (err) {
+    console.warn(`[data] Could not record bound port: ${err.message}`);
+  }
   console.log(`Sightline console running at http://${HOST}:${PORT}`);
   console.log(`Data: ${DATA}`);
   const control = liveControl();
