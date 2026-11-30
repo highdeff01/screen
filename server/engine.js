@@ -3410,6 +3410,7 @@ async function executeRun(runId) {
       step.status = 'skipped';
       step.output = `Skipped by step check: ${decision.reason}`;
       recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
       pushLog(run, 'info', `Step check skipped "${step.name}": ${decision.reason}`, step.id);
       persist();
       continue;
@@ -3418,6 +3419,7 @@ async function executeRun(runId) {
       step.status = 'skipped';
       step.output = 'Skipped: new chat was not requested.';
       recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
       pushLog(run, 'info', `Skipped "${step.name}": condition not met.`, step.id);
       persist();
       continue;
@@ -3453,6 +3455,7 @@ async function executeRun(runId) {
           // A skipped focus still names the window this run means to work in.
           rememberWindow(run, step);
           recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
           pushLog(run, 'info', `Skipped "${step.name}": ${context.skipReason}`, step.id);
           persist();
           continue;
@@ -3467,6 +3470,7 @@ async function executeRun(runId) {
           step.output = skipReason;
           rememberWindow(run, step);
           recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
           pushLog(run, 'info', `Skipped "${step.name}": ${skipReason}`, step.id);
           persist();
           continue;
@@ -3482,6 +3486,7 @@ async function executeRun(runId) {
           step.status = 'skipped';
           step.output = `Skipped: “${adopted.launch.target}” was already showing the saved document “${adopted.launch.after}”, so the launch opened no new window; ${step.type} would have landed in that file.`;
           recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
           pushLog(run, 'warn', step.output, step.id);
           persist();
           continue;
@@ -3496,6 +3501,7 @@ async function executeRun(runId) {
         step.status = 'skipped';
         step.output = `Skipped: no window was named or opened before “${step.name}”, so the keystrokes were not sent anywhere. Add a focusWindow step or set the step's foreground window.`;
         recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
         pushLog(run, 'warn', step.output, step.id);
         // Read the screen once: if the app the goal meant is already there, the
         // step the plan forgot is added and this input is tried again after it.
@@ -3535,6 +3541,7 @@ async function executeRun(runId) {
         step.status = 'skipped';
         step.output = `Skipped: “${step.perception.guard}” is not the window in front (“${step.perception.foregroundAfterFocus || 'unknown'}”), so the keystrokes were not sent.`;
         recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
         pushLog(run, 'warn', step.output, step.id);
         persist();
         continue;
@@ -3547,6 +3554,7 @@ async function executeRun(runId) {
         step.output = `Firewall denied: ${verdict.reason}`;
         step.firewall = verdict;
         recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
         pushLog(run, 'error', `Firewall denied “${step.name}” (${verdict.ruleName}): ${verdict.reason}`, step.id);
         recordAction({ kind: 'firewall', action: `deny:${step.type}`, error: verdict.reason, detail: { runId: run.id, step: step.name, rule: verdict.ruleName } });
         persist();
@@ -3557,6 +3565,7 @@ async function executeRun(runId) {
         step.output = `Firewall held for review: ${verdict.reason}`;
         step.firewall = verdict;
         recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
         pushLog(run, 'warn', `Firewall held “${step.name}” for review: ${verdict.reason}`, step.id);
         try {
           addNote({ by: 'firewall', tags: ['must-check', 'firewall'], text: `Review needed on “${run.workflowName}” step “${step.name}” (${step.type}): ${verdict.reason}` });
@@ -3574,6 +3583,7 @@ async function executeRun(runId) {
     step.startedAt = now();
     run.currentStepId = step.id;
     recordLedger(run, step);
+    recordRunStepGoalCheck(run, workflow, step);
     persist();
     pushLog(run, 'info', `Step ${step.name} (${step.type})`, step.id);
     let maxAttempts = run.policy?.onFailure === 'retry' ? Math.max(1, Number(run.policy.maxRetries || 0) + 1) : 1;
@@ -3866,6 +3876,7 @@ async function executeRun(runId) {
     step.ms = runnerMs(step.startedAt, step.endedAt);
     if (!cancelled && !skipped && !unverified) await auditVisual(step);
     recordLedger(run, step);
+    recordRunStepGoalCheck(run, workflow, step);
 
     if (cancelled) {
       step.status = 'skipped';
@@ -4065,6 +4076,7 @@ async function executeRun(runId) {
               },
             ].slice(-12);
             recordLedger(run, step);
+      recordRunStepGoalCheck(run, workflow, step);
           }
           pushLog(
             run,
