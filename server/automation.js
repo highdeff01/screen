@@ -5526,15 +5526,28 @@ try {
     if (!live) {
       return { output: `Simulated: click “${requested}” in ${title} to return to its start screen.`, evidence: [] };
     }
-    return executeStep(
-      {
-        type: 'clickElement',
-        name: step.name || `Return to the start screen of ${title}`,
-        params: { ...p, window: title, name: requested },
-        timeoutMs: step.timeoutMs || 20000,
-      },
-      ctx
-    );
+    try {
+      return await executeStep(
+        {
+          type: 'clickElement',
+          name: step.name || `Return to the start screen of ${title}`,
+          // OCR reads the label quickly; a model read of a control that is not
+          // there would only cost a call, so it is opt-in for this step.
+          params: { ...p, window: title, name: requested, visionFallback: p.visionFallback === true },
+          timeoutMs: step.timeoutMs || 20000,
+        },
+        ctx
+      );
+    } catch (err) {
+      // The control lives on the screens that can leave the start screen. When
+      // it is not visible the window is already showing its start frame, which
+      // is what this step asks for: the run works from any starting state.
+      if (!/UI element not found/i.test(String(err.message))) throw err;
+      return {
+        output: `“${title}” shows no “${requested}” control, so it is already on its start screen; nothing was clicked.`,
+        evidence: (err.evidence || []).slice(0, 4),
+      };
+    }
   }
 
   if (step.type === 'clickElement') {

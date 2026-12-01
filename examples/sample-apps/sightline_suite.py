@@ -239,7 +239,9 @@ class ProfileApp:
         ttk.Button(self.form, text="Save profile", command=self.save).grid(row=5, column=0, columnspan=2, sticky="we", padx=12, pady=14)
         self.status = ttk.Label(self.form, text="", style="Good.TLabel")
         self.status.grid(row=6, column=0, columnspan=2, sticky="w", padx=12)
-        ttk.Button(self.form, text="Back to home", command=self.open_home).pack(anchor="w", padx=12, pady=(0, 12))
+        ttk.Button(self.form, text="Back to home", command=self.open_home).grid(
+            row=7, column=0, columnspan=2, sticky="w", padx=12, pady=(0, 12)
+        )
 
     def open_home(self):
         self.nav.pack_forget()
