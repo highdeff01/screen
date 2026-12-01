@@ -227,7 +227,8 @@ class ProfileApp:
         self.nav = ttk.Frame(root)
         ttk.Label(self.nav, text="Settings", style="Title.TLabel").pack(anchor="w", padx=12, pady=(14, 4))
         ttk.Button(self.nav, text="Profile", command=self.open_profile).pack(anchor="w", padx=12, pady=4)
-        ttk.Button(self.nav, text="Notifications", command=lambda: None).pack(anchor="w", padx=12, pady=4)
+        ttk.Button(self.nav, text="Notifications", command=self.open_notifications).pack(anchor="w", padx=12, pady=4)
+        ttk.Button(self.nav, text="Back to home", command=self.open_home).pack(anchor="w", padx=12, pady=4)
 
         self.form = ttk.Frame(root)
         ttk.Label(self.form, text="Profile", style="Title.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(14, 4))
@@ -238,6 +239,18 @@ class ProfileApp:
         ttk.Button(self.form, text="Save profile", command=self.save).grid(row=5, column=0, columnspan=2, sticky="we", padx=12, pady=14)
         self.status = ttk.Label(self.form, text="", style="Good.TLabel")
         self.status.grid(row=6, column=0, columnspan=2, sticky="w", padx=12)
+        ttk.Button(self.form, text="Back to home", command=self.open_home).pack(anchor="w", padx=12, pady=(0, 12))
+
+    def open_home(self):
+        self.nav.pack_forget()
+        self.form.pack_forget()
+        self.home.pack(fill="both", expand=True, padx=12, pady=12)
+
+    def open_notifications(self):
+        self.nav.pack_forget()
+        self.form.pack_forget()
+        self.nav.pack(fill="both", expand=True)
+        self.nav.winfo_children()[-1].focus()
 
     def open_settings(self):
         self.home.pack_forget()

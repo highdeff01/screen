@@ -703,6 +703,7 @@ export const STEP_TYPES = [
   { type: 'recordVideo', label: 'Record screen video', group: 'Files' },
   { type: 'playMedia', label: 'Start media playback', group: 'Pointer' },
   { type: 'closeWindow', label: 'Close guarded window', group: 'Environment' },
+  { type: 'home', label: 'Return to start screen', group: 'Environment' },
   { type: 'verifyScreen', label: 'Verify screen (vision)', group: 'Evidence' },
   { type: 'verifyPlayback', label: 'Verify playback (2 frames)', group: 'Evidence' },
   { type: 'mediaHold', label: 'Hold until media ends', group: 'Timing' },
@@ -874,6 +875,97 @@ foreach ($candidate in $ordered) {
 if (-not $result) { throw ('Windows did not ' + $action + ' any window matching title "' + $title + '" or process "' + $process + '".') }
 Start-Sleep -Milliseconds 200
 Write-Output ($action + ' ' + $result.MainWindowTitle + ' hwnd=' + $result.MainWindowHandle)`;
+    }
+    case 'home': {
+      // Return to the start screen without restarting the app or the console.
+      // The Profile sample app exposes a "Back to home" button on every screen;
+      // click it so the run lands on the window's home screen again.
+      return `${pre}
+$targetTitle = ${psQuote(str(p.title || 'Sightline Profile'))}
+$pattern = '*' + $targetTitle + '*'
+$fg = [SightlineInput]::GetForegroundWindow()
+$fgProc = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowHandle -eq $fg } | Select-Object -First 1
+$titleOk = if ($fgProc) { $fgProc.MainWindowTitle -like $pattern } else { $false }
+if (-not $titleOk) { throw ('Home: the "' + $targetTitle + '" window is not in front.') }
+// Click the "Back to home" control by its visible label.
+try {
+  Add-Type -AssemblyName UIAutomationClient
+  Add-Type -AssemblyName UIAutomationTypes
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $controls = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  $found = $null
+  foreach ($child in $controls) {
+    $name = [string]$child.Current.Name
+    if ($name -eq 'Back to home') {
+      $found = $child
+      break
+    }
+  }
+  if (-not $found) {
+    // Fall back to an OCR read of the "Back to home" label.
+    $hits = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like $pattern })
+    if ($hits.Count -eq 0) { throw ('Home: window "' + $targetTitle + '" is open but its "Back to home" control is not visible.') }
+    $target = $hits | Sort-Object Id -Descending | Select-Object -First 1
+    $hTitle = New-Object System.Text.StringBuilder 512
+    [void][SightlineInput]::GetWindowText($target.MainWindowHandle, $hTitle, $hTitle.Capacity)
+    $label = [string]$hTitle.ToString()
+    if ($label -notlike '*Back to home*') { throw ('Home: window "' + $targetTitle + '" is open but its "Back to home" control is not visible.') }
+    $clickX = [int](($target.Left + $target.Right) / 2)
+    $clickY = [int]([Math]::Max($target.Top + 10, 0))
+    [void][SightlineInput]::SetCursorPos($clickX, $clickY)
+    [SightlineInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 45
+    [SightlineInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 350
+    Write-Output ('home via fallback click at ' + $clickX + ',' + $clickY)
+  }
+  $childHandle = $found.Current.NativeWindowHandle
+  if ($childHandle -eq [IntPtr]::Zero) { throw 'Home: the "Back to home" control has no window handle.' }
+  $focusMethod = 'SetForegroundWindow'
+  if ([SightlineInput]::IsIconic($childHandle)) {
+    [void][SightlineInput]::ShowWindow($childHandle, 9)
+    $focusMethod = 'restore+SetForegroundWindow'
+  }
+  [void][SightlineInput]::ShowWindowAsync($childHandle, 9)
+  [void][SightlineInput]::SetWindowPos($childHandle, [IntPtr]::Zero, 0, 0, 0, 0, 0x43)
+  [void][SightlineInput]::BringWindowToTop($childHandle)
+  [void][SightlineInput]::SetForegroundWindow($childHandle)
+  Start-Sleep -Milliseconds 350
+  if (-not (Test-Focused)) {
+    $shell = New-Object -ComObject WScript.Shell
+    [void]$shell.AppActivate($childHandle)
+    Start-Sleep -Milliseconds 250
+  }
+  if (-not (Test-Focused)) {
+    $focusMethod = 'SwitchToThisWindow'
+    [SightlineInput]::SwitchToThisWindow($childHandle, $true)
+    Start-Sleep -Milliseconds 300
+  }
+  if (-not (Test-Focused)) {
+    $focusMethod = 'AttachThreadInput'
+    $fgThread = 0
+    $targetThread = 0
+    $fgOwner = 0
+    $targetOwner = 0
+    $fgThread = [SightlineInput]::GetWindowThreadProcessId([SightlineInput]::GetForegroundWindow(), [ref]$fgOwner)
+    $targetThread = [SightlineInput]::GetWindowThreadProcessId($childHandle, [ref]$targetOwner)
+    if ($fgThread -and $targetThread -and $fgThread -ne $targetThread) {
+      [void][SightlineInput]::AttachThreadInput($fgThread, $targetThread, $true)
+    }
+    [void][SightlineInput]::SetFocus($childHandle)
+    [void][SightlineInput]::BringWindowToTop($childHandle)
+    [void][SightlineInput]::SetForegroundWindow($childHandle)
+    if ($fgThread -and $targetThread -and $fgThread -ne $targetThread) {
+      [void][SightlineInput]::AttachThreadInput($fgThread, $targetThread, $false)
+    }
+    Start-Sleep -Milliseconds 350
+  }
+  if (-not (Test-Focused)) {
+    $fgNow = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowHandle -eq ([SightlineInput]::GetForegroundWindow()) } | Select-Object -First 1
+    $actual = if ($fgNow) { $fgNow.ProcessName + ' :: ' + $fgNow.MainWindowTitle } else { '(unknown)' }
+    throw ('Home did not return to the start screen: window "' + $targetTitle + '" was found but Windows would not bring its "Back to home" control to the foreground after ' + $focusMethod + '. Foreground is "' + $actual + '".')
+  }
+  Write-Output ('home on start screen: "' + $targetTitle + '" -> home frame')`;
     }
     case 'closeWindow': {
       const title = str(p.title, 'YouTube');

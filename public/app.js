@@ -322,6 +322,7 @@ const TYPE_META = {
   dragCopy: { label: 'Drag-highlight and copy', glyph: '↔' },
   playMedia: { label: 'Start media playback', glyph: '▶' },
   closeWindow: { label: 'Close guarded window', glyph: '✕' },
+  home: { label: 'Return to start screen', glyph: '◉' },
   verifyScreen: { label: 'Verify screen (vision)', glyph: '◉' },
   verifyPlayback: { label: 'Verify playback (2 frames)', glyph: '⏱' },
   mediaHold: { label: 'Hold until media ends', glyph: '◷' },
@@ -515,6 +516,7 @@ const FIELDS = {
     { key: 'humanize', label: 'Move pointer through the area', type: 'select', options: ['false', 'true'], default: 'false', help: 'Approach the control instead of jumping, so hover menus and tooltips render.' },
   ],
   closeWindow: [{ key: 'title', label: 'Only close if title contains', type: 'text', placeholder: 'YouTube' }],
+  home: [{ key: 'title', label: 'Window title contains', type: 'text', placeholder: 'Sightline Profile' }],
   runTool: [{ key: 'toolId', label: 'Tool', type: 'tool' }],
   note: [{ key: 'text', label: 'Note text', type: 'textarea', rows: 3, placeholder: 'Observation for the review log' }],
   writeNote: [
@@ -643,6 +645,7 @@ const DEFAULTS = {
   playMedia: { x: 640, y: 360, title: 'YouTube' },
   clickElement: { window: '', name: '', controlType: 'Button', button: 'left', visionFallback: 'true', verifyAfter: '' },
   closeWindow: { title: 'YouTube' },
+  home: { title: 'Sightline Profile' },
   expect: { kind: 'window', value: '' },
   runTool: {},
   note: { text: 'Observation' },
@@ -691,6 +694,8 @@ function stepSummary(step) {
       return `find “${p.name || 'element'}” in ${p.window || 'window'}${p.controlType ? ` · ${p.controlType}` : ''}`;
     case 'closeWindow':
       return `guarded close · “${p.title || 'YouTube'}”`;
+    case 'home':
+      return `return to start · “${p.title || 'Sightline Profile'}”`;
     case 'scroll':
       return `${p.amount ?? 0} lines${p.x != null ? ` at ${p.x}, ${p.y}` : ''}`;
     case 'type':

@@ -48,6 +48,7 @@ const ALLOWED_TYPES = new Set([
   'doubleClick',
   'rightClick',
   'move',
+  'home',
   'drag',
   'dragCopy',
   'scroll',
