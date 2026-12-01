@@ -5520,7 +5520,9 @@ try {
     // label, then a vision locate of the control. The point the click lands on
     // is reported like any other click, so returning to the start screen is a
     // recorded action rather than a guess about where the button sits.
-    const requested = str(p.label || p.name, 'Back to home');
+    // The control's label, never params.name: saving a step copies its name
+    // into params, so p.name is “Return to start screen”, not the button text.
+    const requested = str(p.label || p.control, 'Back to home');
     const title = str(p.title || p.window);
     if (!title) throw new Error('A home step needs the window it belongs to (params.title).');
     if (!live) {
