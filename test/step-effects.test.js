@@ -10,6 +10,7 @@ import {
   resumeSteps,
   resumeRecoveryPlan,
   carryForwardPassedEffects,
+  performsStepAction,
   repeatsSideEffect,
   corroboratesNoChange,
   lookupWindowFor,
@@ -331,4 +332,28 @@ test('movement in the touched region settles a step the whole screen did not', (
   assert.equal(screenChangeVerdict({ step, changedPct: 0, region: { moved: false } }).ok, false);
   // Steps that need no repaint are not held to either.
   assert.equal(screenChangeVerdict({ step: { type: 'key', params: { keys: '^c' } }, changedPct: 0, region: { moved: false } }).ok, true);
+});
+
+test('only a repair that performs the step may replace it', () => {
+  const click = { type: 'clickElement', name: 'Click Notifications', params: { window: 'Sightline Profile', name: 'Notifications' } };
+  // Preparation is not the action: a wait, a focus or a stray Escape clears the
+  // way for the click but never clicks, so the step must still run after them.
+  assert.equal(performsStepAction(click, [{ type: 'wait', params: { ms: 1200 } }]), false);
+  assert.equal(performsStepAction(click, [{ type: 'focusWindow', params: { title: 'Sightline Profile' } }]), false);
+  assert.equal(performsStepAction(click, [{ type: 'key', params: { keys: 'escape' } }]), false);
+  assert.equal(performsStepAction(click, [{ type: 'expect', params: { kind: 'window', value: 'Notifications' } }]), false);
+  // A real click, or activating the focused control, does the job.
+  assert.equal(performsStepAction(click, [{ type: 'click', params: { x: 137, y: 250 } }]), true);
+  assert.equal(performsStepAction(click, [{ type: 'clickElement', params: { name: 'Notifications' } }]), true);
+  assert.equal(performsStepAction(click, [{ type: 'key', params: { keys: 'enter' } }]), true);
+  assert.equal(performsStepAction(click, [{ type: 'focusWindow' }, { type: 'click' }]), true);
+  // A check is only replaced by the same check; a wait proves nothing.
+  const expectStep = { type: 'expect', params: { kind: 'window', value: 'Saved' } };
+  assert.equal(performsStepAction(expectStep, [{ type: 'wait', params: { ms: 500 } }]), false);
+  assert.equal(performsStepAction(expectStep, [{ type: 'expect', params: { kind: 'window', value: 'Saved' } }]), true);
+  // Typing is replaced by typing or a clipboard paste, never by a click.
+  const typing = { type: 'type', params: { text: 'hello' } };
+  assert.equal(performsStepAction(typing, [{ type: 'clipboard', params: { action: 'paste' } }]), true);
+  assert.equal(performsStepAction(typing, [{ type: 'click', params: { x: 1, y: 2 } }]), false);
+  assert.equal(performsStepAction(click, []), false);
 });

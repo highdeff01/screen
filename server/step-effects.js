@@ -235,3 +235,50 @@ export function carryForwardPassedEffects(snapshotSteps, ranSteps) {
   });
   return { steps, carried };
 }
+
+/**
+ * Does this repair actually perform the step it claims to replace?
+ *
+ * A repair is often preparation: wait for the screen to settle, focus the
+ * window, clear a stray menu. Those make a click land, but they are not the
+ * click. When one of them was allowed to *replace* the step, “Click
+ * Notifications” passed on the output of a wait — the control was never
+ * clicked, no click point was recorded, and the run reported success for work
+ * it never did. Only a step that does the same job may stand in for it.
+ */
+const CLICK_ACTIONS = new Set(['clickElement', 'click', 'doubleClick', 'rightClick']);
+const ACTIVATION_KEYS = /^(?:enter|return|space|numpadenter)$/i;
+
+function keysOf(step) {
+  const raw = step?.params?.keys;
+  return (Array.isArray(raw) ? raw : [raw])
+    .map((key) => String(key ?? '').trim())
+    .filter(Boolean);
+}
+
+export function performsStepAction(step, steps = []) {
+  const type = String(step?.type || '');
+  const list = (steps || []).filter(Boolean);
+  if (!type || !list.length) return false;
+  const has = (...types) => list.some((entry) => types.includes(String(entry.type || '')));
+  if (CLICK_ACTIONS.has(type)) {
+    // Enter or Space on the focused control activates it; Escape and Tab do not.
+    return (
+      has('clickElement', 'click', 'doubleClick', 'rightClick') ||
+      list.some((entry) => String(entry.type) === 'key' && keysOf(entry).some((key) => ACTIVATION_KEYS.test(key)))
+    );
+  }
+  if (type === 'home') return has('home', 'clickElement', 'click');
+  if (type === 'type') return has('type', 'clipboard');
+  if (type === 'clipboard') return has('clipboard', 'type');
+  if (type === 'launchApp') return has('launchApp', 'openUrl', 'focusWindow');
+  if (type === 'openUrl') return has('openUrl', 'launchApp');
+  if (type === 'focusWindow') return has('focusWindow', 'launchApp', 'openUrl');
+  if (type === 'playMedia') return has('playMedia', 'click', 'clickElement');
+  if (['waitFor', 'expect', 'verifyScreen', 'verifyPlayback', 'mediaHold'].includes(type)) return has(type);
+  if (type === 'drag') return has('drag', 'dragCopy');
+  if (type === 'dragCopy') return has('dragCopy', 'drag');
+  // Every other step is only replaced by its own kind: a wait cannot stand in
+  // for a window action, a key press or a saved file.
+  return has(type);
+}

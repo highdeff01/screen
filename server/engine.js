@@ -38,7 +38,7 @@ import { afterRunAutoRepair, autoRepairSettings, focusLevelFor, importanceOf, in
 import { checkStepMonitor } from './monitors.js';
 import { beginRunObservation, endRunObservation } from './app-observer.js';
 import { liveControl, probeLiveBackend, isPlatformRefusal } from './platform.js';
-import { actionRegion, expectsScreenChange, windowChecksFor, resumePlan, corroboratesNoChange, screenChangeVerdict, clickLandedOnInput } from './step-effects.js';
+import { actionRegion, expectsScreenChange, windowChecksFor, resumePlan, corroboratesNoChange, screenChangeVerdict, clickLandedOnInput, performsStepAction } from './step-effects.js';
 
 // Per-run adapters supplied by tests so the screen policy can run without a UI.
 const runProbes = new Map();
@@ -3237,10 +3237,25 @@ async function executeRun(runId) {
       ...repairCandidates({ step, run, workflow, goal: workflowGoal(workflow, run), error: errorText }),
     ];
     const applyRepairCandidate = async (candidate, meta = {}) => {
+      // A repair may only stand in for the step when it performs the step's own
+      // action. Waiting for an overlay to clear, focusing the window or pressing
+      // Escape prepares the screen; it is not the click. Those run first and then
+      // the step itself must still land, so a repair can never record a click
+      // (and its learned point) that never happened.
+      const performs = performsStepAction(step, candidate.steps);
+      const replaces = Boolean(candidate.replaces) && performs;
+      if (candidate.replaces && !performs) {
+        pushLog(
+          run,
+          'warn',
+          `Repair “${candidate.method}” only prepares the screen for “${step.name}”; the step runs after it and must still land.`,
+          step.id
+        );
+      }
       let result = null;
       for (const sub of candidate.steps) result = await tryCandidate(sub);
-      if (!candidate.replaces) result = await tryCandidate(step);
-      step.repairs = [...(step.repairs || []), { method: candidate.method, ok: true, at: now(), replaces: Boolean(candidate.replaces) }];
+      if (!replaces) result = await tryCandidate(step);
+      step.repairs = [...(step.repairs || []), { method: candidate.method, ok: true, at: now(), replaces }];
       // The repair may have opened a different app than the plan named. Adopt
       // it so the presenter, fallbacks, continuation and final check describe
       // the app that actually ran (for example Calculator, not the missing window).

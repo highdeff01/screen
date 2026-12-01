@@ -233,3 +233,86 @@ test('keep-running continues after an unrepaired failure, up to its cap', async 
   assert.equal(finished.status, 'needs_review');
   assert.match(JSON.stringify(finished.log || []), /Keeping the run going/);
 });
+
+test('a repair that only waits does not pass the click, and the click records its point', async () => {
+  const d = resetDb({});
+  // The AI repair agent is on for this run; the deterministic click repairs all
+  // fail while the overlay is up, which is when a model offers "just wait".
+  d.settings.agentReplans = true;
+  const wf = {
+    id: 'wf_engine_wait_repair',
+    name: 'Wait is not a click',
+    description: 'Open Notifications.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'stop', maxRetries: 0 },
+    steps: [
+      {
+        id: 'stp_click_notifications',
+        type: 'clickElement',
+        name: 'Click Notifications',
+        params: { window: 'Sightline Profile', name: 'Notifications', visionFallback: false },
+        timeoutMs: 8000,
+      },
+    ],
+  };
+  d.workflows = [wf];
+
+  const events = [];
+  let overlayGone = false;
+  const stub = probe({
+    executeStep: async (step) => {
+      if (step.type === 'wait') {
+        overlayGone = true;
+        events.push('wait');
+        return { output: 'waited', evidence: [] };
+      }
+      if (step.type === 'clickElement') {
+        if (!overlayGone) {
+          events.push('click-failed');
+          throw new Error('UI element not found: “Notifications” in Sightline Profile.');
+        }
+        events.push('clicked');
+        return {
+          output: 'Clicked “Notifications” via UI Automation (Button) at 137,250.',
+          evidence: [],
+          clickPoint: { x: 137, y: 250, method: 'UI Automation (Button)', name: 'Notifications', window: 'Sightline Profile' },
+        };
+      }
+      events.push(step.type);
+      throw new Error(`the overlay blocks ${step.type}`);
+    },
+  });
+  // The model's repair: wait for the overlay, and claim it replaces the click.
+  stub.agentAsk = async () => ({
+    ok: true,
+    content: JSON.stringify({
+      diagnosis: 'The window was still painting, so the control was not there yet.',
+      method: 'wait for the window to finish painting',
+      confidence: 0.7,
+      replacesStep: true,
+      steps: [{ type: 'wait', name: 'Wait for the window to settle', params: { ms: 5 } }],
+    }),
+  });
+
+  const run = engine.createRun(wf, { dryRun: false, probe: stub, repair: true, aiReplan: true });
+  const finished = await settle(run.id);
+  const step = finished.steps[0];
+
+  assert.equal(step.status, 'passed', step.error || 'the retried click should pass once the overlay is gone');
+  assert.match(String(step.output), /Clicked “Notifications”/, 'the step output is the click, not the wait');
+  assert.deepEqual(
+    { x: step.clickPoint?.x, y: step.clickPoint?.y },
+    { x: 137, y: 250 },
+    'the click point the step landed on is recorded'
+  );
+  assert.equal(events[events.length - 1], 'clicked', 'the click runs after the wait and is the last thing that happened');
+  const aiRepair = (step.repairs || []).find((entry) => /AI replan/.test(String(entry.method)));
+  assert.ok(aiRepair, 'the model repair was tried');
+  assert.equal(aiRepair.replaces, false, 'a wait-only repair prepares the screen instead of replacing the click');
+  assert.match(JSON.stringify(finished.log || []), /only prepares the screen/);
+  assert.deepEqual(
+    { x: wf.clickPoints?.[step.id]?.x, y: wf.clickPoints?.[step.id]?.y },
+    { x: 137, y: 250 },
+    'the workflow learns where the control was clicked'
+  );
+});
