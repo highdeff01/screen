@@ -1,19 +1,43 @@
 {
   "version": 1,
   "by": "sentinel",
-  "updatedAt": "2026-11-30T09:06:35.478Z",
-  "head": "6e3f480cb41b",
+  "updatedAt": "2026-12-01T16:47:54.419Z",
+  "head": "3f6e9d8ca546",
   "lastRun": {
-    "at": "2026-11-30T09:06:35.478Z",
-    "ok": true,
-    "tests": 1081,
-    "pass": 1074,
-    "fail": 0,
+    "at": "2026-12-01T16:47:54.398Z",
+    "ok": false,
+    "tests": 1085,
+    "pass": 1077,
+    "fail": 1,
     "isolated": true,
-    "failingTests": []
+    "failingTests": [
+      "a repair that opens another app is adopted by the presenter and verifier (9618.3683ms)"
+    ]
   },
   "open": 20,
   "items": [
+    {
+      "id": "sent_mx4xkh0ebdfdb3",
+      "at": "2026-12-01T16:47:54.398Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1077,
+      "tests": [
+        "a repair that opens another app is adopted by the presenter and verifier (9618.3683ms)"
+      ],
+      "details": [
+        {
+          "name": "a repair that opens another app is adopted by the presenter and verifier",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-01T16-47-54-a-repair-that-opens-another-app-is-adopt.md"
+    },
     {
       "id": "sent_mx2yx7j192a015",
       "at": "2026-11-30T07:50:15.901Z",
@@ -560,28 +584,6 @@
       "plan": "",
       "planError": "",
       "report": "must-check/2026-11-27T06-22-25-keep-running-continues-after-an-unrepair.md"
-    },
-    {
-      "id": "sent_mwyfb714eae22b",
-      "at": "2026-11-27T03:30:11.417Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 1,
-      "pass": 842,
-      "tests": [
-        "a repair that opens another app is adopted by the presenter and verifier (25050.7522ms)"
-      ],
-      "details": [
-        {
-          "name": "a repair that opens another app is adopted by the presenter and verifier",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-27T03-30-11-a-repair-that-opens-another-app-is-adopt.md"
     }
   ]
 }
