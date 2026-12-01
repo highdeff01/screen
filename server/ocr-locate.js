@@ -18,6 +18,9 @@
  * without a desktop.
  */
 
+/** Words that name no control on their own. */
+const OCR_STOP_WORDS = new Set(['a', 'an', 'and', 'as', 'at', 'by', 'for', 'from', 'in', 'into', 'is', 'of', 'on', 'or', 'the', 'to', 'with']);
+
 /** Two words on one line sit within this many pixels of the same baseline. */
 export const OCR_LINE_TOLERANCE = 10;
 
@@ -83,9 +86,13 @@ export function ocrLabelScore(lineText, wanted) {
   // Tokens must be whole words, not substrings hiding inside another word:
   // "Notifications" does not contain the word "no".
   const words = new Set(text.split(/[^a-z0-9]+/).filter(Boolean));
-  const matched = tokens.filter((token) => words.has(token)).length;
-  if (matched === tokens.length) return 60;
-  return matched ? 20 + 10 * matched : 0;
+  const matchedTokens = tokens.filter((token) => words.has(token));
+  if (matchedTokens.length === tokens.length) return 60;
+  // A partial answer has to carry a content word: “Back to home” must not
+  // answer to “Open Settings to edit your profile” just because both say “to”.
+  // Function words identify no control, so they never make a match on their own.
+  const content = matchedTokens.filter((token) => !OCR_STOP_WORDS.has(token));
+  return content.length ? 20 + 10 * content.length : 0;
 }
 
 /**

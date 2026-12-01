@@ -62,6 +62,13 @@ test('a nearby label that only shares a substring does not match', () => {
   assert.equal(matchOcrLine(ocrLines(WORDS, { minY: 46 }), ['No such control']), null);
   assert.equal(matchOcrLine(ocrLines(WORDS, { minY: 46 }), ['No']), null);
   assert.equal(ocrLabelScore('Notifications', 'No such control'), 0);
+  // A shared function word is not a match: the Home step must not click the
+  // “Open Settings to edit your profile.” hint because both lines say “to”.
+  assert.equal(ocrLabelScore('Open Settings to edit your profile.', 'Back to home'), 0);
+  assert.equal(ocrLabelScore('Back to home', 'Back to home'), 120);
+  // A shortened on-screen label still answers when it carries a content word.
+  assert.ok(ocrLabelScore('Email', 'Email address') > 0);
+  assert.equal(ocrLabelScore('to the', 'Email address'), 0);
 });
 
 test('the label’s ink, not its line box, is where the click goes', () => {
