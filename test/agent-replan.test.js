@@ -346,6 +346,7 @@ test('a repair that opens another app is adopted by the presenter and verifier',
       { id: 's2', type: 'type', name: 'Type a line', params: { text: 'hello', foreground: 'GhostApp' }, timeoutMs: 5000 },
     ],
   };
+  let asked = 0;
   const live = async ({ title = '', process = '' } = {}) =>
     /calc|calculator/i.test(`${title} ${process}`)
       ? { state: 'foreground', foreground: { title: 'Calculator', process: 'calc' } }
@@ -353,17 +354,30 @@ test('a repair that opens another app is adopted by the presenter and verifier',
   const probe = {
     ...probeFor({
       succeed: () => true,
-      agentAsk: async () =>
-        JSON.stringify({
-          diagnosis: 'GhostApp is not installed, so the named window can never appear.',
-          method: 'open Calculator instead',
-          confidence: 0.7,
+      agentAsk: async () => {
+        asked += 1;
+        if (asked === 1) {
+          return JSON.stringify({
+            diagnosis: 'GhostApp is not installed, so the named window can never appear.',
+            method: 'open Calculator instead',
+            confidence: 0.7,
+            replacesStep: true,
+            steps: [
+              { type: 'launchApp', params: { target: 'calc.exe' } },
+              { type: 'focusWindow', params: { title: 'Calculator', process: 'calc' } },
+            ],
+          });
+        }
+        // The typing step is repaired by typing: a launch is not a replacement
+        // for the action the step exists to perform.
+        return JSON.stringify({
+          diagnosis: 'Calculator is the app that replaced GhostApp, so the line goes there.',
+          method: 'type into Calculator',
+          confidence: 0.8,
           replacesStep: true,
-          steps: [
-            { type: 'launchApp', params: { target: 'calc.exe' } },
-            { type: 'focusWindow', params: { title: 'Calculator', process: 'calc' } },
-          ],
-        }),
+          steps: [{ type: 'type', params: { text: 'hello', foreground: 'Calculator' } }],
+        });
+      },
     }),
     inspectWindowState: live,
   };
