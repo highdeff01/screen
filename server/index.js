@@ -331,7 +331,12 @@ fs.mkdirSync(PYTHON, { recursive: true });
 const SHARED_DATA = process.env.SIGHTLINE_ALLOW_SHARED_DATA === '1';
 let dataClaim = { ok: true, owner: null };
 try {
-  dataClaim = claimDataFolder(DATA);
+  // A reload (`npm run dev` watches this file) kills the old child and starts this
+  // one at once; give the console it replaced a moment to release the folder.
+  dataClaim = claimDataFolder(DATA, { waitMs: 2000 });
+  if (dataClaim.ok && dataClaim.waitedMs >= 50) {
+    console.log(`[data] Waited ${dataClaim.waitedMs}ms for the console that had ${DATA} to let go of it.`);
+  }
 } catch (err) {
   console.warn(`[data] Could not check who owns ${DATA}: ${err.message}`);
 }

@@ -138,3 +138,150 @@ test('a second console on one data folder stops and names the console that owns 
     'the refused console left a temp file behind'
   );
 });
+
+/** End a `node --watch` parent and the child it is running. */
+async function stopTree(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, 'exit');
+  if (process.platform === 'win32') {
+    // The watcher owns a separate child process, so end the tree rather than the watcher alone.
+    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    child.kill('SIGTERM');
+  }
+  await exited;
+}
+
+function watchedConsole(dir) {
+  const script = path.join(dir, 'watched-console.mjs');
+  fs.writeFileSync(script, `
+import { claimDataFolder, releaseDataFolder } from ${JSON.stringify(MODULE)};
+const dir = process.env.PROBE_DATA;
+// The console waits for a predecessor that is still letting go, as it does at boot.
+const claim = claimDataFolder(dir, { waitMs: 2000 });
+if (!claim.ok) {
+  console.log('REFUSED by ' + claim.owner.pid);
+  process.exit(1);
+}
+console.log('CLAIMED ' + process.pid);
+setInterval(() => {}, 1000);
+process.on('SIGTERM', () => {
+  releaseDataFolder(dir);
+  process.exit(0);
+});
+`);
+  return script;
+}
+
+test('a node --watch reload hands the folder to the new child instead of refusing it', { timeout: 60000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'data-lock-watch-'));
+  const script = watchedConsole(dir);
+  let log = '';
+  const watcher = spawn(process.execPath, ['--watch', script], {
+    cwd: dir,
+    env: { ...process.env, PROBE_DATA: dir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  watcher.stdout.on('data', (chunk) => { log += chunk; });
+  watcher.stderr.on('data', (chunk) => { log += chunk; });
+  const claimed = () => [...log.matchAll(/CLAIMED (\d+)/g)].map((match) => Number(match[1]));
+
+  try {
+    assert.ok(await waitFor(() => claimed().length >= 1), `the first child never claimed the folder:\n${log}`);
+    const first = claimed()[0];
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'console.lock'), 'utf8')).pid, first);
+
+    // What an edit does: the watcher ends this child and starts the next one.
+    const touched = new Date();
+    fs.utimesSync(script, touched, touched);
+
+    assert.ok(await waitFor(() => claimed().length >= 2), `the reload did not start a new child:\n${log}`);
+    const second = claimed()[1];
+    assert.notEqual(second, first, 'the reload should be a new process');
+    assert.doesNotMatch(log, /REFUSED/, 'the new child was refused the folder its predecessor was killed out of');
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(dir, 'console.lock'), 'utf8')).pid,
+      second,
+      'the reloaded child does not own the folder'
+    );
+  } finally {
+    await stopTree(watcher);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('a restarting console waits for a predecessor that is still letting go, and a live one is still refused', { timeout: 60000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'data-lock-handover-'));
+  const script = path.join(dir, 'letting-go.mjs');
+  fs.writeFileSync(script, `
+import { claimDataFolder, releaseDataFolder } from ${JSON.stringify(MODULE)};
+const dir = process.env.PROBE_DATA;
+const claim = claimDataFolder(dir);
+if (!claim.ok) {
+  console.log('REFUSED by ' + claim.owner.pid);
+  process.exit(1);
+}
+console.log('HOLDING ' + process.pid);
+// Shutting down: the folder is released partway through, while the process lives on.
+setTimeout(() => {
+  console.log('RELEASED ' + releaseDataFolder(dir));
+}, 800);
+setInterval(() => {}, 1000);
+`);
+  let log = '';
+  const holder = spawn(process.execPath, [script], {
+    cwd: dir,
+    env: { ...process.env, PROBE_DATA: dir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  holder.stdout.on('data', (chunk) => { log += chunk; });
+  holder.stderr.on('data', (chunk) => { log += chunk; });
+
+  try {
+    assert.ok(await waitFor(() => /HOLDING/.test(log)), `the holder never claimed the folder:\n${log}`);
+
+    // A console that does not wait is refused by the predecessor that is mid-release:
+    // that is the case a reload used to hit, with no second chance.
+    const impatient = claimDataFolder(dir, { waitMs: 0 });
+    assert.equal(impatient.ok, false, 'the folder was free before the predecessor released it');
+    assert.equal(impatient.owner.pid, holder.pid);
+
+    const startedAt = Date.now();
+    const claim = claimDataFolder(dir, { waitMs: 3000 });
+    assert.equal(claim.ok, true, 'a console taking over from a predecessor that let go was refused');
+    assert.ok(claim.waitedMs >= 500, `expected to wait for the release, waited ${claim.waitedMs}ms`);
+    assert.ok(Date.now() - startedAt >= 500, 'returned before the predecessor released the folder');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'console.lock'), 'utf8')).pid, process.pid);
+    releaseDataFolder(dir);
+  } finally {
+    await stopTree(holder);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // Waiting is for a predecessor on its way out, not for a console that is using the folder.
+  const held = fs.mkdtempSync(path.join(os.tmpdir(), 'data-lock-live-'));
+  const script2 = path.join(held, 'still-holding.mjs');
+  fs.writeFileSync(script2, `
+import { claimDataFolder } from ${JSON.stringify(MODULE)};
+const claim = claimDataFolder(process.env.PROBE_DATA);
+console.log(claim.ok ? 'HOLDING ' + process.pid : 'REFUSED');
+setInterval(() => {}, 1000);
+`);
+  let log2 = '';
+  const live = spawn(process.execPath, [script2], {
+    cwd: held,
+    env: { ...process.env, PROBE_DATA: held },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  live.stdout.on('data', (chunk) => { log2 += chunk; });
+  live.stderr.on('data', (chunk) => { log2 += chunk; });
+  try {
+    assert.ok(await waitFor(() => /HOLDING/.test(log2)), `the live console never claimed the folder:\n${log2}`);
+    const refused = claimDataFolder(held, { waitMs: 800 });
+    assert.equal(refused.ok, false, 'a waiting console took a folder from a console that is using it');
+    assert.equal(refused.owner.pid, live.pid);
+  } finally {
+    await stopTree(live);
+    fs.rmSync(held, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

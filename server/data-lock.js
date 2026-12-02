@@ -43,15 +43,25 @@ function writeOwner(file, owner) {
   }
 }
 
-/**
- * Take the data folder for this process, replacing a lock whose console is gone.
- * Returns { ok: true } when the folder is ours, or { ok: false, owner } naming
- * the console that already has it.
- */
-export function claimDataFolder(dataDir, { port = null } = {}) {
-  fs.mkdirSync(dataDir, { recursive: true });
-  const file = lockPath(dataDir);
-  const body = { pid: process.pid, port, startedAt: new Date().toISOString() };
+// A reloading console (`node --watch`, a supervisor restarting it) kills the
+// previous child and starts the next one at once. On Windows that kill is a hard
+// terminate, so the old child never runs its release: the new one has to wait out
+// the moment when the dead owner's pid still looks alive, instead of refusing and
+// ending a reload that should have gone through.
+const RELOAD_POLL_MS = 50;
+
+/** Block this thread briefly: claiming happens at boot, before anything is served. */
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const until = Date.now() + ms;
+    while (Date.now() < until) { /* keep polling the clock */ }
+  }
+}
+
+/** One look at the folder. { ok: true } means the lock is ours now. */
+function claimOnce(file, body) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
       const fd = fs.openSync(file, 'wx');
@@ -60,7 +70,7 @@ export function claimDataFolder(dataDir, { port = null } = {}) {
       } finally {
         fs.closeSync(fd);
       }
-      return { ok: true, owner: body };
+      return { ok: true };
     } catch (err) {
       if (err?.code !== 'EEXIST') throw err;
       const owner = readOwner(file);
@@ -74,6 +84,30 @@ export function claimDataFolder(dataDir, { port = null } = {}) {
     }
   }
   return { ok: false, owner: readOwner(file) };
+}
+
+/**
+ * Take the data folder for this process, replacing a lock whose console is gone.
+ * `waitMs` lets a restarted console wait for its predecessor to let go before it
+ * gives up; a console that stays alive and keeps the folder is refused either way.
+ * Returns { ok: true, waitedMs } when the folder is ours, or { ok: false, owner }
+ * naming the console that already has it.
+ */
+export function claimDataFolder(dataDir, { port = null, waitMs = 0 } = {}) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const file = lockPath(dataDir);
+  const body = { pid: process.pid, port, startedAt: new Date().toISOString() };
+  const grace = Number.isFinite(waitMs) && waitMs > 0 ? waitMs : 0;
+  const deadline = Date.now() + grace;
+  let waitedMs = 0;
+  for (;;) {
+    const attempt = claimOnce(file, body);
+    if (attempt.ok) return { ok: true, owner: body, waitedMs };
+    const left = deadline - Date.now();
+    if (left <= 0) return { ok: false, owner: attempt.owner };
+    sleepSync(Math.min(RELOAD_POLL_MS, left));
+    waitedMs = grace - Math.max(0, deadline - Date.now());
+  }
 }
 
 /** Record the port that actually bound, for the console the folder belongs to. */
