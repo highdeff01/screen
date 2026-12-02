@@ -3946,6 +3946,7 @@ async function executeRun(runId) {
       // only in the sentence the step wrote: the run then shows the point and how
       // it was found (UIA, preview, vision 81%, coordinates) as data.
       if (result?.clickPoint) step.clickPoint = result.clickPoint;
+      step.locateNote = result?.locateNote || '';
       if (!run.shadow) {
         // Where the window stood when this point was learned, so the next aim
         // can tell whether the point still means anything.
