@@ -89,6 +89,30 @@ test('recheck candidates are stalled or timing-shaped steps only', () => {
   assert.equal(candidates.some((entry) => entry.stepId === 'c'), false, 'an intent failure is not retried blindly');
 });
 
+test('a recheck candidate keeps the mode its failed wait declared', () => {
+  const run = {
+    steps: [
+      {
+        id: 'gone',
+        type: 'waitFor',
+        status: 'failed',
+        error: 'Timed out after 5000ms waiting for window to be absent: Save As',
+        params: { kind: 'window', value: 'Save As', mode: 'absent' },
+      },
+      {
+        id: 'here',
+        type: 'waitFor',
+        status: 'failed',
+        error: 'Timed out after 5000ms waiting for window to be present: Notepad',
+        params: { kind: 'window', value: 'Notepad' },
+      },
+    ],
+  };
+  const candidates = recheckCandidates(run, {}, { nowMs: Date.parse('2026-01-01T00:02:00.000Z') });
+  assert.equal(candidates.find((entry) => entry.stepId === 'gone').mode, 'absent', 'the absent wait is rechecked as absent');
+  assert.equal(candidates.find((entry) => entry.stepId === 'here').mode, 'present', 'a plain wait is still a presence check');
+});
+
 test('the recheck loop keeps a screenshot per attempt and uses retry timing', async () => {
   const run = {
     steps: [
@@ -127,6 +151,112 @@ test('the recheck loop keeps a screenshot per attempt and uses retry timing', as
   assert.equal(run.steps[0].status, 'passed');
   assert.match(run.steps[0].output, /Recheck passed on attempt 2/);
   assert.equal(run.steps[0].rechecked.evidenceId, 'evd_1');
+});
+
+test('a playback check is never passed from a window read', async () => {
+  const run = {
+    createdAt: '2026-01-01T00:00:00.000Z',
+    endedAt: '2026-01-01T00:01:00.000Z',
+    steps: [
+      {
+        id: 'p',
+        type: 'verifyPlayback',
+        status: 'failed',
+        error: 'Timed out waiting for playback to advance: VLC media player',
+        params: { title: 'VLC media player' },
+      },
+      {
+        id: 'm',
+        type: 'mediaHold',
+        status: 'failed',
+        error: 'The player window closed while holding',
+        params: { title: 'VLC media player' },
+      },
+    ],
+    evidence: [],
+    pendingVerification: [],
+  };
+  const candidates = recheckCandidates(run, {}, { nowMs: Date.parse('2026-01-01T00:02:00.000Z') });
+  assert.equal(candidates.find((entry) => entry.stepId === 'p').passable, false, 'a window proves nothing about the video');
+  assert.equal(candidates.find((entry) => entry.stepId === 'm').passable, false);
+  // Opening the player window is not a pass for either; the step runs again.
+  const summary = await runPendingRecheck(
+    run,
+    { prepMs: 0, intervalMs: 250, maxAttempts: 2 },
+    {
+      sleep: async () => {},
+      now: () => '2026-01-01T00:02:00.000Z',
+      uid: (prefix) => `${prefix}_1`,
+      capture: async () => null,
+      verify: async () => ({ ok: true, detail: 'window foreground: VLC media player' }),
+    }
+  );
+  assert.equal(run.steps[0].status, 'failed');
+  assert.equal(run.steps[1].status, 'failed');
+  assert.equal(summary.resolved.length, 0);
+  assert.deepEqual(summary.needsRun.map((entry) => entry.stepId).sort(), ['m', 'p']);
+});
+
+test('a failed step is rechecked with its declared check, never a window title', async () => {
+  const run = {
+    createdAt: '2026-01-01T00:00:00.000Z',
+    endedAt: '2026-01-01T00:01:00.000Z',
+    steps: [
+      {
+        id: 'text',
+        type: 'expect',
+        status: 'failed',
+        error: 'Timed out waiting for the text “Saved” to appear',
+        params: { kind: 'text', value: 'Saved' },
+      },
+      {
+        id: 'element',
+        type: 'verifyScreen',
+        status: 'failed',
+        error: 'Timed out reading the screen: the Create account tab never appeared',
+        params: { question: 'Is the Create account tab visible?', text: 'Create account' },
+      },
+      {
+        id: 'process',
+        type: 'waitFor',
+        status: 'failed',
+        error: 'Timed out after 8000ms waiting for process to be present: notepad',
+        params: { kind: 'process', value: 'notepad', timeoutMs: 8000 },
+      },
+    ],
+    evidence: [],
+    pendingVerification: [],
+  };
+  const candidates = recheckCandidates(run, {}, { nowMs: Date.parse('2026-01-01T00:02:00.000Z') });
+  const candidate = (id) => candidates.find((entry) => entry.stepId === id);
+  assert.deepEqual(candidate('process').checks, ['process'], 'the declared process check is used, not a window');
+  assert.equal(candidate('process').passable, true);
+  assert.equal(candidate('text').passable, false, 'a text check cannot be answered by a window title');
+  assert.equal(candidate('element').passable, false, 'an element check needs the screen it declared');
+
+  // A read that only says “the window is open” must not settle the text or
+  // element step: only the process step's declared check can be made read-only.
+  const reads = [];
+  const summary = await runPendingRecheck(
+    run,
+    { prepMs: 0, intervalMs: 250, maxAttempts: 2 },
+    {
+      sleep: async () => {},
+      now: () => '2026-01-01T00:02:00.000Z',
+      uid: (prefix) => `${prefix}_1`,
+      capture: async () => null,
+      verify: async (entry) => {
+        reads.push(entry.stepId);
+        return { ok: true, detail: `window foreground: ${entry.target}` };
+      },
+    }
+  );
+  assert.deepEqual(reads, ['process'], 'no read is spent on a step whose declared check is not read-only');
+  assert.equal(run.steps[0].status, 'failed', 'the text check is not passed from the window');
+  assert.equal(run.steps[1].status, 'failed', 'the element check is not passed from the window');
+  assert.equal(run.steps[2].status, 'passed');
+  assert.deepEqual(summary.resolved.map((entry) => entry.stepId), ['process']);
+  assert.deepEqual(summary.needsRun.map((entry) => entry.stepId).sort(), ['element', 'text']);
 });
 
 test('an unresolved recheck becomes an operator task instead of vanishing', async () => {

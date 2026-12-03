@@ -111,6 +111,31 @@ test('a worker that does not answer is thrown away, not trusted later', async ()
   }
 });
 
+test('a worker directory Windows still holds does not stop the stream or the next one', async () => {
+  const h = harness();
+  let held = null;
+  try {
+    const first = h.stream.next();
+    h.children[0].stdout.emit('data', `OK ${path.join(h.dir, 'vision-worker', 'shot_1.png')}\n`);
+    await first;
+    // A PowerShell host that has just been stopped can still hold its script.
+    const workerDir = path.join(h.dir, 'vision-worker');
+    const script = fs.readdirSync(workerDir).find((name) => name.endsWith('.ps1'));
+    assert.ok(script, 'the worker script was written');
+    held = fs.openSync(path.join(workerDir, script), 'r');
+    h.stream.stop();
+    assert.equal(h.children[0].killed, true, 'the worker is still stopped');
+
+    const retry = h.stream.next();
+    assert.equal(h.children.length, 2, 'the next request starts a fresh worker');
+    h.children[1].stdout.emit('data', `OK ${path.join(h.dir, 'vision-worker', 'shot_2.png')}\n`);
+    assert.deepEqual(await retry, { path: 'vision-worker/shot_2.png' });
+  } finally {
+    if (held !== null) fs.closeSync(held);
+    h.cleanup();
+  }
+});
+
 test('an error line is reported as a capture failure', async () => {
   const h = harness();
   try {

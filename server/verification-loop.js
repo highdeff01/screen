@@ -98,6 +98,10 @@ function checkNames(run) {
  * pass and a timed pass describe themselves the same way.
  */
 export async function reviewRun(run, deps = {}, options = {}) {
+  // A simulated or shadow run reads no desktop and performed no input: a review
+  // pass would poll the real desk for a check the run could never leave behind,
+  // so it never records one.
+  if (!run || run.dryRun || run.shadow) return null;
   const policy = ladder(deps.policy);
   const verify = deps.verify || verifyRunSilently;
   const presence = deps.presence || readPresence;
@@ -243,6 +247,9 @@ export async function reviewPendingVerifications(deps = {}, { onlyRunIds = null 
   const pool = (db().runs || []).filter(
     (run) =>
       (run.pendingVerification || []).length &&
+      // A rehearsal's checks cannot be answered from the real desk.
+      !run.dryRun &&
+      !run.shadow &&
       policy.reviewStatuses.includes(run.status) &&
       (!wanted || wanted.has(run.id))
   );
@@ -294,6 +301,7 @@ export async function reviewPendingVerifications(deps = {}, { onlyRunIds = null 
   for (const run of runs) {
     try {
       const entry = await reviewRun(run, passDeps);
+      if (!entry) continue;
       summary.reviewed += 1;
       if (entry.kind === 'settled') summary.settled += 1;
       if (entry.kind === 'stalled') summary.stalled += 1;

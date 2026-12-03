@@ -5,7 +5,7 @@ import { chat, parseJsonLoose } from './llm.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { slug } from './store.js';
-import { eligibleShortcuts } from './shortcuts.js';
+import { eligibleShortcuts, shortcutBrief } from './shortcuts.js';
 import { recallWorkflowMemory, recallWorkflowTemplate, formatWorkflowMemory, planStepsFromMemory } from './workflow-memory.js';
 import { buildWorkflowResearch, compactResearch } from './research.js';
 import { currentFindings, findingsBrief } from './vision-findings.js';
@@ -1963,13 +1963,24 @@ export function planFindingsText(findings = null) {
   return brief || 'No live vision reading yet — name controls only as the app itself shows them.';
 }
 
+/** The validated-shortcut section the plan prompt and its repair both read. */
+function validatedShortcutText(namedApp, limit = 8) {
+  const scope = namedApp ? { app: namedApp.name, process: namedApp.process } : null;
+  const learned = scope ? eligibleShortcuts(limit, scope) : [];
+  return shortcutBrief(learned, namedApp ? namedApp.name : 'this goal');
+}
+
 async function repairPlan(goal, original, appContext, research = null) {
+  // The repair rewrites the plan from scratch, so it needs its own copy of the
+  // validated shortcuts; otherwise a corrected plan falls back to visible
+  // controls and silently drops the shortcut the first draft was allowed to use.
+  const namedApp = parseGoalIntent(goal, appContext)?.source || findGoalApp(goal, appContext);
   const reply = await chat(
     [
       { role: 'system', content: REPAIR_SYSTEM },
       {
         role: 'user',
-        content: `Goal: ${goal}\nThe first draft was incomplete (${planIssues(original, goal).join(', ') || 'too generic'}). Produce the complete corrected plan now.\n${platformContextText()}\nSTRATEGY BRIEF:\n${strategyBrief({ goal, longTermGoal: db().settings?.longTermGoal || '', platform: db().settings?.targetPlatform || 'win32' }).text}\n${research?.promptText ? `Research evidence from prior attempts:\n${research.promptText}` : ''}\n${planFindingsText(currentFindings())}`,
+        content: `Goal: ${goal}\nThe first draft was incomplete (${planIssues(original, goal).join(', ') || 'too generic'}). Produce the complete corrected plan now.\n${platformContextText()}\nSTRATEGY BRIEF:\n${strategyBrief({ goal, longTermGoal: db().settings?.longTermGoal || '', platform: db().settings?.targetPlatform || 'win32' }).text}\nVALIDATED SHORTCUTS FROM PASSED LIVE REVIEWED RUNS (approved and replay-verified; use one for the phase it performs instead of a pixel/OCR click, but only in this app — otherwise use mouse/visible controls):\n${validatedShortcutText(namedApp)}\n${research?.promptText ? `Research evidence from prior attempts:\n${research.promptText}` : ''}\n${planFindingsText(currentFindings())}`,
       },
     ],
     { format: 'json', kind: 'plan-repair', timeoutMs: 90000, temperature: 0.1, maxTokens: 8000 }
@@ -2049,17 +2060,7 @@ async function buildPlan(goal, workflow, options = {}) {
   }
   const namedApp = parseGoalIntent(goal, appContext)?.source || findGoalApp(goal, appContext);
   const contextText = appContextText(appContext);
-  const shortcutScope = namedApp ? { app: namedApp.name, process: namedApp.process } : null;
-  const learned = shortcutScope ? eligibleShortcuts(8, shortcutScope) : [];
-  const shortcutText = learned.length
-    ? learned
-        .map((entry) => {
-          const title = entry.preconditions?.windowTitle || entry.windowTitle || '';
-          const context = title ? `; only when the focused window contains "${title}"` : '';
-          return `- ${entry.app} / ${entry.action}: ${entry.keys} (${entry.confidence}% confidence, ${entry.successes} success, ${entry.failures} failure${context})`;
-        })
-        .join('\n')
-    : `None for ${namedApp ? namedApp.name : 'this goal'}. Use mouse/visible controls; do not invent shortcuts from another app.`;
+  const shortcutText = validatedShortcutText(namedApp);
   const memories = recallWorkflowMemory({ goal, workflow, app: namedApp, limit: 5 });
   const memoryText = formatWorkflowMemory(memories);
   const goalTokens = new Set(String(goal || '').toLowerCase().match(/[a-z0-9]{3,}/g) || []);

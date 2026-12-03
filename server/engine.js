@@ -304,6 +304,11 @@ export function summary(run) {
     status: run.status,
     dryRun: run.dryRun,
     liveFallback: run.liveFallback || null,
+    // The hand-off restore's own verdict, so the run card can show that the
+    // restore never landed. Without it the run's only start-screen trace is the
+    // log's memory-cache line, which says a marker was reused and nothing
+    // about whether the desk ever came back to that screen.
+    startMarkerStatus: run.startMarkerStatus || null,
     shadow: Boolean(run.shadow),
     trigger: run.trigger,
     createdAt: run.createdAt,
@@ -326,9 +331,11 @@ export function summary(run) {
     verificationState:
       run.verificationState ||
       (run.pendingVerification?.length
-        ? ['passed', 'needs_review'].includes(run.status)
-          ? 'checking'
-          : 'unverified'
+        ? run.dryRun || run.shadow
+          ? 'unverified'
+          : ['passed', 'needs_review'].includes(run.status)
+            ? 'checking'
+            : 'unverified'
         : ''),
     verificationAttempts: Number(run.verificationAttempts || 0),
     verificationStalled: Boolean(run.verificationStalled),
@@ -856,10 +863,17 @@ async function reviewScreenAfterStep(run, step, workflow, probe = null, frame = 
   let evidencePath = null;
   let judgement = null;
   for (let attempt = 1; attempt <= limit; attempt += 1) {
+    // A retried step reads the screen once per read: name which read this
+    // frame is, so two failed frames in the run timeline do not look like one
+    // frame recorded twice.
+    const attemptStep =
+      limit > 1
+        ? { ...checkStep, params: { ...checkStep.params, caption: screenReviewCaption(step, { read: attempt, reads: limit }) } }
+        : checkStep;
     try {
       const res = probe?.screenReview
-        ? await probe.screenReview(checkStep, { run, workflow, runId: run.id, live: true, attempt })
-        : await executeStep(checkStep, {
+        ? await probe.screenReview(attemptStep, { run, workflow, runId: run.id, live: true, attempt })
+        : await executeStep(attemptStep, {
             live: true,
             runId: run.id,
             run,
@@ -2557,9 +2571,11 @@ export function labelStillVisible(readText, label) {
 /**
  * Is the desk back on the screen the run started from?
  *
- * Read-only and honest: the window has to be the recorded one and the recorded
- * label has to be readable again. A miss is a warning about the hand-off, never a
- * fact about what the run proved — the caller keeps the verdict.
+ * It never changes the verdict: the window has to be the recorded one and the
+ * recorded label has to be readable again. A miss is a warning about the
+ * hand-off, never a fact about what the run proved — the caller keeps the
+ * verdict. The only state it writes is the marker's status on the run, which the
+ * run card shows, and the memory marker it drops when that marker is gone.
  */
 export async function verifyHandoffReturn(
   run,
@@ -2586,6 +2602,9 @@ export async function verifyHandoffReturn(
   // label that is gone. Landing in another window says nothing about the label,
   // so the marker stays for a restore that may still come back to it.
   const droppedMarker = !ok && inStartWindow ? forgetStartScreen(run?.workflowId, start.window) : false;
+  // The marker's status on the run, so the run card shows a restore that never
+  // landed without the run log. A later check that lands overwrites it.
+  if (run) run.startMarkerStatus = ok ? 'restored' : 'stale';
   const stale = `“${start.label}” is not visible in “${expectedWindow}” any more`;
   return {
     at: now(),
@@ -3242,7 +3261,23 @@ async function executeRun(runId) {
       // Escape prepares the screen; it is not the click. Those run first and then
       // the step itself must still land, so a repair can never record a click
       // (and its learned point) that never happened.
-      const performs = performsStepAction(step, candidate.steps);
+      //
+      // Enter or Space is such a substitute only when the named control already
+      // holds the caret: the keys go wherever the focus is, and Enter on a form
+      // in front is not a click on “Save”. The focused control is read once,
+      // and only for a click a key press claims to replace.
+      let focused = null;
+      const keyStandIn =
+        ['click', 'clickElement', 'doubleClick', 'rightClick'].includes(String(step.type || '')) &&
+        (candidate.steps || []).some((entry) => String(entry.type || '') === 'key');
+      if (keyStandIn) {
+        try {
+          focused = probe?.readFocusedElement ? await probe.readFocusedElement() : await readFocusedElement();
+        } catch {
+          focused = null;
+        }
+      }
+      const performs = performsStepAction(step, candidate.steps, { focused });
       const replaces = Boolean(candidate.replaces) && performs;
       if (candidate.replaces && !performs) {
         pushLog(
@@ -3270,7 +3305,10 @@ async function executeRun(runId) {
         failure,
         method: candidate.method,
         steps: candidate.steps,
-        replaces: candidate.replaces,
+        // What is remembered is what the repair did, not what it claimed: a
+        // preparation is recalled as preparation, so a saved method can never
+        // report that it replaced a step it only made ready.
+        replaces,
       });
       if (meta.lesson) {
         rememberAgentLesson(db(), {
@@ -3973,7 +4011,17 @@ async function executeRun(runId) {
       if (!run.shadow) rememberStepReference(workflow, step);
       if (result?.judgement) step.judgement = result.judgement;
       step.completion = completionFor(step, { ...(result || {}), output: step.output });
-      if (step.completion.pending.length) {
+      // A simulated run reads no desktop and performed no input, so nothing on
+      // the desk can answer these checks: queueing them would poll the real
+      // desktop for a window the run never touched, and never settle.
+      if (step.completion.pending.length && (run.dryRun || run.shadow)) {
+        pushLog(
+          run,
+          'info',
+          `“${step.name}” was simulated: ${step.completion.reason}. Its check (${step.completion.pending.join(', ')}) is left to a live run.`,
+          step.id
+        );
+      } else if (step.completion.pending.length) {
         run.pendingVerification = [
           ...(run.pendingVerification || []).filter((entry) => entry.stepId !== step.id),
           {
@@ -4631,10 +4679,33 @@ async function verifyRecheckCandidate(candidate, run, probe = null) {
     candidate.target || params.value || params.title || params.foreground || params.windowName || params.process || ''
   ).trim();
   const checks = (candidate.checks || []).filter(Boolean);
+  // A wait that asked for the state to be gone is only settled by a definite
+  // "it is gone"; finding the window open is the failure it already reported.
+  const absent = candidate.mode === 'absent';
   const details = [];
   for (const check of checks) {
-    const options = { title: target, process: params.process || '', path: params.path || params.filename || '' };
+    const options = {
+      title: target,
+      process: params.process || '',
+      // A declared file/exe check names its path as the value when no download
+      // was recorded, so the reader looks at the file the step named.
+      path: params.path || params.filename || (check === 'file' || check === 'exe' ? target : ''),
+    };
     const result = probe?.silentCheck ? await probe.silentCheck(check, options) : await silentCheck(check, options);
+    if (absent) {
+      // The reader answers "is it there?". Only a readable, negative answer
+      // proves absence; an unreadable check leaves the wait unresolved.
+      if (result?.ok === false && result?.known !== false) {
+        details.push(`${check} absent: ${result.detail || 'gone'}`);
+        continue;
+      }
+      return {
+        ok: false,
+        detail: result?.ok === true
+          ? `${check} is still there: ${result.detail || 'present'}`
+          : `${check} could not be read as absent: ${result?.detail || 'no answer'}`,
+      };
+    }
     if (result?.ok !== true) return { ok: false, detail: result?.detail || `${check} is not satisfied yet` };
     details.push(`${check}: ${result.detail || 'ok'}`);
   }
@@ -4644,7 +4715,10 @@ async function verifyRecheckCandidate(candidate, run, probe = null) {
       ? await probe.inspectWindowState({ title: target, process: params.process || '' })
       : await inspectWindowState({ title: target, process: params.process || '' });
     const present = ['foreground', 'background', 'minimized', 'visible'].includes(state?.state);
-    return { ok: present, detail: `${target}: window ${state?.state || 'unknown'}` };
+    const known = Boolean(state?.state) && state.state !== 'unknown';
+    return absent
+      ? { ok: known && !present, detail: `${target}: window ${state?.state || 'unknown'}` }
+      : { ok: present, detail: `${target}: window ${state?.state || 'unknown'}` };
   }
   return { ok: false, detail: 'nothing read-only to confirm; this step has to run again' };
 }
@@ -4659,6 +4733,11 @@ export async function recheckRun(id, { continueAfter = null, probe = null } = {}
   const run = findRun(id);
   if (!run) throw new Error('Run not found');
   if (['queued', 'running'].includes(run.status)) throw new Error('This run is still running; recheck it after it finishes.');
+  // A simulated run never touched the desktop, so a recheck would be the only
+  // thing reading it: the real desktop answers for a rehearsal and can pass steps
+  // it never ran. Refuse here so the manual endpoint and the boot sweep are
+  // closed too, not just the automatic recheck after the finish.
+  if (run.dryRun || run.shadow) throw new Error('This was a simulated run; its checks cannot be re-read from the real desktop.');
   if (recheckingRuns.has(run.id)) throw new Error('A pending recheck is already running for this run.');
   const settings = recheckSettings();
   if (!settings.enabled) throw new Error('Pending recheck is turned off in Settings.');
@@ -4776,6 +4855,7 @@ export function recoverInterruptedRuns({ probe = null } = {}) {
   const cfg = recheckSettings();
   if (cfg.enabled && cfg.continueAfter) {
     for (const run of touched.slice(0, 3)) {
+      if (run.dryRun || run.shadow) continue;
       recheckRun(run.id, { continueAfter: true, probe }).catch((err) =>
         pushLog(run, 'warn', `Automatic recheck failed: ${err.message}`)
       );
@@ -5012,7 +5092,8 @@ async function tickAgent(agent) {
     // failure is left untriaged or unsupervised, the observer once no mission is
     // still due. The three standing watches answer with what they still owe:
     // the companion its unanswered proposals, the continuity watch its live run
-    // or unread failure, the deck watcher its undecided proposals.
+    // or unread failure, the deck watcher its proposals no vote has answered
+    // yet (a proposal the votes declined sits with the operator, not here).
     if (agent.kind === 'scheduler') result = await runScheduler(agent);
     else if (agent.kind === 'watchdog') result = await runWatchdog(agent);
     else if (agent.kind === 'supervisor') result = await runSupervisor(agent);
@@ -5063,8 +5144,9 @@ async function tickAgent(agent) {
     else if (agent.kind === 'presentation') {
       const { watchPresentationDecks } = await import('./presentation-watch.js');
       result = await watchPresentationDecks(agent);
-      // The watcher reports how many decks still hold a pending proposal: until
-      // those are decided it has work left, and once none are it is finished.
+      // The watcher reports how many decks still hold a proposal no vote has
+      // decided: until those are answered it has work left, and once none are it
+      // is finished even though the declined proposal waits on the operator.
       result = reportFinished(result, result?.remaining ?? null);
     } else result = { skipped: 'unknown agent kind' };
     // Where the goal stands after this action. The check is a record, never a
@@ -5220,6 +5302,18 @@ export async function verifyRunSilently(runId) {
   if (!run) return { ok: false, error: 'Run not found.' };
   const entries = [...(run.pendingVerification || [])];
   if (!entries.length) return { ok: true, run, results: [], remaining: 0 };
+  // A simulated or shadow run reads no desktop and performed no input, so its
+  // queued checks cannot be answered here: refusing keeps the real desk out of
+  // a rehearsal, whose checks only a live run can settle.
+  if (run.dryRun || run.shadow) {
+    return {
+      ok: false,
+      error: `This was a ${run.shadow ? 'shadow' : 'simulated'} run; its checks cannot be read from the real desktop.`,
+      run,
+      results: [],
+      remaining: entries.length,
+    };
+  }
   const results = [];
   for (const entry of entries) {
     const step = (run.steps || []).find((candidate) => candidate.id === entry.stepId) || {};

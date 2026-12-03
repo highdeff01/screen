@@ -2838,7 +2838,7 @@ async function locateElementOnce({ description, title = '', minConfidence = 0.6 
  * Single-flight locate: a second ask for the same target while one is running
  * joins that request instead of queueing another behind the model.
  */
-async function findVisualElement(options = {}) {
+export async function findVisualElement(options = {}) {
   const key = locateKey(options.description, options.title);
   const inflight = locateInflight.get(key);
   if (inflight) return inflight;
@@ -3140,7 +3140,9 @@ export async function silentCheck(kind, { title = '', process = '', path: filePa
       });
       const ok = ['foreground', 'visible', 'background', 'minimized'].includes(state.state);
       const seen = state.matches?.[0];
-      return { ok, detail: `window ${state.state}${seen ? `: ${seen.process} :: ${seen.title}` : ''}` };
+      // `unknown` is not an answer: an absent wait must not pass on it.
+      const known = state.state !== 'unknown';
+      return { ok, known, detail: `window ${state.state}${seen ? `: ${seen.process} :: ${seen.title}` : ''}` };
     }
     case 'process': {
       const name = String(process || title || '').replace(/\.exe$/i, '');
@@ -3149,22 +3151,31 @@ export async function silentCheck(kind, { title = '', process = '', path: filePa
         `$p = Get-Process -Name ${psQuote(name)} -ErrorAction SilentlyContinue; if ($p) { Write-Output ('running: ' + (($p | Select-Object -First 1).ProcessName)) } else { Write-Output 'not running' }`,
         10000
       );
-      return { ok: /^running:/i.test(res.stdout), detail: res.stdout || res.stderr || 'no output' };
+      const running = /^running:/i.test(res.stdout);
+      return {
+        ok: running,
+        known: running || /not running/i.test(res.stdout),
+        detail: res.stdout || res.stderr || 'no output',
+      };
     }
     case 'file':
     case 'exe': {
-      if (!filePath) return { ok: false, detail: 'no file path recorded' };
+      if (!filePath) return { ok: false, known: false, detail: 'no file path recorded' };
       const resolved = resolveCheckFile(filePath);
       const exists = Boolean(resolved) && fs.existsSync(resolved);
       const size = exists ? fs.statSync(resolved).size : 0;
-      return { ok: exists && size > 0, detail: exists ? `${resolved} (${sizeLabel(size)})` : `${resolved || filePath} is missing` };
+      return {
+        ok: exists && size > 0,
+        known: Boolean(resolved),
+        detail: exists ? `${resolved} (${sizeLabel(size)})` : `${resolved || filePath} is missing`,
+      };
     }
     case 'clipboard': {
       const text = await readClipboardText();
-      return { ok: Boolean(String(text || '').trim()), detail: `${String(text || '').length} characters on the clipboard` };
+      return { ok: Boolean(String(text || '').trim()), known: true, detail: `${String(text || '').length} characters on the clipboard` };
     }
     default:
-      return { ok: null, detail: `${kind} needs the window in front or another interactive check` };
+      return { ok: null, known: false, detail: `${kind} needs the window in front or another interactive check` };
   }
 }
 

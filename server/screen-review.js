@@ -89,9 +89,20 @@ export function screenReviewAttempts(settings = DEFAULTS) {
   return normalizeScreenReviewSettings(settings).retries + 1;
 }
 
-export function screenReviewCaption(step) {
+/**
+ * The caption of one read. A step that is checked more than once names which
+ * read each frame is, so two failed frames of a retried step in the run
+ * timeline do not read as one frame recorded twice.
+ */
+export function screenReviewCaption(step, { read = null, reads = null } = {}) {
   const name = String(step?.name || step?.type || 'step').trim();
-  return `Screen check — ${name}`;
+  const attempt = Number(read);
+  const total = Number(reads);
+  const count =
+    Number.isFinite(attempt) && Number.isFinite(total) && total > 1 && attempt > 0
+      ? ` (read ${attempt} of ${total})`
+      : '';
+  return `Screen check — ${name}${count}`;
 }
 
 function quoted(value) {

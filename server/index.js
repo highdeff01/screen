@@ -337,6 +337,10 @@ try {
   if (dataClaim.ok && dataClaim.waitedMs >= 50) {
     console.log(`[data] Waited ${dataClaim.waitedMs}ms for the console that had ${DATA} to let go of it.`);
   }
+  if (dataClaim.ok && dataClaim.replaced) {
+    const stale = dataClaim.replaced.pid ? ` (pid ${dataClaim.replaced.pid})` : '';
+    console.log(`[data] Cleared a stale lock left by a console that exited${stale}.`);
+  }
 } catch (err) {
   console.warn(`[data] Could not check who owns ${DATA}: ${err.message}`);
 }
@@ -3367,10 +3371,12 @@ route('POST', /^\/api\/runs\/([^/]+)\/run-live$/, async (req, res, [id]) => {
 route('GET', /^\/api\/runs\/([^/]+)$/, async (req, res, [id]) => {
   const run = findRun(id);
   if (!run) return fail(res, 404, 'Run not found');
-  // A stored closeout may predate the screen review: fill it in from the run so
-  // the closeout box shows the mismatch on every run, not only new ones.
-  closeoutFor(run);
-  sendJson(res, 200, { ok: true, run, recoveryPack: run.recoveryPackId ? findRecoveryPack(run.recoveryPackId) : null });
+  // A stored closeout may predate the screen review: show the filled copy
+  // without writing it, because a GET must not save. The copy is built here so
+  // a single-run view shows the same fill as the run list.
+  const closeout = closeoutFor(run);
+  const view = closeout && closeout !== run.closeout ? { ...run, closeout } : run;
+  sendJson(res, 200, { ok: true, run: view, recoveryPack: run.recoveryPackId ? findRecoveryPack(run.recoveryPackId) : null });
 });
 
 // The reverse of a run's screen-changing click, drafted when the workflow declared

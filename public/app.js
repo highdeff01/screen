@@ -849,7 +849,11 @@ let lastViewHtml = null;
 
 function render() {
   if (!ui.data) {
-    $('#view').innerHTML = '<div class="empty"><strong>Connecting…</strong>Loading console state.</div>';
+    // A console that is not running refuses the poll immediately. Saying so is
+    // the honest state; "Connecting…" forever looks like a load that will end.
+    $('#view').innerHTML = ui.offline
+      ? `<div class="empty"><strong>Console server is down.</strong>${esc(ui.offlineError || 'The page could not reach the console.')}<div class="row" style="margin-top:12px"><button class="btn" data-act="refresh">Try again</button></div><p class="muted small" style="margin-top:10px">Start it with <code>npm run dev</code> in the project folder. This page keeps checking and reconnects on its own.</p></div>`
+      : '<div class="empty"><strong>Connecting…</strong>Loading console state.</div>';
     return;
   }
   const previous = lastRenderState;
@@ -2193,6 +2197,7 @@ function renderRuns() {
           ${r.replanCount ? `<span>· ${r.replanCount} AI replan(s)</span>` : ''}
           ${r.replannedAfterFailure ? '<span class="badge ai">replanned</span>' : ''}
           ${r.recovered ? '<span class="badge okbadge">recovered</span>' : ''}
+          ${r.startMarkerStatus === 'stale' ? `<span class="badge warnbadge" title="The hand-off restore never landed on the run’s start screen; the next run reads that screen again instead of reusing the marker.">start screen stale</span>` : ''}
           ${r.recoveryPackId ? `<span class="badge ${r.recoveryStatus === 'retrying' ? 'ai' : ''}">recovery · ${esc(r.recoveryStatus || 'pack')}</span>` : ''}
           ${r.nudges ? `<span class="badge" title="Operator input noticed while the console waited — read as a continue signal">✋ ${r.nudges} nudge${r.nudges === 1 ? '' : 's'}</span>` : ''}
           ${r.evidenceCount ? `<span>· ${r.evidenceCount} evidence</span>` : ''}
@@ -2387,7 +2392,7 @@ function renderRunDetail(run) {
     <div class="card run-hero">
       <div class="run-hero-top">
         <div>
-          <div class="row wrap">${statusPill(full.status)}${runPaused ? '<span class="badge warnbadge">paused</span>' : ''}${modeBadge(full.dryRun)}${full.shadow ? '<span class="badge">shadow</span>' : ''}${full.screenReviewUnresolved ? '<span class="badge warnbadge">screen mismatch unresolved</span>' : ''}<span class="badge">${esc(full.trigger)}</span>${
+          <div class="row wrap">${statusPill(full.status)}${runPaused ? '<span class="badge warnbadge">paused</span>' : ''}${modeBadge(full.dryRun)}${full.shadow ? '<span class="badge">shadow</span>' : ''}${full.screenReviewUnresolved ? '<span class="badge warnbadge">screen mismatch unresolved</span>' : ''}${full.startMarkerStatus === 'stale' ? '<span class="badge warnbadge" title="The hand-off restore never landed on the run’s start screen; the next run reads that screen again instead of reusing the marker.">start screen stale</span>' : ''}<span class="badge">${esc(full.trigger)}</span>${
     full.review?.status === 'reviewed' ? '<span class="badge okbadge">reviewed</span>' : ''
   }</div>
           <h2>${esc(full.workflowName)}</h2>
@@ -6350,42 +6355,68 @@ function goalCheckDelta(current, previous) {
   return { closed, newlyWrong, newPending };
 }
 
-function renderGoalCheckDelta(checks) {
-  if (!Array.isArray(checks) || checks.length < 2) return '';
-  // The finish path can record the same verdict twice, so the newest pair is
-  // often identical. Walk back to the most recent consecutive pair that
-  // actually changed; the latest pair is still shown when none did.
-  let pair = null;
-  let fallback = null;
+function goalCheckDeltas(checks) {
+  const pairs = [];
   for (let index = 0; index < checks.length - 1; index += 1) {
     const delta = goalCheckDelta(checks[index], checks[index + 1]);
     if (!delta) continue;
-    const candidate = { current: checks[index], previous: checks[index + 1], delta, latest: index === 0 };
-    if (!fallback) fallback = candidate;
-    if (delta.closed.length || delta.newlyWrong.length || delta.newPending.length) {
-      pair = candidate;
-      break;
-    }
+    pairs.push({
+      current: checks[index],
+      previous: checks[index + 1],
+      delta,
+      latest: index === 0,
+      changed: Boolean(delta.closed.length || delta.newlyWrong.length || delta.newPending.length),
+    });
   }
-  const chosen = pair || fallback;
-  if (!chosen) return '';
-  const { current, previous, delta } = chosen;
+  return pairs;
+}
+
+function renderGoalCheckDelta(checks) {
+  if (!Array.isArray(checks) || checks.length < 2) return '';
+  // A long run records many checks, and every consecutive pair that changed is
+  // one step of its progress. List all of them newest first, not just the most
+  // recent; when none changed, the latest pair is still shown as before.
+  const pairs = goalCheckDeltas(checks);
+  const changed = pairs.filter((pair) => pair.changed);
+  const shown = changed.length ? changed : pairs.slice(0, 1);
+  if (!shown.length) return '';
+  const many = shown.length > 1;
+  const title = many
+    ? `Check changes · ${shown.length} changes, newest first`
+    : shown[0].changed
+      ? shown[0].latest
+        ? 'Since previous check'
+        : 'Last change between checks'
+      : 'Since previous check';
   const list = (items) => `<ul class="small" style="margin:2px 0 0 16px">${items.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`;
-  const from = previous.stepName ? `after “${previous.stepName}”` : 'previous verdict';
-  const to = current.stepName ? `after “${current.stepName}”` : 'verdict';
-  const rows = [];
-  if (delta.closed.length) {
-    rows.push(`<div class="small" style="margin-top:4px"><span class="dim">Closed</span>${list(delta.closed.slice(0, 4).map((requirement) => requirement.text || requirement.id))}</div>`);
-  }
-  if (delta.newlyWrong.length) {
-    rows.push(`<div class="small" style="margin-top:4px"><span class="dim">Newly wrong</span>${list(delta.newlyWrong.slice(0, 3).map((item) => `${item.what}${item.detail ? ` — ${item.detail}` : ''}`))}</div>`);
-  }
-  if (delta.newPending.length) {
-    rows.push(`<div class="small" style="margin-top:4px"><span class="dim">New pending</span>${list(delta.newPending.slice(0, 4).map((step) => step.name))}</div>`);
+  const whereFor = (current, previous) => {
+    const from = previous.stepName ? `after “${previous.stepName}”` : 'previous verdict';
+    const to = current.stepName ? `after “${current.stepName}”` : 'verdict';
+    return `<span class="dim small">${esc(from)} · ${esc(fmtTime(previous.at))} → ${esc(to)} · ${esc(fmtTime(current.at))}</span>`;
+  };
+  const rowsFor = (delta) => {
+    const rows = [];
+    if (delta.closed.length) {
+      rows.push(`<div class="small" style="margin-top:4px"><span class="dim">Closed</span>${list(delta.closed.slice(0, 4).map((requirement) => requirement.text || requirement.id))}</div>`);
+    }
+    if (delta.newlyWrong.length) {
+      rows.push(`<div class="small" style="margin-top:4px"><span class="dim">Newly wrong</span>${list(delta.newlyWrong.slice(0, 3).map((item) => `${item.what}${item.detail ? ` — ${item.detail}` : ''}`))}</div>`);
+    }
+    if (delta.newPending.length) {
+      rows.push(`<div class="small" style="margin-top:4px"><span class="dim">New pending</span>${list(delta.newPending.slice(0, 4).map((step) => step.name))}</div>`);
+    }
+    return rows.length ? rows.join('') : '<div class="small dim" style="margin-top:4px">No requirement closed, nothing new went wrong, and no step became pending.</div>';
+  };
+  if (!many) {
+    const { current, previous, delta } = shown[0];
+    return `<div class="hint-box" style="margin-top:6px;border-color:rgba(129,140,248,.3)">
+      <div class="row wrap" style="gap:6px;align-items:center"><strong>${title}</strong>${whereFor(current, previous)}</div>
+      ${rowsFor(delta)}
+    </div>`;
   }
   return `<div class="hint-box" style="margin-top:6px;border-color:rgba(129,140,248,.3)">
-    <div class="row wrap" style="gap:6px;align-items:center"><strong>${chosen.latest ? 'Since previous check' : 'Last change between checks'}</strong><span class="dim small">${esc(from)} · ${esc(fmtTime(previous.at))} → ${esc(to)} · ${esc(fmtTime(current.at))}</span></div>
-    ${rows.length ? rows.join('') : '<div class="small dim" style="margin-top:4px">No requirement closed, nothing new went wrong, and no step became pending.</div>'}
+    <div class="row wrap" style="gap:6px;align-items:center"><strong>${title}</strong></div>
+    ${shown.map(({ current, previous, delta }, index) => `<div${index ? ' style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)"' : ' style="margin-top:4px"'}><div class="row wrap" style="gap:6px;align-items:center">${whereFor(current, previous)}</div>${rowsFor(delta)}</div>`).join('')}
   </div>`;
 }
 
@@ -7263,9 +7294,10 @@ async function refresh(options = {}) {
     // The poll runs every couple of seconds. Toasting each failure buried the
     // page in identical errors and hid the first one, so say it once and stay
     // quiet until the console answers again.
+    ui.offlineError = res.error || 'Could not reach the console server';
     if (!ui.offline) {
       ui.offline = true;
-      toast(res.error || 'Could not reach the console server', 'error');
+      toast(ui.offlineError, 'error');
       // The toast fades in a few seconds; the rail keeps saying why the page
       // has stopped moving until the console answers again.
       const engine = $('#engine-label');
@@ -7275,10 +7307,14 @@ async function refresh(options = {}) {
         if (dot) dot.className = 'dot bad';
       }
     }
+    // With no state yet, the view still says "Connecting…"; replace it with the
+    // down state so the page says what is wrong instead of spinning forever.
+    if (!ui.data) render();
     return;
   }
   if (ui.offline) {
     ui.offline = false;
+    ui.offlineError = '';
     toast('Reconnected to the console server.', 'ok');
     renderHeader();
   }

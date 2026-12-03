@@ -218,9 +218,12 @@ export function createCaptureStream({
     } catch {
       // No previous worker, which is the normal first start.
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Windows can still hold the script of a worker that was stopped moments
+    // ago. That must not stop this stream: the directory is reused and the
+    // script gets a name of its own, so no locked file is written over.
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* reused below */ }
     fs.mkdirSync(dir, { recursive: true });
-    const script = path.join(dir, 'capture.ps1');
+    const script = path.join(dir, `capture-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.ps1`);
     fs.writeFileSync(script, captureStreamScript({ dir, maxWidth }), 'utf8');
     child = spawnProcess(PS, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
       cwd: dir,
@@ -305,7 +308,13 @@ export function createCaptureStream({
         } catch { /* nothing left to stop */ }
       }
     }
-    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    // A directory Windows still holds must not make stop() throw: the engine
+    // that called it would keep a reference to the dead worker and never
+    // capture again, and a shutdown is not the place to fail. The next start
+    // sweeps whatever was left.
+    if (dir) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* swept by the next start */ }
+    }
     dir = null;
   }
 

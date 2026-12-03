@@ -342,11 +342,30 @@ test('only a repair that performs the step may replace it', () => {
   assert.equal(performsStepAction(click, [{ type: 'focusWindow', params: { title: 'Sightline Profile' } }]), false);
   assert.equal(performsStepAction(click, [{ type: 'key', params: { keys: 'escape' } }]), false);
   assert.equal(performsStepAction(click, [{ type: 'expect', params: { kind: 'window', value: 'Notifications' } }]), false);
-  // A real click, or activating the focused control, does the job.
+  // A real click does the job.
   assert.equal(performsStepAction(click, [{ type: 'click', params: { x: 137, y: 250 } }]), true);
   assert.equal(performsStepAction(click, [{ type: 'clickElement', params: { name: 'Notifications' } }]), true);
-  assert.equal(performsStepAction(click, [{ type: 'key', params: { keys: 'enter' } }]), true);
   assert.equal(performsStepAction(click, [{ type: 'focusWindow' }, { type: 'click' }]), true);
+  // Enter activates only the focused control. Without that fact the keys are
+  // preparation — with a form in front, Enter submits the form, not the control
+  // this step names — so the click itself still has to land.
+  const key = [{ type: 'key', params: { keys: 'enter' } }];
+  assert.equal(performsStepAction(click, key), false);
+  const notifications = { found: true, name: 'Notifications', window: 'Sightline Profile', controlType: 'Button' };
+  assert.equal(performsStepAction(click, key, { focused: notifications }), true);
+  // The caret in another control, or another window, proves nothing about it.
+  assert.equal(performsStepAction(click, key, { focused: { ...notifications, name: 'Save' } }), false);
+  assert.equal(performsStepAction(click, key, { focused: { ...notifications, window: 'Sightline Media' } }), false);
+  assert.equal(performsStepAction(click, key, { focused: { found: false, reason: 'nothing is focused' } }), false);
+  // Space on the focused control activates it like Enter; Escape and Tab do not.
+  assert.equal(
+    performsStepAction(click, [{ type: 'key', params: { keys: 'space' } }], { focused: notifications }),
+    true
+  );
+  assert.equal(
+    performsStepAction(click, [{ type: 'key', params: { keys: 'escape' } }], { focused: notifications }),
+    false
+  );
   // A check is only replaced by the same check; a wait proves nothing.
   const expectStep = { type: 'expect', params: { kind: 'window', value: 'Saved' } };
   assert.equal(performsStepAction(expectStep, [{ type: 'wait', params: { ms: 500 } }]), false);

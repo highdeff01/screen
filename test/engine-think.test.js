@@ -315,4 +315,69 @@ test('a repair that only waits does not pass the click, and the click records it
     { x: 137, y: 250 },
     'the workflow learns where the control was clicked'
   );
+  const memory = store.db().repairMemory.find((entry) => /wait/i.test(String(entry.method)));
+  assert.ok(memory, 'the successful repair is remembered');
+  assert.equal(memory.replaces, false, 'a preparation is remembered as preparation, not as a replacement');
+});
+
+test('a key press in the wrong control does not stand in for the click', async () => {
+  resetDb({});
+  const d = store.db();
+  const wf = {
+    id: 'wf_key_stand_in',
+    name: 'Key stand-in',
+    description: 'Click Notifications in Sightline Profile.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'stop', maxRetries: 0 },
+    steps: [
+      {
+        id: 'stp_click_notifications',
+        type: 'clickElement',
+        name: 'Click Notifications',
+        params: { window: 'Sightline Profile', name: 'Notifications' },
+        timeoutMs: 8000,
+      },
+    ],
+  };
+  d.workflows = [wf];
+  const events = [];
+  const stub = probe({
+    executeStep: async (step) => {
+      if (step.type === 'key') {
+        events.push(`key:${step.params?.keys}`);
+        return { output: 'Pressed Enter in “Sightline Profile”.', evidence: [] };
+      }
+      events.push(`click:${step.params?.name || step.name}`);
+      throw new Error('UI element not found: “Notifications” in Sightline Profile.');
+    },
+  });
+  // The caret is in the page's search field: Enter searches the page, it does
+  // not open Notifications. The click never landed, so the step cannot pass on
+  // the key press.
+  stub.readFocusedElement = async () => ({
+    found: true,
+    name: 'Search',
+    controlType: 'Edit',
+    editable: true,
+    window: 'Sightline Profile',
+  });
+  stub.agentAsk = async () => ({
+    ok: true,
+    content: JSON.stringify({
+      diagnosis: 'The button was not found by OCR.',
+      method: 'activate the focused control',
+      confidence: 0.8,
+      replacesStep: true,
+      steps: [{ type: 'key', name: 'Press Enter on the focused control', params: { keys: 'enter' } }],
+    }),
+  });
+
+  const run = engine.createRun(wf, { dryRun: false, probe: stub, repair: true, aiReplan: true });
+  const finished = await settle(run.id);
+  const step = finished.steps[0];
+
+  assert.equal(step.status, 'failed', 'the click never landed, so the step is not passed');
+  assert.match(JSON.stringify(finished.log || []), /only prepares the screen/);
+  assert.ok(events.filter((entry) => entry.startsWith('click:')).length >= 2, 'the click itself is retried');
+  assert.ok(!step.clickPoint, 'no click point is recorded for a click that never happened');
 });

@@ -148,6 +148,17 @@ test('a simulated needs-review run starts no analysis, repair or retry-budget wo
   const finished = await engine.waitForRun(run.id, { timeoutMs: 30000 });
   assert.equal(finished.dryRun, true);
   assert.equal(finished.status, 'needs_review');
+  // A simulated launch is a rehearsal: its window check cannot be answered by
+  // the real desktop, so it is never queued or left as "checking".
+  assert.deepEqual(finished.pendingVerification || [], [], 'no silent check is queued for a rehearsal');
+  assert.equal(finished.verificationState || '', '');
+  // A run recorded before this rule can still carry an open check: the silent
+  // verifier refuses it instead of reading the real desk for it.
+  finished.pendingVerification = [{ stepId: 's1', stepName: 'Open Chrome', checks: ['window'], target: 'Chrome' }];
+  const refused = await engine.verifyRunSilently(run.id);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /simulated run/);
+  assert.equal(refused.remaining, 1, 'the queued check is left open, not answered');
   // Rehearsing a goal is not a failure: no analysis, no triage, no repair
   // suggestion and no retry-budget failure may be recorded for it.
   assert.ok(!finished.analysis, 'no analysis was generated');

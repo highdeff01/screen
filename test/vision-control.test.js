@@ -7,6 +7,9 @@
  * when the goal is reached, and never click a control the screen does not show.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   createVisionController,
@@ -14,6 +17,8 @@ import {
   cleanAction,
   describeAction,
   controlPrompt,
+  focusedShortcuts,
+  earlierReadingsLine,
   readerLine,
   screenPoint,
   stepForAction,
@@ -512,6 +517,62 @@ test('actions are validated, clamped and described, and a point needs bounds', (
   assert.equal(stepForAction({ type: 'click', x: 0.1, y: 0.1 }, null), null, 'a point action needs a point');
 });
 
+test('the decision prompt names the frames the screenshots belong to', () => {
+  const [, pair] = controlPrompt({ frame: { seq: 8 }, screenshot: { previous: { seq: 7 }, current: true } });
+  assert.match(pair.content, /The first image is frame #7, the frame before this one; the second image is frame #8, the frame being decided\./);
+  const [, single] = controlPrompt({ frame: { seq: 8 }, screenshot: { previous: null, current: true } });
+  assert.match(single.content, /The image is frame #8, the frame being decided\./);
+  const [, none] = controlPrompt({ frame: { seq: 8 } });
+  assert.doesNotMatch(none.content, /The (first )?image is frame/);
+});
+
+test('the decision carries the previous and current frames when they are on disk', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-control-images-'));
+  const previous = { seq: 1, file: 'vision/frame-1.png', changedPct: 4 };
+  const current = { seq: 2, file: 'vision/frame-2.png', changedPct: 10, dirtySections: [], labels: [], elements: [] };
+  fs.mkdirSync(path.join(dir, 'vision'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'vision/frame-1.png'), Buffer.from('previous-frame'));
+  fs.writeFileSync(path.join(dir, 'vision/frame-2.png'), Buffer.from('current-frame'));
+  const engine = {
+    state: () => ({ goal: { text: 'inspect the screen' }, elements: [], current, frames: [current, previous] }),
+    digest: () => '',
+    async step() {
+      return current;
+    },
+    markGoalReached() {},
+    setGoal() {},
+    onFrame: () => () => {},
+  };
+  const seen = [];
+  const ask = async (messages, options) => {
+    seen.push({ messages, options });
+    return { ok: true, content: JSON.stringify({ done: true, why: 'nothing to do' }), ms: 5 };
+  };
+  const loop = createVisionController({
+    engine,
+    ask,
+    act: async () => ({ output: '' }),
+    dataDir: dir,
+    wait: async () => {},
+    schedule: () => ({ unref() {} }),
+    cancel: () => {},
+    settleMs: 0,
+    retryDelayMs: 0,
+    maxSteps: 1,
+  });
+  try {
+    loop.start({ goal: 'inspect the screen' });
+    await waitFor(() => loop.state().running === false);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].options.images.length, 2, 'both kept frames are attached');
+    assert.equal(seen[0].options.images[0], Buffer.from('previous-frame').toString('base64'), 'the previous frame comes first');
+    assert.equal(seen[0].options.images[1], Buffer.from('current-frame').toString('base64'), 'the frame being decided comes second');
+    assert.match(String(seen[0].messages[1].content), /The first image is frame #1, the frame before this one/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the decision prompt carries the goal, the labels and the last failure', () => {
   const [system, user] = controlPrompt({
     goal: 'export the report',
@@ -531,4 +592,138 @@ test('the decision prompt carries the goal, the labels and the last failure', ()
   assert.match(user.content, /Last attempt failed: the screen did not change/);
   assert.match(user.content, /Reader on frame #4 \(the frame being decided\): a save dialog is open/);
   assert.match(system.content, /may be older than the one above/);
+});
+
+test('earlier readings are named with their own frames and never repeat the current one', () => {
+  const line = earlierReadingsLine({
+    readings: [
+      { seq: 12, summary: 'an export dialog is open' },
+      { seq: 10, summary: 'the export menu was open' },
+      { seq: 1, summary: 'an empty desktop' },
+    ],
+    frame: { seq: 12 },
+    skipSeq: 12,
+  });
+  assert.equal(line, 'Earlier readings — frame #10 (2 back): the export menu was open.');
+  assert.equal(earlierReadingsLine({ readings: [{ seq: 3, summary: 'x' }], frame: {} }), '', 'no frame number, no line');
+  assert.equal(earlierReadingsLine({ readings: [], frame: { seq: 3 } }), '');
+});
+
+test("the decision prompt quotes the reviewer's last readings as earlier frames", async () => {
+  const engine = {
+    reached: null,
+    state: () => ({
+      goal: { text: 'the goal', reachedAt: engine.reached },
+      elements: [],
+      current: { seq: 12, changedPct: 10, dirtySections: [], labels: [], elements: [] },
+    }),
+    digest: () => '',
+    async step() {
+      return { skipped: true, quiet: true, changedPct: 0 };
+    },
+    markGoalReached(reason) {
+      engine.reached = reason;
+      return { reason };
+    },
+    setGoal() {},
+    onFrame: () => () => {},
+  };
+  const { controller: loop, prompts } = controller({
+    engine,
+    answers: [{ done: true, why: 'the dialog is gone' }],
+    act: async () => ({ output: '' }),
+    readReview: () => ({ seq: 12, summary: 'an export dialog is open', next: 'click Save' }),
+    readReviews: () => [
+      { seq: 12, summary: 'an export dialog is open' },
+      { seq: 10, summary: 'the export menu was open' },
+      { seq: 1, summary: 'an empty desktop' },
+    ],
+  });
+  loop.start({ goal: 'close the export dialog' });
+  await waitFor(() => loop.state().running === false);
+
+  const prompt = String(prompts[0][1].content);
+  assert.match(prompt, /Reader on frame #12 \(the frame being decided\): an export dialog is open/);
+  assert.match(prompt, /Earlier readings — frame #10 \(2 back\): the export menu was open\./);
+  assert.doesNotMatch(prompt, /an empty desktop/, 'a reading 11 frames back is not about this screen');
+  assert.equal(prompt.match(/an export dialog is open/g).length, 1, 'the current reading is not repeated as history');
+});
+
+test('validated shortcuts are scoped to the focused app and its window', () => {
+  const notepad = { id: 'sh_save', app: 'Notepad', action: 'Save the note', keys: '^s', confidence: 83, successes: 4, failures: 0 };
+  const guarded = {
+    ...notepad,
+    id: 'sh_find',
+    action: 'Find in the note',
+    keys: '^f',
+    preconditions: { windowTitle: 'Untitled - Notepad' },
+  };
+  const calculator = { id: 'sh_copy', app: 'Calculator', action: 'Copy the total', keys: '^c', confidence: 90, successes: 6, failures: 0 };
+  const habits = [notepad, guarded, calculator];
+  const lookup = (limit, scope) =>
+    habits.filter((habit) => habit.app.toLowerCase() === String(scope.app || '').toLowerCase()).slice(0, limit);
+
+  assert.deepEqual(
+    focusedShortcuts({ process: 'Notepad', title: 'Untitled - Notepad', lookup }).map((habit) => habit.id),
+    ['sh_save', 'sh_find'],
+    'only the focused app, including a habit whose window is in front'
+  );
+  assert.deepEqual(
+    focusedShortcuts({ process: 'Notepad', title: 'Save As', lookup }).map((habit) => habit.id),
+    ['sh_save'],
+    'a habit whose window precondition is not in front is left out'
+  );
+  assert.deepEqual(
+    focusedShortcuts({ process: 'Calculator', title: 'Calculator', lookup }).map((habit) => habit.id),
+    ['sh_copy'],
+    'another app in front gets its own shortcut, never Notepad\u2019s'
+  );
+  assert.deepEqual(focusedShortcuts({ lookup }), [], 'no focus read, no shortcuts');
+});
+
+test('the decision prompt carries the focused app shortcuts and the visible-control default', () => {
+  const habit = { app: 'Notepad', action: 'Save the note', keys: '^s', confidence: 83, successes: 4, failures: 0 };
+  const [system, user] = controlPrompt({ frame: { seq: 2 }, shortcutApp: 'Notepad', shortcuts: [habit] });
+  assert.match(user.content, /VALIDATED SHORTCUTS FOR Notepad/);
+  assert.match(user.content, /Save the note: \^s/);
+  assert.match(system.content, /never use a shortcut that belongs to another app/);
+  const [, none] = controlPrompt({ frame: { seq: 2 }, shortcutApp: 'Calculator', shortcuts: [] });
+  assert.match(none.content, /None for Calculator\. Use mouse\/visible controls; do not invent shortcuts from another app\./);
+});
+
+test('the loop reads the focused app and decides with its validated shortcuts', async () => {
+  const engine = fakeEngine({ changes: [10] });
+  let focusSeen = null;
+  const habit = { app: 'Notepad', action: 'Save the note', keys: '^s', confidence: 83, successes: 4, failures: 0 };
+  const { controller: loop, prompts } = controller({
+    engine,
+    answers: [{ done: true, why: 'the note is saved' }],
+    act: async () => ({ output: '' }),
+    readFocus: async () => ({ foreground: { title: 'Untitled - Notepad', process: 'Notepad' } }),
+    shortcutsFor: (focus) => {
+      focusSeen = focus;
+      return [habit];
+    },
+  });
+  loop.start({ goal: 'save the note' });
+  await waitFor(() => loop.state().running === false);
+  assert.deepEqual(focusSeen, { process: 'Notepad', title: 'Untitled - Notepad' });
+  const prompt = JSON.stringify(prompts[0]);
+  assert.match(prompt, /VALIDATED SHORTCUTS FOR Notepad/);
+  assert.match(prompt, /Save the note: \^s/);
+});
+
+test('a loop that cannot read the focused app keeps visible controls as the default', async () => {
+  const engine = fakeEngine({ changes: [10] });
+  const { controller: loop, prompts } = controller({
+    engine,
+    answers: [{ done: true, why: 'nothing to do' }],
+    act: async () => ({ output: '' }),
+    readFocus: async () => {
+      throw new Error('no presence');
+    },
+  });
+  loop.start({ goal: 'save the note' });
+  await waitFor(() => loop.state().running === false);
+  assert.match(JSON.stringify(prompts[0]), /None for the focused app\. Use mouse\/visible controls/);
 });

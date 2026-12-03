@@ -14,13 +14,15 @@
  *   summary  what the screen shows now, in one line.
  *   next     the single action the goal implies, for the planner to accept.
  *
- * It is deliberately cheap and bounded: one frame in flight, a minimum gap
+ * It is deliberately cheap and bounded: one call in flight, a minimum gap
  * between model calls, no call for a frame already read, and a trailing call
  * for the newest frame when the gap expires instead of a queue of stale ones.
- * A failed call is recorded and retried only on a later frame — never in a loop
- * against an endpoint that is already saying no. Nothing here throws into the
- * capture loop: a review that cannot happen is a line of state, not a stopped
- * stream.
+ * Each call carries the previous kept frame beside the current one, and the last
+ * few readings, so the model reads motion and its own recent thinking instead of
+ * one still — at no extra round trip. A failed call is recorded and retried only
+ * on a later frame — never in a loop against an endpoint that is already saying
+ * no. Nothing here throws into the capture loop: a review that cannot happen is
+ * a line of state, not a stopped stream.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +32,14 @@ import { vision } from './vision-engine.js';
 import { reviewerFindings, setFindingsSource } from './vision-findings.js';
 
 export const MAX_LABELS = 24;
-export const REVIEW_GAP_MS = 2000;
+/**
+ * The floor between two review calls. One call is in flight at a time, so this
+ * only keeps a fast stream (or a dead endpoint) from being asked more often than
+ * this; the real cadence is the model's own latency. At 250 ms the next changed
+ * frame is sent as soon as the last call settles, which is every frame of a 4 fps
+ * stream, and a slow model still only ever has one frame to read.
+ */
+export const REVIEW_GAP_MS = 250;
 export const REVIEW_KEEP = 20;
 export const REVIEW_TIMEOUT_MS = 60000;
 
@@ -65,10 +74,10 @@ export function cleanLabels(raw) {
 }
 
 /** The two messages one review sends: the rules, then this frame and its past. */
-export function reviewPrompt({ goal = '', digest = '', frame = {} } = {}) {
+export function reviewPrompt({ goal = '', digest = '', frame = {}, previous = null, readings = [] } = {}) {
   const system = [
     'You are the vision agent inside Sightline, a Windows desktop-automation console.',
-    'You are shown one screenshot of the desktop. Name the controls and content that matter to the goal, so another agent can act on them without seeing the picture.',
+    'You are shown one or two screenshots of the desktop: the previous kept frame and then the current one, when a previous frame exists. Name the controls and content that matter to the goal, so another agent can act on them without seeing the picture.',
     'Coordinates are normalized to the screenshot: x and y are the top-left corner, w and h the size, all between 0 and 1.',
     'Reply with JSON only, exactly this shape:',
     '{"labels":[{"text":"Save","kind":"box","x":0.71,"y":0.08,"w":0.06,"h":0.04}],"summary":"one sentence on what the screen shows now","next":"the single next action the goal implies, or an empty string"}',
@@ -79,6 +88,20 @@ export function reviewPrompt({ goal = '', digest = '', frame = {} } = {}) {
     goal ? `Goal: ${goal}` : 'Goal: none set — describe what is on screen.',
     `Frame #${frame.seq ?? '?'}${frame.changedPct === null || frame.changedPct === undefined ? '' : `, ${frame.changedPct}% of the screen changed`}${moved ? `, ${moved} section(s) moved` : ''}.`,
   ];
+  if (previous?.seq) {
+    lines.push(
+      `The first image is frame #${previous.seq}, the frame before this one${
+        previous.changedPct === null || previous.changedPct === undefined ? '' : ` (${previous.changedPct}% changed)`
+      }; the second image is frame #${frame.seq ?? '?'}, the one to label.`
+    );
+  }
+  // What this reader said about older frames, so a dialog that opened two frames
+  // ago is described even when only the current still would show it as "open".
+  const earlier = (readings || [])
+    .filter((entry) => textOf(entry?.summary) && Number.isFinite(Number(entry?.seq)) && Number(entry.seq) !== Number(frame.seq))
+    .slice(0, 3)
+    .map((entry) => `frame #${Number(entry.seq)}: ${textOf(entry.summary)}`);
+  if (earlier.length) lines.push('', `Earlier readings — ${earlier.join('; ')}.`);
   if (digest) lines.push('', 'Recent timeline:', String(digest).slice(0, 4000));
   return [
     { role: 'system', content: system },
@@ -148,24 +171,50 @@ export function createVisionReviewer({
     // is not retried in a tight loop, and the next changed frame gets the call.
     lastReviewedSeq = frame.seq;
     const started = clock();
+    let read = false;
     try {
       const absolute = path.resolve(dataDir, String(frame.file));
       const bytes = fs.readFileSync(absolute);
       if (!bytes.length) throw new Error('the frame file is empty');
       const live = liveState();
-      const messages = reviewPrompt({
-        goal: live.goal?.text || '',
-        digest: typeof engine.digest === 'function' ? engine.digest({ count: 30 }) : '',
-        frame,
-      });
-      const reply = await ask(messages, {
-        images: [bytes.toString('base64')],
-        kind: 'vision-review',
-        timeoutMs,
-        temperature: 0.1,
-        format: 'json',
-        ...(model ? { model } : {}),
-      });
+      // The frame before this one, when it is still on disk: motion is most of
+      // what a single still cannot say. A frame that aged out or cannot be read
+      // is simply not shown — the call still has the current one.
+      const prior = (live.frames || []).find((entry) => Number(entry.seq) < Number(frame.seq) && entry.file);
+      let priorBytes = null;
+      if (prior) {
+        try {
+          priorBytes = fs.readFileSync(path.resolve(dataDir, String(prior.file)));
+          if (!priorBytes.length) priorBytes = null;
+        } catch {
+          priorBytes = null;
+        }
+      }
+      const digest = typeof engine.digest === 'function' ? engine.digest({ count: 30 }) : '';
+      const current64 = bytes.toString('base64');
+      const prior64 = priorBytes ? priorBytes.toString('base64') : null;
+      // One request per shape: the pair when a previous frame was kept, and the
+      // current frame alone when that endpoint refuses two images. A model that
+      // cannot take the pair must still see the screenshot it is asked about.
+      const request = async (withPair) => {
+        const messages = reviewPrompt({
+          goal: live.goal?.text || '',
+          digest,
+          frame,
+          previous: withPair ? { seq: prior.seq, changedPct: prior.changedPct } : null,
+          readings: history.slice(0, 3),
+        });
+        return ask(messages, {
+          images: [...(withPair ? [prior64] : []), current64],
+          kind: 'vision-review',
+          timeoutMs,
+          temperature: 0.1,
+          format: 'json',
+          ...(model ? { model } : {}),
+        });
+      };
+      let reply = await request(Boolean(prior64));
+      if (!reply?.ok && prior64) reply = await request(false);
       if (!reply?.ok) throw new Error(reply?.error || 'the model did not answer');
       const parsed = parseJsonLoose(reply.content);
       const labels = cleanLabels(parsed?.labels ?? parsed?.elements ?? []);
@@ -190,6 +239,7 @@ export function createVisionReviewer({
         ms: Number(reply.ms) || clock() - started,
       };
       stats.calls += 1;
+      read = true;
       stats.labels += labels.length;
       stats.lastMs = lastReview.ms;
       stats.lastAt = lastReview.at;
@@ -211,6 +261,16 @@ export function createVisionReviewer({
       return null;
     } finally {
       inFlight = false;
+      // One call outlasts several frames of the stream. Those frames were not
+      // read: rather than drop the newest of them and wait for another change
+      // that may never come (the screen can go quiet right after a call starts),
+      // read the newest frame that arrived during this call as soon as the gap
+      // allows. Never after a failure: an endpoint that just said no is not asked
+      // again until a later frame rather than chased in a loop.
+      if (read && enabled) {
+        const newest = liveState().current;
+        if (newest?.file && newest.seq > lastReviewedSeq) consider(newest);
+      }
     }
   }
 

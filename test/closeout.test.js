@@ -182,11 +182,13 @@ test('a stored closeout that predates the screen review picks up a later mismatc
   assert.match(view.screenReview.detail, /not in the window/);
   assert.match(view.reasons[0], /automatic screen check did not match after “Type the note”/);
   assert.ok(view.confidence < confidenceBefore, 'the stored confidence drops while the frame disagrees');
-  assert.equal(run.closeout.screenReview.unresolved, true, 'the stored closeout is filled in');
+  assert.equal(run.closeout.screenReview, undefined, 'a view does not write the stored closeout');
+  assert.equal(run.closeout.confidence, confidenceBefore, 'and it does not lower the stored confidence either');
 
   const again = closeout.closeoutFor(run);
-  assert.equal(again.confidence, view.confidence, 'it is filled in once, not on every read');
+  assert.equal(again.confidence, view.confidence, 'every read builds the same filled copy');
   assert.equal(again.reasons.filter((reason) => /automatic screen check/.test(reason)).length, 1);
+  assert.equal(run.closeout.screenReview, undefined, 'and still leaves the record as it was written');
 });
 
 test('a stored closeout with no mismatch is left exactly as recorded', () => {

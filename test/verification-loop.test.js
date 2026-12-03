@@ -136,6 +136,49 @@ test('a live step that has not moved for minutes is reported as blocked once', a
   assert.equal(run.verificationReview.at(-1).kind, 'blocked');
 });
 
+test('a simulated run\'s checks are never polled against the real desktop', async () => {
+  const run = makeRun({
+    id: 'run_sim_pending',
+    dryRun: true,
+    endedAt: new Date().toISOString(),
+    pendingVerification: [
+      { stepId: 'stp_1', stepName: 'Open Notepad', checks: ['window'], target: 'Notepad', at: new Date().toISOString() },
+    ],
+  });
+  let verified = 0;
+  let reads = 0;
+  const summary = await loop.reviewPendingVerifications(
+    {
+      verify: async () => {
+        verified += 1;
+        return { remaining: 1 };
+      },
+      presence: quietDesk,
+      screenSignature: async () => {
+        reads += 1;
+        return 'dddd4444';
+      },
+      detectBlocked: false,
+      ignoreBackoff: true,
+    },
+    { onlyRunIds: [run.id] }
+  );
+  assert.equal(summary.reviewed, 0, 'a rehearsal is not reviewed');
+  assert.equal(verified, 0, 'nothing reads the desk for a simulated run');
+  assert.equal(reads, 0);
+  assert.equal((run.verificationReview || []).length, 0, 'no review entry is added');
+  assert.equal(run.verificationAttempts || 0, 0);
+
+  const direct = await loop.reviewRun(run, {
+    verify: async () => {
+      verified += 1;
+      return { remaining: 1 };
+    },
+  });
+  assert.equal(direct, null, 'a direct pass refuses the simulated run too');
+  assert.equal(verified, 0);
+});
+
 test('a failed run keeps its queued check as history and is not polled', async () => {
   const run = makeRun({ status: 'failed', endedAt: new Date().toISOString() });
   let verified = 0;

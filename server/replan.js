@@ -6,9 +6,10 @@
  * it stopped, or add / remove / reorder steps — and does the machine need basic
  * prep (open the app, look around) before another attempt. It sees the plan with
  * every step's outcome, the live desktop (open windows and tabs), the saved
- * rules, lessons and the other workflows, and returns a plan that begins after
- * the steps that already passed. Nothing here executes: the result is a
- * candidate that is shadow-tested like any other recovery plan.
+ * rules, lessons, the validated shortcuts for the app and the other workflows,
+ * and returns a plan that begins after the steps that already passed. Nothing
+ * here executes: the result is a candidate that is shadow-tested like any other
+ * recovery plan.
  */
 
 import { chat, parseJsonLoose } from './llm.js';
@@ -16,6 +17,8 @@ import { normalizePlanSteps } from './planner.js';
 import { STEP_TYPES } from './automation.js';
 import { courtesyBrief } from './courtesy.js';
 import { findingsBrief } from './vision-findings.js';
+import { matchAppHint } from './app-launch-hints.js';
+import { eligibleShortcuts, shortcutBrief } from './shortcuts.js';
 
 const MAX_STEPS = 24;
 const MAX_PREP = 4;
@@ -214,6 +217,20 @@ export function buildRevisionPrompt({
     lead: 'Controls the vision reviewer already found on this desktop (use the exact label as clickElement params.name instead of a guessed point)',
   });
 
+  // The shortcut store is keyed by app, so a revision may only see the habits
+  // for the app its plan acts in: the one the goal names, or the failed step's
+  // own process/window. With neither there is no safe scope, so nothing is
+  // offered and the visible control stays the default.
+  const failedStep = steps?.[failedIndex] || null;
+  const goalHint = matchAppHint([goal || workflow.description || workflow.name || '']);
+  const stepApp = String(
+    failedStep?.params?.process || failedStep?.params?.foreground || failedStep?.params?.window || ''
+  ).trim();
+  const shortcutApp = goalHint?.label || stepApp;
+  const shortcuts = shortcutApp
+    ? eligibleShortcuts(4, { app: shortcutApp, process: goalHint?.process || '' })
+    : [];
+
   const prompt = `Goal: ${text(goal || workflow.description || workflow.name || 'unknown', 700)}
 Workflow: ${text(workflow.name, 90)} — ${text(workflow.description, 400)}
 
@@ -231,6 +248,9 @@ ${remaining.map((step, index) => `${index + 1}) ${step.type} “${text(step.name
 Live desktop right now:
 ${desktopSummary(desktop)}
 ${vision ? `\n${vision}\n` : ''}
+VALIDATED SHORTCUTS FOR ${shortcutApp || 'this goal'} (approved and replay-verified in a live test — reuse one only when it performs a step in this app; otherwise use mouse/visible controls):
+${shortcutBrief(shortcuts, shortcutApp)}
+
 Rules, suggestions and lessons:
 ${rulesSummary({ suggestions, lessons })}
 
@@ -258,7 +278,8 @@ Rules for the answer:
     : 'The operator turned video and playback steps off for revisions: do not return playMedia, mediaHold, watchVideo or recordVideo.'}
 8. "continue" means the remaining steps are still right, but still return the remainder you stand behind. Returning the failed step unchanged with no prep and nothing else adjusted is refused, because the retry fails the same way.
 9. Recorded evidence is context, not completion: never skip, drop or mark a step done because a screenshot or output exists. Use the facts to choose the step that still has to happen.
-10. When a window guard was refused, do not copy the refused value into the retry. Name the window that is really open, or add a prep step that opens and focuses the right one.`;
+10. When a window guard was refused, do not copy the refused value into the retry. Name the window that is really open, or add a prep step that opens and focuses the right one.
+11. When a validated shortcut above performs one of these steps in the same app, use it instead of a guessed click or OCR attempt and keep the key step's params.foreground set (the window title listed for it, otherwise the app's window). When none matches, keep using mouse and visible controls.`;
 
   return { system, prompt };
 }

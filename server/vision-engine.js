@@ -581,10 +581,13 @@ export function createVisionEngine({
     // A frame already on its way was captured for a stream that is ending.
     dropPrefetch();
     // The worker exists only to feed this stream; a stopped stream leaves no
-    // PowerShell host behind.
+    // PowerShell host behind. The reference is cleared even when the worker's
+    // directory cannot be removed yet: a stream that kept a dead worker would
+    // never capture again, and the next start sweeps it.
     if (stream) {
-      stream.stop();
+      const current = stream;
       stream = null;
+      try { current.stop(); } catch { /* the next start sweeps it */ }
     }
     return state();
   }

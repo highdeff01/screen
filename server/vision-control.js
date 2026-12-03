@@ -37,13 +37,16 @@
  * the platform reports live control, and `stop()` ends the loop at the next
  * check between actions.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { chat, parseJsonLoose } from './llm.js';
-import { executeStep, runPowerShell } from './automation.js';
+import { executeStep, readPresence, runPowerShell } from './automation.js';
 import { vision } from './vision-engine.js';
 import { visionReview } from './vision-review.js';
 import { visionBus } from './vision-bus.js';
 import { REVIEW_MAX_LAG } from './vision-findings.js';
-import { logActivity } from './store.js';
+import { DATA, logActivity } from './store.js';
+import { eligibleShortcuts, shortcutBrief } from './shortcuts.js';
 
 export const MAX_STEPS = 40;
 export const MAX_MS = 5 * 60 * 1000;
@@ -160,20 +163,99 @@ export function readerLine({ review = null, frame = {}, maxLag = MAX_REVIEW_LAG 
   return `Reader on frame #${readSeq} (${when}): ${summary}${tail}`;
 }
 
-/** The decision prompt: the goal, this screen, and what has already failed. */
+/** How many older readings to quote, and how far back they may be. */
+export const MAX_EARLIER_READINGS = 3;
+export const EARLIER_READING_LAG = 10;
+
+/**
+ * What the reader said about the frames before this one, each named with its own
+ * frame and how far back it is. The newest reading is the `Reader` line and is
+ * never repeated here; a reading more than `maxLag` frames old is not about this
+ * screen and is left out rather than quoted as if it were.
+ */
+export function earlierReadingsLine({
+  readings = [],
+  frame = {},
+  skipSeq = null,
+  maxLag = EARLIER_READING_LAG,
+  limit = MAX_EARLIER_READINGS,
+} = {}) {
+  const nowSeq = Number(frame?.seq);
+  if (!Number.isFinite(nowSeq) || nowSeq <= 0) return '';
+  const parts = [];
+  for (const review of readings || []) {
+    const seq = Number(review?.seq);
+    const summary = textOf(review?.summary, 200);
+    if (!summary || !Number.isFinite(seq) || seq <= 0) continue;
+    if (seq === nowSeq || seq === Number(skipSeq)) continue;
+    const behind = nowSeq - seq;
+    if (behind < 0 || behind > maxLag) continue;
+    parts.push(`frame #${seq} (${behind} back): ${summary}`);
+    if (parts.length >= limit) break;
+  }
+  return parts.length ? `Earlier readings — ${parts.join('; ')}.` : '';
+}
+
+/**
+ * The approved, replay-verified shortcuts the focused app may use. The store is
+ * keyed by app, so only habits for that process (or that window title) can be
+ * offered; a habit whose window precondition the current title does not satisfy
+ * is left out, because the loop acts on this screen and cannot wait to check it.
+ */
+export function focusedShortcuts({ process = '', title = '', limit = 4, lookup = eligibleShortcuts } = {}) {
+  const processName = String(process || '').trim();
+  const windowTitle = String(title || '').trim();
+  const scopes = [];
+  if (processName) scopes.push({ app: processName, process: processName });
+  if (windowTitle) scopes.push({ app: windowTitle });
+  const out = [];
+  const seen = new Set();
+  for (const scope of scopes) {
+    let found = [];
+    try {
+      found = lookup(limit, scope);
+    } catch (err) {
+      // A broken store must not cost the loop its decision; it just has no
+      // shortcuts to offer, which is the same as none matching.
+      console.warn(`[vision-control] Shortcut lookup failed: ${err.message}`);
+      return out;
+    }
+    for (const habit of found) {
+      if (out.length >= limit) break;
+      if (seen.has(habit.id)) continue;
+      const needed = String(habit.preconditions?.windowTitle || habit.windowTitle || '').trim();
+      if (needed && !windowTitle.toLowerCase().includes(needed.toLowerCase())) continue;
+      seen.add(habit.id);
+      out.push(habit);
+    }
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * The decision prompt: the goal, this screen, and what has already failed.
+ * `screenshot` is `{ previous, current }` when the two frames are attached as
+ * images: the previous kept frame first, then the one being decided.
+ * `shortcuts` are the validated habits for `shortcutApp`, the focused app.
+ */
 export function controlPrompt({
   goal = '',
   frame = {},
   digest = '',
   elements = [],
   review = null,
+  readings = [],
   maxReviewLag = MAX_REVIEW_LAG,
   history = [],
   failure = '',
+  screenshot = null,
+  shortcuts = [],
+  shortcutApp = '',
 } = {}) {
   const system = [
     'You are the live-control agent inside Sightline, a Windows desktop-automation console.',
-    'You are shown the current desktop as a frame record with tracked labels, not a picture. Choose ONE action that moves the goal forward.',
+    'You are shown the current desktop as a frame record with tracked labels, and, when screenshots are attached, the previous kept frame and then the frame being decided. Choose ONE action that moves the goal forward.',
     'Reply with JSON only, exactly this shape:',
     '{"done":false,"why":"one short sentence","action":{"type":"click","target":"Save"}}',
     'Action types: move, click, doubleClick, rightClick, type, key, scroll, wait.',
@@ -181,6 +263,8 @@ export function controlPrompt({
     'After your action the screen is read again and you will be asked for the next one, so do not chain actions in one answer and do not repeat an action the log says failed — choose a different route.',
     `Set "done":true only when the goal is visibly reached. At most ${MAX_STEPS} actions are allowed.`,
     'A “Reader” line is another agent\'s reading of the frame it names, and that frame may be older than the one above; trust the frame and its tracked labels for what is on screen now.',
+    'An “Earlier readings” line lists what that reader said about older frames; only the labelled frame above is on screen now.',
+    'When a validated shortcut is listed for the focused app and performs the next step of the goal, prefer it over clicking or a guessed point; when none is listed, use the mouse and the visible controls, and never use a shortcut that belongs to another app.',
   ].join(' ');
   const lines = [goal ? `Goal: ${goal}` : 'Goal: none set — describe what should happen next.'];
   if (frame?.seq) {
@@ -189,6 +273,13 @@ export function controlPrompt({
         Array.isArray(frame.dirtySections) && frame.dirtySections.length ? `, ${frame.dirtySections.length} section(s) moved` : ''
       }.`
     );
+  }
+  if (screenshot?.previous?.seq) {
+    lines.push(
+      `The first image is frame #${screenshot.previous.seq}, the frame before this one; the second image is frame #${frame.seq ?? '?'}, the frame being decided.`
+    );
+  } else if (screenshot?.current) {
+    lines.push(`The image is frame #${frame.seq ?? '?'}, the frame being decided.`);
   }
   const labelled = (elements || []).slice(0, 24).map((element) => {
     const x = Number(element.x) || 0;
@@ -199,8 +290,15 @@ export function controlPrompt({
   });
   if (labelled.length) lines.push('', 'Tracked labels:', labelled.join('; '));
   else lines.push('', 'Tracked labels: none yet — use coordinates from the frame, or wait for a label.');
+  lines.push(
+    '',
+    `VALIDATED SHORTCUTS FOR ${shortcutApp || 'the focused app'} (approved and replay-verified in a live test — use one only when it performs the next step in this app; otherwise use mouse and visible controls):`,
+    shortcutBrief(shortcuts, shortcutApp || 'the focused app')
+  );
   const reader = readerLine({ review, frame, maxLag: maxReviewLag });
   if (reader) lines.push('', reader);
+  const earlier = earlierReadingsLine({ readings, frame, skipSeq: review?.seq });
+  if (earlier) lines.push(earlier);
   if (digest) lines.push('', 'Recent timeline:', String(digest).slice(0, 3000));
   if (history.length) {
     lines.push('', 'What has been tried:');
@@ -301,7 +399,14 @@ export function createVisionController({
   act = null,
   publish = () => {},
   readReview = null,
+  readReviews = null,
+  // The focused-window reader and the shortcut lookup are injected: a host that
+  // cannot read the desktop (or a test) leaves both out, and the loop keeps to
+  // the mouse and the visible controls.
+  readFocus = null,
+  shortcutsFor = focusedShortcuts,
   maxReviewLagFrames = MAX_REVIEW_LAG,
+  dataDir = DATA,
   log = logActivity,
   clock = () => Date.now(),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -502,24 +607,79 @@ export function createVisionController({
     }
   }
 
-  /** Ask for one action, with the failure that made the last one wrong. */
+  /** The reviewer's recent readings, newest first, for the motion the prompt describes. */
+  function recentReadings() {
+    if (typeof readReviews !== 'function') return [];
+    try {
+      const list = readReviews();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      // A reviewer that cannot be asked leaves the decision with one reading.
+      return [];
+    }
+  }
+
+  /** A kept frame file as a base64 image, or null when it cannot be read. */
+  function frameImage(entry) {
+    if (!entry?.file) return null;
+    try {
+      const bytes = fs.readFileSync(path.resolve(dataDir, String(entry.file)));
+      return bytes.length ? bytes.toString('base64') : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Ask for one action, with the failure that made the last one wrong.
+   *
+   * The two most recent frames go with the question when they are still on
+   * disk: the reviewer's line says what the screen was, but only the picture
+   * says what moved since. An endpoint that refuses the pair still gets the
+   * labels and the frame record, because a refusal is not a reason to stop
+   * acting.
+   */
   async function decide({ frame, elements, failure }) {
-    const messages = controlPrompt({
-      goal,
-      frame,
-      digest: typeof engine.digest === 'function' ? engine.digest({ count: 20 }) : '',
-      elements,
-      review: lastReading(),
-      maxReviewLag: maxReviewLagFrames,
-      history,
-      failure,
-    });
-    const reply = await ask(messages, {
-      kind: 'vision-control',
-      format: 'json',
-      temperature: 0.1,
-      timeoutMs: decisionTimeoutMs,
-    });
+    const live = engine.state?.() || {};
+    const prior = (live.frames || []).find((entry) => Number(entry.seq) < Number(frame?.seq) && entry.file);
+    const current64 = frameImage(frame);
+    const prior64 = frameImage(prior);
+    const images = current64 ? [...(prior64 ? [prior64] : []), current64] : [];
+    const screenshot = current64 ? { previous: prior64 ? prior : null, current: true } : null;
+    // Who is in front decides which habits may be offered; without a focus read
+    // there is no safe scope, so the decision falls back to visible controls.
+    let shortcutApp = '';
+    let shortcuts = [];
+    if (typeof readFocus === 'function') {
+      try {
+        const presence = await readFocus();
+        const process = String(presence?.foreground?.process || '').trim();
+        const title = String(presence?.foreground?.title || '').trim();
+        shortcutApp = process || title;
+        if (shortcutApp) shortcuts = shortcutsFor({ process, title }) || [];
+      } catch {
+        shortcutApp = '';
+        shortcuts = [];
+      }
+    }
+    const messages = (withScreenshot) =>
+      controlPrompt({
+        goal,
+        frame,
+        digest: typeof engine.digest === 'function' ? engine.digest({ count: 20 }) : '',
+        elements,
+        review: lastReading(),
+        readings: recentReadings(),
+        maxReviewLag: maxReviewLagFrames,
+        history,
+        failure,
+        screenshot: withScreenshot ? screenshot : null,
+        shortcuts,
+        shortcutApp,
+      });
+    const options = { kind: 'vision-control', format: 'json', temperature: 0.1, timeoutMs: decisionTimeoutMs };
+    let reply = await ask(messages(Boolean(images.length)), { ...options, images });
+    if (!reply?.ok && images.length) reply = await ask(messages(false), { ...options, images: [] });
     if (!reply?.ok) throw new Error(reply?.error || 'the model did not answer');
     const parsed = parseJsonLoose(reply.content) || {};
     const raw = parsed.action && typeof parsed.action === 'object' ? parsed.action : parsed;
@@ -742,6 +902,8 @@ export const visionControl = createVisionController({
   engine: vision,
   sessionId: 'main',
   readReview: () => visionReview.state()?.lastReview,
+  readReviews: () => visionReview.state()?.history || [],
+  readFocus: readPresence,
   publish: (type, data) => {
     try {
       visionBus.publish(type, data);

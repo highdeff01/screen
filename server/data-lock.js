@@ -60,8 +60,12 @@ function sleepSync(ms) {
   }
 }
 
-/** One look at the folder. { ok: true } means the lock is ours now. */
+/**
+ * One look at the folder. { ok: true } means the lock is ours now; `replaced`
+ * is the stale owner record that had to be cleared first, if there was one.
+ */
 function claimOnce(file, body) {
+  let stale = null;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
       const fd = fs.openSync(file, 'wx');
@@ -70,14 +74,16 @@ function claimOnce(file, body) {
       } finally {
         fs.closeSync(fd);
       }
-      return { ok: true };
+      return { ok: true, replaced: stale };
     } catch (err) {
       if (err?.code !== 'EEXIST') throw err;
       const owner = readOwner(file);
       if (owner && owner.pid !== process.pid && isRunning(owner.pid)) {
         return { ok: false, owner };
       }
-      // Written by a console that exited, or unreadable: take it over.
+      // Written by a console that exited, or unreadable: take it over, and
+      // remember whose record it was so boot can say the lock was stale.
+      stale = owner || stale || { pid: null };
       try {
         fs.rmSync(file, { force: true });
       } catch {}
@@ -102,7 +108,7 @@ export function claimDataFolder(dataDir, { port = null, waitMs = 0 } = {}) {
   let waitedMs = 0;
   for (;;) {
     const attempt = claimOnce(file, body);
-    if (attempt.ok) return { ok: true, owner: body, waitedMs };
+    if (attempt.ok) return { ok: true, owner: body, waitedMs, replaced: attempt.replaced || null };
     const left = deadline - Date.now();
     if (left <= 0) return { ok: false, owner: attempt.owner };
     sleepSync(Math.min(RELOAD_POLL_MS, left));

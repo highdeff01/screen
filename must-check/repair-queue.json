@@ -1,34 +1,34 @@
 {
   "version": 1,
   "by": "sentinel",
-  "updatedAt": "2026-12-01T16:47:54.419Z",
-  "head": "3f6e9d8ca546",
+  "updatedAt": "2026-12-03T18:36:34.360Z",
+  "head": "a47d44b632ac",
   "lastRun": {
-    "at": "2026-12-01T16:47:54.398Z",
+    "at": "2026-12-03T18:36:34.310Z",
     "ok": false,
-    "tests": 1085,
-    "pass": 1077,
+    "tests": 1126,
+    "pass": 1118,
     "fail": 1,
     "isolated": true,
     "failingTests": [
-      "a repair that opens another app is adopted by the presenter and verifier (9618.3683ms)"
+      "a lost console server warns once instead of on every poll (10.2351ms)"
     ]
   },
   "open": 20,
   "items": [
     {
-      "id": "sent_mx4xkh0ebdfdb3",
-      "at": "2026-12-01T16:47:54.398Z",
+      "id": "sent_mx7wbx52d36de5",
+      "at": "2026-12-03T18:36:34.310Z",
       "status": "queued",
       "attempts": 1,
       "fail": 1,
-      "pass": 1077,
+      "pass": 1118,
       "tests": [
-        "a repair that opens another app is adopted by the presenter and verifier (9618.3683ms)"
+        "a lost console server warns once instead of on every poll (10.2351ms)"
       ],
       "details": [
         {
-          "name": "a repair that opens another app is adopted by the presenter and verifier",
+          "name": "a lost console server warns once instead of on every poll",
           "file": "",
           "line": null,
           "message": ""
@@ -36,308 +36,21 @@
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-01T16-47-54-a-repair-that-opens-another-app-is-adopt.md"
+      "report": "must-check/2026-12-03T18-36-34-a-lost-console-server-warns-once-instead.md"
     },
     {
-      "id": "sent_mx2yx7j192a015",
-      "at": "2026-11-30T07:50:15.901Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": null,
-      "pass": null,
-      "tests": [],
-      "details": [],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-30T07-50-15-suite.md"
-    },
-    {
-      "id": "sent_mx2ymt6y2cfbd4",
-      "at": "2026-11-30T07:42:10.762Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 2,
-      "pass": 1065,
-      "tests": [
-        "a console whose port is taken listens on the next free one (31561.5512ms)",
-        "a failed launch is repaired by focusing the existing window and the run passes (30062.1661ms)"
-      ],
-      "details": [
-        {
-          "name": "a console whose port is taken listens on the next free one",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "a failed launch is repaired by focusing the existing window and the run passes",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-30T07-42-10-a-console-whose-port-is-taken-listens-on.md"
-    },
-    {
-      "id": "sent_mx0yak4844f225",
-      "at": "2026-11-28T21:57:06.776Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 5,
-      "pass": 1000,
-      "tests": [
-        "boot renders state without waiting for optional startup requests (32.8912ms)",
-        "a live run runs the declared hand-off steps after its verdict (30516.6325ms)",
-        "a recheck settles a timed-out wait without repeating the step that passed (13570.9831ms)",
-        "continue-after passes completed steps through and runs only the remainder (14794.0676ms)",
-        "state polling retries failures without overlapping polls (2.8775ms)"
-      ],
-      "details": [
-        {
-          "name": "boot renders state without waiting for optional startup requests",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "a live run runs the declared hand-off steps after its verdict",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "a recheck settles a timed-out wait without repeating the step that passed",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "continue-after passes completed steps through and runs only the remainder",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "state polling retries failures without overlapping polls",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-28T21-57-06-boot-renders-state-without-waiting-for-o.md"
-    },
-    {
-      "id": "sent_mx0qub39108f34",
-      "at": "2026-11-28T18:28:31.269Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 2,
-      "pass": 999,
-      "tests": [
-        "boot renders state without waiting for optional startup requests (23.169ms)",
-        "state polling retries failures without overlapping polls (2.4456ms)"
-      ],
-      "details": [
-        {
-          "name": "boot renders state without waiting for optional startup requests",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "state polling retries failures without overlapping polls",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-28T18-28-31-boot-renders-state-without-waiting-for-o.md"
-    },
-    {
-      "id": "sent_mx0mi9lr939a5e",
-      "at": "2026-11-28T16:27:11.007Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 3,
-      "pass": 980,
-      "tests": [
-        "boot renders state without waiting for optional startup requests (22.7946ms)",
-        "a second console on one data folder stops and names the console that owns it (3362.6207ms)",
-        "state polling retries failures without overlapping polls (3.4202ms)"
-      ],
-      "details": [
-        {
-          "name": "boot renders state without waiting for optional startup requests",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "a second console on one data folder stops and names the console that owns it",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "state polling retries failures without overlapping polls",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-28T16-27-11-boot-renders-state-without-waiting-for-o.md"
-    },
-    {
-      "id": "sent_mx0fzkcq8e171f",
-      "at": "2026-11-28T13:24:40.778Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 2,
-      "pass": 958,
-      "tests": [
-        "state polling retries failures without overlapping polls (1.5634ms)",
-        "boot renders state without waiting for optional startup requests (20.4116ms)"
-      ],
-      "details": [
-        {
-          "name": "state polling retries failures without overlapping polls",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "boot renders state without waiting for optional startup requests",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-28T13-24-40-state-polling-retries-failures-without-o.md"
-    },
-    {
-      "id": "sent_mx0dv3gc6b1568",
-      "at": "2026-11-28T12:25:13.020Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 2,
-      "pass": 958,
-      "tests": [
-        "state polling retries failures without overlapping polls (1.2957ms)",
-        "boot renders state without waiting for optional startup requests (19.3343ms)"
-      ],
-      "details": [
-        {
-          "name": "state polling retries failures without overlapping polls",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "boot renders state without waiting for optional startup requests",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-28T12-25-13-state-polling-retries-failures-without-o.md"
-    },
-    {
-      "id": "sent_mx09ypnra27fae",
-      "at": "2026-11-28T10:36:03.303Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 2,
-      "pass": 958,
-      "tests": [
-        "state polling retries failures without overlapping polls (1.4806ms)",
-        "boot renders state without waiting for optional startup requests (21.7731ms)"
-      ],
-      "details": [
-        {
-          "name": "state polling retries failures without overlapping polls",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "boot renders state without waiting for optional startup requests",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-28T10-36-03-state-polling-retries-failures-without-o.md"
-    },
-    {
-      "id": "sent_mx08s2wxbcf79b",
-      "at": "2026-11-28T10:02:54.273Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 4,
-      "pass": 951,
-      "tests": [
-        "state polling retries failures without overlapping polls (2.0525ms)",
-        "boot renders state without waiting for optional startup requests (33.2054ms)",
-        "a frame that could not be captured is unverified, not a mismatch (12885.2916ms)",
-        "the retry budget is respected when retries are turned off (12696.1558ms)"
-      ],
-      "details": [
-        {
-          "name": "state polling retries failures without overlapping polls",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "boot renders state without waiting for optional startup requests",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "a frame that could not be captured is unverified, not a mismatch",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "the retry budget is respected when retries are turned off",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-28T10-02-54-state-polling-retries-failures-without-o.md"
-    },
-    {
-      "id": "sent_mx02dxmma487d8",
-      "at": "2026-11-28T07:03:56.542Z",
+      "id": "sent_mx7nq1ge4fa2c4",
+      "at": "2026-12-03T14:35:36.542Z",
       "status": "queued",
       "attempts": 1,
       "fail": 1,
-      "pass": 942,
+      "pass": 1117,
       "tests": [
-        "a live run runs the declared hand-off steps after its verdict (31285.8691ms)"
+        "a lost console server warns once instead of on every poll (2.9396ms)"
       ],
       "details": [
         {
-          "name": "a live run runs the declared hand-off steps after its verdict",
+          "name": "a lost console server warns once instead of on every poll",
           "file": "",
           "line": null,
           "message": ""
@@ -345,50 +58,21 @@
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-11-28T07-03-56-a-live-run-runs-the-declared-hand-off-st.md"
+      "report": "must-check/2026-12-03T14-35-36-a-lost-console-server-warns-once-instead.md"
     },
     {
-      "id": "sent_mwzy4bgf67f159",
-      "at": "2026-11-28T05:04:29.452Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 2,
-      "pass": 937,
-      "tests": [
-        "a repair that opens another app is adopted by the presenter and verifier (25063.943ms)",
-        "the engine rewrites the remainder after an irreparable action and still passes (45030.8625ms)"
-      ],
-      "details": [
-        {
-          "name": "a repair that opens another app is adopted by the presenter and verifier",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "the engine rewrites the remainder after an irreparable action and still passes",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-28T05-04-29-a-repair-that-opens-another-app-is-adopt.md"
-    },
-    {
-      "id": "sent_mwzv5qhtf85c95",
-      "at": "2026-11-28T03:41:36.738Z",
+      "id": "sent_mx7lrpni7454b5",
+      "at": "2026-12-03T13:40:55.326Z",
       "status": "queued",
       "attempts": 1,
       "fail": 1,
-      "pass": 938,
+      "pass": 1117,
       "tests": [
-        "a repair that opens another app is adopted by the presenter and verifier (25046.573ms)"
+        "a lost console server warns once instead of on every poll (4.1163ms)"
       ],
       "details": [
         {
-          "name": "a repair that opens another app is adopted by the presenter and verifier",
+          "name": "a lost console server warns once instead of on every poll",
           "file": "",
           "line": null,
           "message": ""
@@ -396,21 +80,21 @@
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-11-28T03-41-36-a-repair-that-opens-another-app-is-adopt.md"
+      "report": "must-check/2026-12-03T13-40-55-a-lost-console-server-warns-once-instead.md"
     },
     {
-      "id": "sent_mwztdmym085be5",
-      "at": "2026-11-28T02:51:46.189Z",
+      "id": "sent_mx7j0y48728187",
+      "at": "2026-12-03T12:24:07.352Z",
       "status": "queued",
       "attempts": 1,
       "fail": 1,
-      "pass": 937,
+      "pass": 1117,
       "tests": [
-        "a repair that opens another app is adopted by the presenter and verifier (25036.7668ms)"
+        "a lost console server warns once instead of on every poll (3.2793ms)"
       ],
       "details": [
         {
-          "name": "a repair that opens another app is adopted by the presenter and verifier",
+          "name": "a lost console server warns once instead of on every poll",
           "file": "",
           "line": null,
           "message": ""
@@ -418,34 +102,21 @@
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-11-28T02-51-46-a-repair-that-opens-another-app-is-adopt.md"
+      "report": "must-check/2026-12-03T12-24-07-a-lost-console-server-warns-once-instead.md"
     },
     {
-      "id": "sent_mwzklcl9983635",
-      "at": "2026-11-27T22:45:49.437Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": null,
-      "pass": null,
-      "tests": [],
-      "details": [],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-27T22-45-49-suite.md"
-    },
-    {
-      "id": "sent_mwzdoroo25ce8f",
-      "at": "2026-11-27T19:32:31.657Z",
+      "id": "sent_mx7i0dr2faec24",
+      "at": "2026-12-03T11:55:41.342Z",
       "status": "queued",
       "attempts": 1,
       "fail": 1,
-      "pass": 937,
+      "pass": 1117,
       "tests": [
-        "a live run runs the declared hand-off steps after its verdict (30231.848ms)"
+        "a lost console server warns once instead of on every poll (2.7733ms)"
       ],
       "details": [
         {
-          "name": "a live run runs the declared hand-off steps after its verdict",
+          "name": "a lost console server warns once instead of on every poll",
           "file": "",
           "line": null,
           "message": ""
@@ -453,50 +124,21 @@
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-11-27T19-32-31-a-live-run-runs-the-declared-hand-off-st.md"
+      "report": "must-check/2026-12-03T11-55-41-a-lost-console-server-warns-once-instead.md"
     },
     {
-      "id": "sent_mwzbkapm9a0625",
-      "at": "2026-11-27T18:33:03.802Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 2,
-      "pass": 936,
-      "tests": [
-        "the engine executes an AI replacement and records the repair (27831.8413ms)",
-        "a repair that opens another app is adopted by the presenter and verifier (25091.3428ms)"
-      ],
-      "details": [
-        {
-          "name": "the engine executes an AI replacement and records the repair",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "a repair that opens another app is adopted by the presenter and verifier",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-27T18-33-03-the-engine-executes-an-ai-replacement-an.md"
-    },
-    {
-      "id": "sent_mwz9jlht48cb61",
-      "at": "2026-11-27T17:36:31.889Z",
+      "id": "sent_mx7gw3vbab6cfb",
+      "at": "2026-12-03T11:24:22.295Z",
       "status": "queued",
       "attempts": 1,
       "fail": 1,
-      "pass": 915,
+      "pass": 1117,
       "tests": [
-        "keep-running continues after an unrepaired failure, up to its cap (14118.1403ms)"
+        "a lost console server warns once instead of on every poll (7.6776ms)"
       ],
       "details": [
         {
-          "name": "keep-running continues after an unrepaired failure, up to its cap",
+          "name": "a lost console server warns once instead of on every poll",
           "file": "",
           "line": null,
           "message": ""
@@ -504,78 +146,21 @@
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-11-27T17-36-31-keep-running-continues-after-an-unrepair.md"
+      "report": "must-check/2026-12-03T11-24-22-a-lost-console-server-warns-once-instead.md"
     },
     {
-      "id": "sent_mwyup4vra06b37",
-      "at": "2026-11-27T10:40:56.055Z",
-      "status": "queued",
-      "attempts": 1,
-      "fail": 6,
-      "pass": 878,
-      "tests": [
-        "a mismatch that survives the retry flags the step and sends the run to review (13930.3513ms)",
-        "a check that could not read the frame is unverified, not a contradiction (14117.0189ms)",
-        "an unreadable frame is recorded as unverified, never as a failure (15151.3395ms)",
-        "the review is pinned to the run window, not to a title the step renames (14267.4584ms)",
-        "a frame that could not be captured is unverified, not a mismatch (15549.9267ms)",
-        "the retry budget is respected when retries are turned off (15498.3819ms)"
-      ],
-      "details": [
-        {
-          "name": "a mismatch that survives the retry flags the step and sends the run to review",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "a check that could not read the frame is unverified, not a contradiction",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "an unreadable frame is recorded as unverified, never as a failure",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "the review is pinned to the run window, not to a title the step renames",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "a frame that could not be captured is unverified, not a mismatch",
-          "file": "",
-          "line": null,
-          "message": ""
-        },
-        {
-          "name": "the retry budget is respected when retries are turned off",
-          "file": "",
-          "line": null,
-          "message": ""
-        }
-      ],
-      "plan": "",
-      "planError": "",
-      "report": "must-check/2026-11-27T10-40-56-a-mismatch-that-survives-the-retry-flags.md"
-    },
-    {
-      "id": "sent_mwylgoo60c433a",
-      "at": "2026-11-27T06:22:25.254Z",
+      "id": "sent_mx7er9l45a24a5",
+      "at": "2026-12-03T10:24:37.192Z",
       "status": "queued",
       "attempts": 1,
       "fail": 1,
-      "pass": 881,
+      "pass": 1117,
       "tests": [
-        "keep-running continues after an unrepaired failure, up to its cap (16544.4727ms)"
+        "a lost console server warns once instead of on every poll (5.7982ms)"
       ],
       "details": [
         {
-          "name": "keep-running continues after an unrepaired failure, up to its cap",
+          "name": "a lost console server warns once instead of on every poll",
           "file": "",
           "line": null,
           "message": ""
@@ -583,7 +168,293 @@
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-11-27T06-22-25-keep-running-continues-after-an-unrepair.md"
+      "report": "must-check/2026-12-03T10-24-37-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx7cmpk96bbc91",
+      "at": "2026-12-03T09:25:05.385Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1117,
+      "tests": [
+        "a lost console server warns once instead of on every poll (3.0577ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T09-25-05-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx7ai2lk5d3a2e",
+      "at": "2026-12-03T08:25:29.768Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1117,
+      "tests": [
+        "a lost console server warns once instead of on every poll (3.8969ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T08-25-29-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx78b28c59d258",
+      "at": "2026-12-03T07:24:03.468Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1117,
+      "tests": [
+        "a lost console server warns once instead of on every poll (3.4517ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T07-24-03-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx76yq8v02ed29",
+      "at": "2026-12-03T06:46:28.447Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1117,
+      "tests": [
+        "a lost console server warns once instead of on every poll (2.9394ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T06-46-28-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx765q3h323cc9",
+      "at": "2026-12-03T06:23:55.229Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1117,
+      "tests": [
+        "a lost console server warns once instead of on every poll (5.4717ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T06-23-55-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx741j2j969f0d",
+      "at": "2026-12-03T05:24:40.267Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1117,
+      "tests": [
+        "a lost console server warns once instead of on every poll (3.1272ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T05-24-40-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx71v6uxcf4c42",
+      "at": "2026-12-03T04:23:45.273Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1117,
+      "tests": [
+        "a lost console server warns once instead of on every poll (4.1251ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T04-23-45-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx6zphi5d5275e",
+      "at": "2026-12-03T03:23:19.901Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1117,
+      "tests": [
+        "a lost console server warns once instead of on every poll (3.2779ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T03-23-19-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx6xw7orfec611",
+      "at": "2026-12-03T02:32:34.540Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1116,
+      "tests": [
+        "a lost console server warns once instead of on every poll (3.2577ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T02-32-34-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx6xjzkkcd1331",
+      "at": "2026-12-03T02:23:04.149Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1116,
+      "tests": [
+        "a lost console server warns once instead of on every poll (2.8825ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-03T02-23-04-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx6m5wig775790",
+      "at": "2026-12-02T21:04:11.224Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1115,
+      "tests": [
+        "a lost console server warns once instead of on every poll (2.4727ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-02T21-04-11-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx6ka2lcdcc51a",
+      "at": "2026-12-02T20:11:26.496Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1115,
+      "tests": [
+        "a lost console server warns once instead of on every poll (3.0669ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-02T20-11-26-a-lost-console-server-warns-once-instead.md"
+    },
+    {
+      "id": "sent_mx6jzuyxb1ded0",
+      "at": "2026-12-02T20:03:30.057Z",
+      "status": "queued",
+      "attempts": 1,
+      "fail": 1,
+      "pass": 1115,
+      "tests": [
+        "a lost console server warns once instead of on every poll (3.0005ms)"
+      ],
+      "details": [
+        {
+          "name": "a lost console server warns once instead of on every poll",
+          "file": "",
+          "line": null,
+          "message": ""
+        }
+      ],
+      "plan": "",
+      "planError": "",
+      "report": "must-check/2026-12-02T20-03-30-a-lost-console-server-warns-once-instead.md"
     }
   ]
 }

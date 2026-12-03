@@ -122,6 +122,12 @@ test('a frame that does not match is re-read and passes on the retry', async () 
   assert.equal(first.params.text, 'hi', 'the deterministic window read is told what must be there');
   assert.match(first.params.question, /“hi”/);
   assert.equal(first.params.onError, 'warn');
+  assert.equal(first.params.caption, 'Screen check — Input “hi” (read 1 of 2)', 'the first frame names itself as read 1');
+  assert.equal(
+    probe.reviews[1].checkStep.params.caption,
+    'Screen check — Input “hi” (read 2 of 2)',
+    'the retry frame names itself as read 2'
+  );
 
   assert.equal(done.screenReviews.length, 1);
   const entry = done.screenReviews[0];
@@ -157,6 +163,8 @@ test('a mismatch that survives the retry flags the step and sends the run to rev
   const done = await settle(run.id);
 
   assert.equal(probe.reviews.length, 2, 'one retry, then it stops');
+  assert.match(probe.reviews[0].checkStep.params.caption, /\(read 1 of 2\)$/, 'each failed frame names which read it was');
+  assert.match(probe.reviews[1].checkStep.params.caption, /\(read 2 of 2\)$/);
   assert.equal(done.status, 'needs_review', 'the run is not reported as a clean pass');
   assert.equal(done.screenReviewFailed, true);
   assert.equal(done.screenReviewUnresolved, true);

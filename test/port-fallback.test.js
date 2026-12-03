@@ -36,6 +36,33 @@ async function freePort() {
   return port;
 }
 
+/**
+ * Two consecutive free ports: the one a console is started on, and the one the
+ * returned listener holds next to it. The listener binds exactly where the
+ * console would — same address, same `EADDRINUSE` — so it stands in for the
+ * second app bound to a consecutive port.
+ */
+async function consecutivePorts() {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const port = await freePort();
+    const holder = net.createServer();
+    try {
+      await new Promise((resolve, reject) => {
+        holder.once('error', reject);
+        holder.listen(port + 1, '127.0.0.1', resolve);
+      });
+      return { port, holder };
+    } catch {
+      try {
+        holder.close();
+      } catch {
+        // The failed listener was never bound.
+      }
+    }
+  }
+  throw new Error('no two consecutive ports were free');
+}
+
 function startConsole(cwd, port) {
   let output = '';
   const child = spawn(process.execPath, [path.resolve('server/index.js')], {
@@ -66,12 +93,13 @@ const healthy = async (port) => {
   }
 };
 
-test('a console whose port is taken listens on the next free one', { timeout: 90000 }, async (t) => {
+test('a console whose port and the next one are taken starts on the third port, once', { timeout: 120000 }, async (t) => {
   const dirs = [tempApp(), tempApp()];
-  const port = await freePort();
-  const first = startConsole(dirs[0], port);
+  const { port, holder } = await consecutivePorts();
+  let first = null;
   let second = null;
   t.after(async () => {
+    await new Promise((resolve) => holder.close(resolve));
     for (const console of [second, first]) {
       if (!console || console.child.exitCode !== null || console.child.signalCode !== null) continue;
       const exited = once(console.child, 'exit');
@@ -81,16 +109,32 @@ test('a console whose port is taken listens on the next free one', { timeout: 90
     for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  assert.ok(await waitFor(() => healthy(port)), first.read());
-  second = startConsole(dirs[1], port);
+  // The first console holds the port it wanted; the listener holds the port
+  // right after it, so the two consecutive ports are taken.
+  first = startConsole(dirs[0], port);
+  assert.ok(await waitFor(() => healthy(port)), `nothing answered on ${port}:\n${first.read()}`);
+  assert.ok(holder.listening, `the port after ${port} is not held`);
 
+  // With both taken, the second console walks past both and starts on the
+  // third one — and its listening startup runs exactly once.
+  second = startConsole(dirs[1], port);
   const chosen = await waitFor(() => {
-    const match = second.read().match(/Sightline console running at http:\/\/127\.0\.0\.1:(\d+)/);
+    const text = second.read();
+    if (!text.includes(`Port ${port + 1} is already in use — trying ${port + 2}`)) return 0;
+    const match = text.match(/Sightline console running at http:\/\/127\.0\.0\.1:(\d+)/);
     return match && Number(match[1]);
   });
   assert.ok(chosen, `second console never started:\n${second.read()}`);
-  assert.notEqual(chosen, port, 'the taken port was reused');
+  assert.equal(chosen, port + 2, 'the console did not land on the third port');
   assert.match(second.read(), new RegExp(`Port ${port} is already in use — trying ${port + 1}`));
-  assert.ok(await waitFor(() => healthy(chosen), 10000), `second console did not answer on ${chosen}`);
+  const started = second.read().split('Sightline console running at http://').length - 1;
+  assert.equal(started, 1, `the listening startup ran ${started} times, not once:\n${second.read()}`);
+  assert.equal(
+    fs.readFileSync(path.join(dirs[1], 'data', 'port'), 'utf8').trim(),
+    String(port + 2),
+    'the bound port was not recorded once, on the third port'
+  );
+  assert.ok(await waitFor(() => healthy(chosen), 15000), `second console did not answer on ${chosen}`);
   assert.ok(await healthy(port), 'the first console stopped answering on its port');
+  assert.ok(holder.listening, 'the port after it was released');
 });

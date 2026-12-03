@@ -294,6 +294,21 @@ test('a deck watcher reports finished once no deck is waiting on a proposal', as
   assert.equal(second.remaining, 1, 'the deck still holds an undecided proposal');
   assert.ok(!('goalComplete' in second));
   assert.equal(agent.goalCheck.status, 'unknown');
+
+  // Now the agents vote and decline: the workflow this proposal targets no
+  // longer exists, so the supervisor rejects it. The proposal stays pending for
+  // the operator, but the watcher has reached its answer, so nothing is left for
+  // it to do and its goal is proven instead of staying unknown forever.
+  d.agents.push({ id: 'agt_supervisor', name: 'Supervisor', kind: 'supervisor', status: 'idle', enabled: true, intervalMs: 60000, log: [] });
+  store.persist();
+
+  const third = await engine.tickAgentNow('agt_presentation');
+  assert.equal(d.proposals[0].status, 'pending', 'the declined proposal is never applied');
+  assert.equal(d.presentations[0].proposalApplied ?? null, null);
+  assert.equal(third.remaining, 0, 'a declined proposal is the operator’s decision, not the watcher’s work');
+  assert.equal(third.goalComplete, true);
+  assert.equal(agent.goalCheck.status, 'complete');
+  assert.equal(agent.goalCheck.complete, true);
 });
 
 test('a watchdog says it is finished only once nothing is left to triage', async () => {
@@ -327,4 +342,66 @@ test('a watchdog says it is finished only once nothing is left to triage', async
   assert.equal(second.remaining, 0);
   assert.equal(second.goalComplete, true);
   assert.equal(agent.goalCheck.status, 'complete');
+});
+
+test('a tick its own report settles leaves no requirement behind, for a supervisor and a watchdog', async () => {
+  // One run per queue, and a goal that names more than the pass' own result
+  // does: "leave a note" is never in a tick's result, so the uncovered words
+  // must not outlive the report that the queue is empty.
+  const d = seed();
+  d.agents = [
+    {
+      id: 'agt_supervisor',
+      name: 'Run supervisor',
+      kind: 'supervisor',
+      status: 'idle',
+      enabled: true,
+      intervalMs: 60000,
+      goal: 'Supervise the failed export runs and leave a note',
+      log: [],
+    },
+    {
+      id: 'agt_watchdog',
+      name: 'Failure watchdog',
+      kind: 'watchdog',
+      status: 'idle',
+      enabled: true,
+      intervalMs: 5000,
+      goal: 'Triage the failed export runs and leave a note',
+      handled: [],
+      log: [],
+    },
+  ];
+  d.runs = [
+    {
+      id: 'run_uncovered',
+      workflowId: 'wf_export',
+      workflowName: 'Export the report',
+      status: 'failed',
+      dryRun: false,
+      escalated: true,
+      steps: [],
+      evidence: [],
+      log: [],
+      analysis: { summary: 'the export dialog never appeared', nextActions: ['add a wait before the click'] },
+      createdAt: new Date().toISOString(),
+    },
+  ];
+  store.persist();
+
+  // The watchdog first: the supervisor's own pass delegates each run it takes
+  // to the watchdog, which would leave the watchdog tick with nothing to do.
+  for (const id of ['agt_watchdog', 'agt_supervisor']) {
+    const result = await engine.tickAgentNow(id);
+    const agent = d.agents.find((entry) => entry.id === id);
+    assert.equal(result.remaining, 0, `${id} handled the only run in its queue`);
+    assert.equal(result.goalComplete, true, `${id} reports its own work finished`);
+    assert.equal(agent.goalCheck.status, 'complete');
+    assert.equal(agent.goalCheck.complete, true);
+    assert.deepEqual(agent.goalCheck.remaining, [], `nothing is still owed once ${id} reports finished`);
+    assert.ok(
+      agent.goalCheck.proven < agent.goalCheck.total,
+      'the result never contained every word of the goal: the report, not the words, settles it'
+    );
+  }
 });

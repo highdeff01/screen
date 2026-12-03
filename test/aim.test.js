@@ -431,6 +431,38 @@ test('a point is trusted while its window is where it was recorded', async () =>
   assert.equal(presenceReads, 0);
 });
 
+test('a clickElement with ocr:false is aimed at by the vision path, not the text read', async () => {
+  const run = liveRun();
+  const moves = [];
+  let textReads = 0;
+  const visuals = [];
+  const result = await aim.aimBeforeStep(
+    run,
+    { id: 's10', type: 'clickElement', params: { window: 'Sightline Profile', name: 'the gear icon', ocr: false } },
+    {
+      workflow: { clickPoints: {} },
+      presence: async () => presenceAt(4000, 'Sightline Profile'),
+      find: async () => ({ found: false, reason: 'no UI Automation tree' }),
+      readText: async () => {
+        textReads += 1;
+        return { found: true, x: 1, y: 2 };
+      },
+      findVisual: async (options) => {
+        visuals.push(options);
+        return { found: true, x: 244, y: 318, confidence: 0.88 };
+      },
+      move: async (_run, point) => moves.push(point),
+      cursor: async () => ({ x: 900, y: 700 }),
+    }
+  );
+  assert.equal(result.ok, true);
+  assert.equal(textReads, 0, 'the text read its click skips is skipped by the aim too');
+  assert.equal(visuals.length, 1);
+  assert.equal(visuals[0].description, 'the gear icon');
+  assert.equal(visuals[0].title, 'Sightline Profile');
+  assert.deepEqual(moves, [{ x: 244, y: 318 }], 'the point the vision path named, not the label text');
+});
+
 test('a window that drifted a couple of pixels is still the same window', () => {
   const point = { x: 10, y: 10, window: { left: 52, top: 52, width: 776, height: 559 } };
   assert.equal(aim.pointMatchesWindow(point, { left: 54, top: 51, width: 776, height: 559 }), true);

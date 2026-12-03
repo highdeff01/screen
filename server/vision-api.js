@@ -23,6 +23,7 @@ import { vision } from './vision-engine.js';
 import { visionReview, createVisionReviewer } from './vision-review.js';
 import { visionSessions, sessionId } from './vision-sessions.js';
 import { visionBus } from './vision-bus.js';
+import { readPresence } from './automation.js';
 import { createVisionController, visionControl, MAX_STEPS, MAX_MS } from './vision-control.js';
 import { DATA, logActivity } from './store.js';
 
@@ -59,21 +60,46 @@ function engineFor(id) {
   return requireSession(key).engine;
 }
 
+/**
+ * What a session's controller is built with.
+ *
+ * The reviewer readers are bound to this session's own reviewer: the readings
+ * describe the frames of the engine this loop drives, so the console stream's
+ * readings must never be quoted into this session's decision prompt. The engine
+ * itself never holds a reading, so asking it would lose the summary silently.
+ * The recent readings are passed beside the newest one so the prompt can say
+ * what the screen was doing a few frames ago, from the same reviewer's eyes.
+ */
+function sessionControllerOptions(key) {
+  const session = requireSession(key);
+  wireEngine(key, session.engine);
+  return {
+    engine: session.engine,
+    sessionId: key,
+    readReview: () => reviewerFor(key).state()?.lastReview,
+    readReviews: () => reviewerFor(key).state()?.history || [],
+    // The focused app is what scopes the validated shortcuts this session may use.
+    readFocus: readPresence,
+    publish: (type, data) => visionBus.publish(type, data),
+  };
+}
+
 function controllerFor(id) {
   const key = sessionId(id);
   if (controllers.has(key)) return controllers.get(key);
-  const session = requireSession(key);
-  wireEngine(key, session.engine);
-  const controller = createVisionController({
-    engine: session.engine,
-    sessionId: key,
-    // The reviewer reads this session's frames, so its summary is the reading
-    // the decision prompt needs; the engine itself never holds one.
-    readReview: () => reviewerFor(key).state()?.lastReview,
-    publish: (type, data) => visionBus.publish(type, data),
-  });
+  const controller = createVisionController(sessionControllerOptions(key));
   controllers.set(key, controller);
   return controller;
+}
+
+/**
+ * The wiring a non-main session's controller is built from, for the test that
+ * pins its reviewer binding. `main` keeps the console's own pair, which is
+ * built by vision-control.js, so it has nothing to return here.
+ */
+export function __sessionControllerWiring(id) {
+  const key = sessionId(id);
+  return key === 'main' ? null : sessionControllerOptions(key);
 }
 
 /**

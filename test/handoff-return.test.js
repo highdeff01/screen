@@ -332,3 +332,29 @@ test('a start screen with no distinctive label is not remembered', async () => {
     engine.forgetStartScreens();
   }
 });
+
+test('a failed return marks the run’s start screen stale, and the run card reads it', async () => {
+  const run = startedRun();
+  const check = await engine.verifyHandoffReturn(run, reader({ found: false }));
+
+  assert.equal(check.ok, false);
+  assert.equal(run.startMarkerStatus, 'stale', 'the failed note is marked on the run');
+  assert.equal(engine.summary(run).startMarkerStatus, 'stale', 'the run card reads the marker off the summary');
+  assert.equal(run.status, 'passed', 'the marker never touches the verdict');
+});
+
+test('a return that landed marks the start screen restored, not stale', async () => {
+  const run = startedRun();
+  const check = await engine.verifyHandoffReturn(run, reader());
+
+  assert.equal(check.ok, true);
+  assert.equal(run.startMarkerStatus, 'restored');
+  assert.equal(engine.summary(run).startMarkerStatus, 'restored');
+});
+
+test('a run with nothing to verify gets no start marker status', async () => {
+  const run = { id: 'run_bare', status: 'passed' };
+  assert.equal(await engine.verifyHandoffReturn(run, reader()), null);
+  assert.equal(run.startMarkerStatus, undefined);
+  assert.equal(engine.summary(run).startMarkerStatus, null);
+});

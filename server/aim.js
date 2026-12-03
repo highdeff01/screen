@@ -16,7 +16,7 @@
  */
 
 import { db, now, persist, uid } from './store.js';
-import { executeStep, findUiElement, findUiElementByOcr, readPresence, readCursor as readCursorPoint, readWindowRect, elementLabels } from './automation.js';
+import { executeStep, findUiElement, findUiElementByOcr, findVisualElement, readPresence, readCursor as readCursorPoint, readWindowRect, elementLabels } from './automation.js';
 import { adjustPoint, describeMotion, motionBetween, workableZone } from './motion.js';
 import { fromWindowOffset, isWindowRelative } from './window-relative.js';
 
@@ -73,13 +73,24 @@ export function aimTargetFor(step) {
   }
   const name = String(params.name || params.label || params.control || params.target || '').trim();
   if (!name) return null;
-  return {
+  const element = {
     kind: 'element',
     name,
     window,
     controlType: String(params.controlType || '').trim(),
     label: name,
   };
+  if (type === 'clickElement') {
+    // The pre-step aim asks the questions the click will ask. A clickElement
+    // with ocr:false is located by the vision path, so its aim must not read
+    // text the click would never use — that would aim at a label's position
+    // while the click itself goes to what the model sees.
+    element.ocr = params.ocr !== false;
+    element.vision = params.vision !== false && params.visionFallback !== false;
+    const minConfidence = Number(params.minConfidence);
+    if (Number.isFinite(minConfidence)) element.minConfidence = minConfidence;
+  }
+  return element;
 }
 
 /** The same aim, taken from a prepared thinking choice rather than a step. */
@@ -88,13 +99,18 @@ export function aimTargetForChoice(choice) {
   const params = choice?.params || {};
   const name = String(params.name || params.label || '').trim();
   if (!name) return null;
-  return {
+  const element = {
     kind: 'element',
     name,
     window: String(params.window || '').trim(),
     controlType: String(params.controlType || '').trim(),
     label: name,
+    ocr: params.ocr !== false,
+    vision: params.vision !== false && params.visionFallback !== false,
   };
+  const minConfidence = Number(params.minConfidence);
+  if (Number.isFinite(minConfidence)) element.minConfidence = minConfidence;
+  return element;
 }
 
 /**
@@ -165,10 +181,12 @@ export function shouldAim({ run = null, presence = null, target = null, last = n
  * UI Automation's label variants first, then — when the control is not exposed
  * (Tk and other non-UIA toolkits, which is why aiming existed at all here) — a
  * read of the window's text, which locates the label in 19–46 ms instead of the
- * vision model's 0.7–52 s and lands inside the control. The point this control
- * was clicked at last time is the last resort: a fact, but a stale one.
+ * vision model's 0.7–52 s and lands inside the control. A clickElement that
+ * turned OCR off (ocr:false) skips that read and asks the vision path instead,
+ * because that is where its click will look. The point this control was clicked
+ * at last time is the last resort: a fact, but a stale one.
  */
-export async function resolveAimPoint(target, { find = findUiElement, readText = findUiElementByOcr } = {}) {
+export async function resolveAimPoint(target, { find = findUiElement, readText = findUiElementByOcr, findVisual = findVisualElement } = {}) {
   if (!target) return null;
   if (target.kind === 'point') return { x: target.x, y: target.y };
   for (const name of elementLabels(target.name)) {
@@ -185,7 +203,22 @@ export async function resolveAimPoint(target, { find = findUiElement, readText =
     // pixel — the same unit the pointer is moved in.
     return { x: Math.round(x), y: Math.round(y) };
   }
-  if (readText) {
+  if (target.ocr === false) {
+    if (target.vision !== false && findVisual) {
+      try {
+        const visual = await findVisual({
+          description: target.name,
+          title: target.window,
+          minConfidence: target.minConfidence ?? 0.65,
+        });
+        const x = Number(visual?.x);
+        const y = Number(visual?.y);
+        if (visual?.found && Number.isFinite(x) && Number.isFinite(y)) return { x: Math.round(x), y: Math.round(y) };
+      } catch {
+        // A model that could not answer leaves the aim to the remembered point.
+      }
+    }
+  } else if (readText) {
     try {
       const read = await readText({ window: target.window, names: elementLabels(target.name) });
       const x = Number(read?.x);
@@ -247,7 +280,7 @@ function recordAim(run, target, point, { moved, ms, log, tracker }) {
 export async function aimAt(
   run,
   target,
-  { log = null, find = findUiElement, readText = findUiElementByOcr, presence = readPresence, move = movePointer, cursor = readCursorPoint, readRect = readWindowRect, tolerance = AIM_NEAR_PX } = {}
+  { log = null, find = findUiElement, readText = findUiElementByOcr, findVisual = findVisualElement, presence = readPresence, move = movePointer, cursor = readCursorPoint, readRect = readWindowRect, tolerance = AIM_NEAR_PX } = {}
 ) {
   if (!run?.id || !target) return { ok: false, reason: 'nothing to aim at' };
   const tracker = runState(run.id);
@@ -300,7 +333,7 @@ export async function aimAt(
       }
       resolveTarget = { ...target, kind: 'point', relative: false, x: placed.x, y: placed.y };
     }
-    const point = await resolveAimPoint(resolveTarget, { find, readText });
+    const point = await resolveAimPoint(resolveTarget, { find, readText, findVisual });
     if (!point) return pause(`“${target.label}” could not be located on screen`);
     // Where the pointer is comes free with the presence read; a target resolved
     // by UI Automation can land on the pointer without any further work.

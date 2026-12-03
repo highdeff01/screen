@@ -1,6 +1,6 @@
 # Recurring app action/error — http-error
 - signature: `server:http-error:not found`
-- seen: **2×**, first 2026-11-18T21:48:19.930Z, last 2026-11-18T21:48:20.554Z
+- seen: **2×**, first 2026-12-02T04:27:21.042Z, last 2026-12-03T15:20:43.141Z
 - status: fix-suggested (AI suggestion drafted, see below)
 ## Error
 ```
@@ -14,8 +14,10 @@ Not found
 ```
 ## AI suggestion
 
-The browser is likely using a cached version of an old page or the network connection has dropped, causing it to fetch a stale URL instead of the current one. This is safe to ignore if you have no active session issues. The fix is to clear your browser cache and reload the page.
+Most likely a stale caller holding an old page or ID, causing the script to poll an endpoint that no longer exists. This is safe to ignore if you are not actively using that specific URL. The fix is to remove the polling logic for this endpoint and clear any cached session data associated with it.
 
 ## Notes for the fixer
+
+
 
 (append findings here; auto-sync carries this file to GitHub and back)

@@ -31,9 +31,43 @@ const DEFAULTS = Object.freeze({
 });
 
 // Steps whose finish line can be observed without acting: a wait, an
-// expectation, a playback/end check. A failed type/click is never passed from a
+// expectation, a screen check. A failed type/click is never passed from a
 // screenshot; it has to run again.
-const OBSERVABLE_TYPES = new Set(['waitFor', 'expect', 'silentCheck', 'verifyScreen', 'verifyPlayback', 'mediaHold', 'check']);
+//
+// `verifyPlayback` and `mediaHold` are not observable here: their finish line is
+// the playback itself, and the recheck only reads a window or a screenshot. A
+// player that is open proves nothing about a video that never advanced, so those
+// steps go back to the retry (`needsRun`) instead of being marked passed.
+const OBSERVABLE_TYPES = new Set(['waitFor', 'expect', 'silentCheck', 'verifyScreen', 'check']);
+
+// The read-only checks the silent reader can answer. A step that declared any
+// other kind (text, element, foreground) is never passed from a window title.
+const SILENT_CHECKS = new Set(['window', 'process', 'file', 'exe', 'clipboard']);
+
+/**
+ * The check a failed step declared for itself. `waitFor` and `expect` name their
+ * kind (a window title when they name none); a screen check asks what is
+ * visible, so only its own read can answer it. Empty when the step declared no
+ * check the recheck may make.
+ */
+function declaredChecks(step) {
+  const type = String(step?.type || '');
+  const kind = String(step?.params?.kind || '').toLowerCase();
+  if (type === 'waitFor' || type === 'expect') return [kind || 'window'];
+  if (type === 'check' || type === 'silentCheck') return kind ? [kind] : [];
+  return [];
+}
+
+/**
+ * The mode the step declared. A `waitFor ... mode:absent` that timed out wants
+ * the state gone, so a recheck that finds it still there must not pass it; the
+ * rest of the checks are presence checks.
+ */
+function declaredMode(step) {
+  const type = String(step?.type || '');
+  if (type !== 'waitFor' && type !== 'expect') return 'present';
+  return String(step?.params?.mode || 'present').toLowerCase() === 'absent' ? 'absent' : 'present';
+}
 
 // Failures that are worth re-reading; a refused input or a wrong destination is
 // an intent problem, not a timing one.
@@ -157,6 +191,7 @@ export function recheckCandidates(run, settings = {}, { nowMs = Date.now() } = {
       reason: `still waiting on ${checks.join(', ')}`,
       passable: true,
       checks,
+      mode: String(entry.mode || '').toLowerCase() === 'absent' ? 'absent' : 'present',
       target: String(entry.target || ''),
     });
   }
@@ -183,13 +218,15 @@ export function recheckCandidates(run, settings = {}, { nowMs = Date.now() } = {
     }
     if (step.status !== 'failed' || !cfg.retryFailed) continue;
     if (!TRANSIENT_ERROR.test(String(step.error || ''))) continue;
+    const declared = OBSERVABLE_TYPES.has(String(step.type || '')) ? declaredChecks(step) : [];
     add({
       stepId: step.id,
       name: step.name,
       type: step.type,
       reason: `failed: ${clip(step.error)}`,
-      passable: OBSERVABLE_TYPES.has(String(step.type || '')),
-      checks: OBSERVABLE_TYPES.has(String(step.type || '')) ? ['window'] : [],
+      passable: declared.length > 0 && declared.every((check) => SILENT_CHECKS.has(check)),
+      checks: declared,
+      mode: declaredMode(step),
       target: String(
         step.params?.value || step.params?.title || step.params?.foreground || step.params?.windowName || step.params?.process || ''
       ),

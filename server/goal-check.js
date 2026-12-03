@@ -356,9 +356,15 @@ export function checkGoal({
   else if (allowInference && trigger === 'command' && checked.length && !uncovered.length && evidence) complete = true;
   const status = complete === true ? 'complete' : complete === false ? 'incomplete' : 'unknown';
 
+  // The agent's own report that it is finished settles the check: its result
+  // names only the part of the queue it handled, so a word of the goal that is
+  // not in that partial result is not still owed. Only the report empties this,
+  // and a partial pass without one keeps what it did not cover.
+  const reportedFinished = complete === true && command?.complete === true;
   // A tick that found nothing to do has nothing outstanding right now: the goal
   // is a standing duty, not a checklist item the empty tick failed to close.
-  const remaining = skipped
+  const settled = skipped || reportedFinished;
+  const remaining = settled
     ? []
     : uncovered.slice(0, GOAL_CHECK_MAX).map((requirement) => ({
         requirement: requirement.id,
@@ -367,7 +373,7 @@ export function checkGoal({
           trigger === 'screen' ? 'is not among the labels on screen' : 'is not in the last result'
         }`,
       }));
-  for (const step of skipped ? [] : steps) {
+  for (const step of settled ? [] : steps) {
     if (remaining.length >= GOAL_CHECK_MAX) break;
     if (!['pending', 'running', 'failed'].includes(String(step?.status || ''))) continue;
     remaining.push({
@@ -380,9 +386,7 @@ export function checkGoal({
   const wentWrong = [];
   // When the command is the run's step, the step entry below already names the
   // failure and carries its error: the command entry would list it twice.
-  // A run's failed step is already listed by the step entry below, so the
-  // command entry would only duplicate it in a run's goal check.
-  if (failedCommand && !commandIsStep && !run) {
+  if (failedCommand && !commandIsStep) {
     const detail = tidy(
       [command.stderr, command.error, command.code != null ? `exit ${command.code}` : '', command.stdout]
         .filter(Boolean)

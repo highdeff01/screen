@@ -464,6 +464,13 @@ export function listShortcuts() {
   };
 }
 
+// An executable name and an app name can describe the same app: a guard of
+// "notepad.exe" must match a habit stored as "Notepad". Normalized on both
+// sides, never one, so either spelling works.
+function appName(value) {
+  return String(value || '').trim().toLowerCase().replace(/\.exe$/, '');
+}
+
 function appMatches(habit, scope) {
   if (!scope) return false;
   const wanted = typeof scope === 'string'
@@ -475,8 +482,8 @@ function appMatches(habit, scope) {
       };
   if (!wanted.app && !wanted.process && !wanted.appKey) return false;
   if (wanted.appKey && habit.appKey === wanted.appKey) return true;
-  const values = [habit.app, habit.process].filter(Boolean).map((value) => String(value).toLowerCase());
-  return [wanted.app, wanted.process].filter(Boolean).some((value) => values.includes(String(value).toLowerCase()));
+  const values = [habit.app, habit.process].map(appName).filter(Boolean);
+  return [wanted.app, wanted.process].map(appName).filter(Boolean).some((value) => values.includes(value));
 }
 
 export function eligibleShortcuts(limit = 8, scope = null) {
@@ -493,6 +500,25 @@ export function eligibleShortcuts(limit = 8, scope = null) {
     .map((habit) => ({ ...habit, confidence: shortcutConfidence(habit) }))
     .sort((a, b) => Number(b.confidence || 0) - Number(a.confidence || 0))
     .slice(0, Math.max(1, Math.min(20, Number(limit) || 8)));
+}
+
+/**
+ * The shortcut section the planner and the repair agent both read: one line per
+ * habit, or the sentence that keeps the visible control as the default.
+ * `label` names the app the section is scoped to.
+ */
+export function shortcutBrief(shortcuts = [], label = '') {
+  const list = Array.isArray(shortcuts) ? shortcuts : [];
+  if (!list.length) {
+    return `None for ${label || 'this goal'}. Use mouse/visible controls; do not invent shortcuts from another app.`;
+  }
+  return list
+    .map((entry) => {
+      const title = entry.preconditions?.windowTitle || entry.windowTitle || '';
+      const context = title ? `; only when the focused window contains "${title}"` : '';
+      return `- ${entry.app} / ${entry.action}: ${entry.keys} (${entry.confidence}% confidence, ${entry.successes} success, ${entry.failures} failure${context})`;
+    })
+    .join('\n');
 }
 
 export function getShortcutHabit(id) {

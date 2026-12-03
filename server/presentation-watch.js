@@ -123,6 +123,9 @@ export async function watchPresentationDecks(agent = null) {
   const decks = (d.presentations || []).slice(0, 40);
   const observed = [];
   const notes = [];
+  // Decks whose pending proposal the votes have already answered this pass. It
+  // stays pending for the operator, but it is not a decision still owed here.
+  const decided = new Set();
   for (const deck of decks) {
     const proposal = deck.proposalId ? (d.proposals || []).find((entry) => entry.id === deck.proposalId) || null : null;
     const lastRecheck = deck.rechecks?.[0] || null;
@@ -181,6 +184,13 @@ export async function watchPresentationDecks(agent = null) {
         deck.autoApplyAt = now();
         log(owner, `Could not apply ${proposal.id}: ${applyError}`);
       }
+    }
+    // A proposal the votes decided against applying is finished business: the
+    // desk was read, the vote was cast and an answer was reached. Only one no
+    // vote has answered yet — or one the watcher decided to apply and could not
+    // write — is still an open decision here.
+    if (proposal?.status === 'pending' && !applied && !applyError && Number(decision?.agreement?.voters || 0) > 0) {
+      decided.add(deck.id);
     }
     const implementation = proposalImplementation(proposal, workflow);
     const implemented = implementation.implemented;
@@ -302,9 +312,13 @@ export async function watchPresentationDecks(agent = null) {
   owner.status = owner.enabled ? 'idle' : 'paused';
   persist();
   if (observed.length) logActivity('agent', `${owner.name} reviewed ${observed.length} deck(s)`, { deckIds: observed });
-  // A deck whose proposal is still pending is a decision this watcher has not
-  // finished with; every other deck is only being watched, which is not work.
+  // A deck whose proposal is pending is this watcher's work only while the
+  // decision is still open. Once the votes have answered — applied, or declined
+  // and left for the operator — counting it here would keep the watcher unproven
+  // forever, the way the companion already leaves raised proposals to the
+  // operator. A proposal no agent has voted on yet is still undecided work.
   const stillPending = decks.filter((deck) => {
+    if (decided.has(deck.id)) return false;
     if (!deck.proposalId) return false;
     const proposal = (d.proposals || []).find((entry) => entry.id === deck.proposalId);
     return proposal?.status === 'pending';

@@ -11,7 +11,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { registerVisionRoutes, __visionCaches } from '../server/vision-api.js';
+import { registerVisionRoutes, __visionCaches, __sessionControllerWiring } from '../server/vision-api.js';
+import { createVisionController } from '../server/vision-control.js';
 import { vision } from '../server/vision-engine.js';
 import { visionSessions, SESSION_DIR, IDLE_MS } from '../server/vision-sessions.js';
 import { visionBus } from '../server/vision-bus.js';
@@ -127,6 +128,74 @@ test('the stream route answers with server-sent events and a hello', async () =>
   assert.equal(visionBus.state().clients, 1);
   visionBus.stop();
   assert.equal(visionBus.state().clients, 0);
+});
+
+async function waitFor(check, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error('timed out waiting for the controller');
+}
+
+test("a session's controller reads its own reviewer, not the console stream's", async () => {
+  await call('POST', '/api/vision', { action: 'session-open', session: 'wire-review', name: 'Wiring test' });
+  const { reviewers } = __visionCaches();
+  const mainBefore = reviewers.get('main');
+  // The reading belongs to the reviewer, so the two are told apart by what
+  // their own reviewer last said. The console stream is deliberately given a
+  // reading the session must never quote.
+  const sessionReading = { seq: 1, summary: 'the session is on a payment form', next: 'click Pay' };
+  const consoleReading = { seq: 1, summary: 'the console stream is on Notepad', next: 'type' };
+  reviewers.set('wire-review', { state: () => ({ lastReview: sessionReading }), stop: () => ({}) });
+  reviewers.set('main', { state: () => ({ lastReview: consoleReading }), stop: () => ({}) });
+  try {
+    const wiring = __sessionControllerWiring('wire-review');
+    assert.equal(wiring.sessionId, 'wire-review');
+    assert.equal(wiring.readReview(), sessionReading, "the reading is this session's reviewer's");
+    assert.notEqual(wiring.readReview(), consoleReading, "the console stream's reading is not used");
+    assert.equal(__sessionControllerWiring('main'), null, 'the console stream keeps the pair vision-control.js builds');
+
+    // The loop itself quotes it: one decision over a fake screen, so the prompt
+    // is read exactly as the model receives it.
+    const frame = { seq: 1, file: 'frame.png', changedPct: 12, labels: [], elements: [] };
+    const engine = {
+      state: () => ({ goal: {}, elements: [], current: frame }),
+      digest: () => '',
+      step: async () => frame,
+      setGoal: () => {},
+      markGoalReached: () => ({ reason: 'paid' }),
+      onFrame: () => () => {},
+    };
+    const prompts = [];
+    const loop = createVisionController({
+      ...wiring,
+      engine,
+      // Keep the test off the desktop: no presence read, so no shortcut section.
+      readFocus: async () => ({}),
+      ask: async (messages) => {
+        prompts.push(messages);
+        return { ok: true, content: JSON.stringify({ done: true, why: 'the form was paid' }) };
+      },
+      act: async () => ({ output: '' }),
+      log: () => {},
+      wait: async () => {},
+      schedule: () => null,
+      cancel: () => {},
+    });
+    loop.start({ goal: 'pay the invoice' });
+    await waitFor(() => loop.state().running === false);
+
+    assert.equal(prompts.length, 1);
+    const prompt = String(prompts[0][1].content);
+    assert.match(prompt, /Reader on frame #1 \(the frame being decided\): the session is on a payment form/);
+    assert.match(prompt, /Next it suggested: click Pay/);
+    assert.doesNotMatch(prompt, /the console stream is on Notepad/);
+  } finally {
+    reviewers.set('main', mainBefore);
+    await call('POST', '/api/vision', { action: 'session-close', session: 'wire-review' });
+  }
 });
 
 test('a swept session drops its controller and reviewer, and reopening builds new ones', async () => {

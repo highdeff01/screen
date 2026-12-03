@@ -3,6 +3,34 @@
  * boot so they can be viewed, downloaded and edited without leaving the console.
  */
 
+// Shared by every generated script: a console that moved ports records the one
+// it bound in data/console.lock, so the scripts read that instead of assuming 4317.
+export const PYTHON_CONSOLE_URL = `def console_url(explicit=None):
+    """The console's address: the flag, then SIGHTLINE_URL or SIGHTLINE_BASE, then
+    the port data/console.lock records for the running console, then 4317."""
+    for value in (explicit, os.environ.get("SIGHTLINE_URL"), os.environ.get("SIGHTLINE_BASE")):
+        if value and str(value).strip():
+            return str(value).strip().rstrip("/")
+    roots = [os.environ.get("SIGHTLINE_ROOT"), os.getcwd()]
+    here = os.path.dirname(os.path.abspath(__file__))
+    while True:
+        roots.append(here)
+        parent = os.path.dirname(here)
+        if parent == here:
+            break
+        here = parent
+    for root in roots:
+        if not root:
+            continue
+        try:
+            with open(os.path.join(root, "data", "console.lock"), "r", encoding="utf-8") as handle:
+                port = int(json.load(handle).get("port") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if 0 < port < 65536:
+            return "http://127.0.0.1:{}".format(port)
+    return "http://127.0.0.1:4317"`;
+
 export const PYTHON_FILES = [
   {
     name: 'ai_chat.py',
@@ -116,6 +144,9 @@ Examples:
     python sightline_client.py run wf_notepad_smoke --mode dry
     python sightline_client.py watch run_abc123
     python sightline_client.py evidence run_abc123
+
+The console address comes from SIGHTLINE_URL or SIGHTLINE_BASE, then the port
+data/console.lock records for the running console, then 4317.
 """
 
 import json
@@ -126,7 +157,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-BASE = os.environ.get("SIGHTLINE_BASE", "http://127.0.0.1:4317")
+
+${PYTHON_CONSOLE_URL}
+
+BASE = console_url()
 
 
 def call(path, method="GET", payload=None):

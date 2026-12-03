@@ -104,6 +104,27 @@ if (claim.ok) setInterval(() => {}, 1000);
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
+test('a stale lock left by a dead console is cleared and reported', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'data-lock-stale-'));
+  const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  await once(dead, 'exit');
+  fs.writeFileSync(
+    path.join(dir, 'console.lock'),
+    JSON.stringify({ pid: dead.pid, port: 4517, startedAt: '2020-01-01T00:00:00.000Z' })
+  );
+  try {
+    const claim = claimDataFolder(dir, { port: 4611 });
+    assert.equal(claim.ok, true, 'the stale lock blocked startup');
+    assert.equal(claim.replaced?.pid, dead.pid, 'boot does not know which dead console left the lock');
+    const written = JSON.parse(fs.readFileSync(path.join(dir, 'console.lock'), 'utf8'));
+    assert.equal(written.pid, process.pid, 'the lock does not name this console');
+    assert.equal(written.port, 4611);
+  } finally {
+    releaseDataFolder(dir);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test('a second console on one data folder stops and names the console that owns it', { timeout: 90000 }, async (t) => {
   const cwd = tempApp();
   const firstPort = await freePort();

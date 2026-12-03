@@ -269,4 +269,89 @@ test('screen review policy is clamped and only covers actions by default', () =>
   assert.equal(screenReview.shouldReviewStep({ type: 'type' }, settings.maxPerRun, settings), false);
   assert.equal(screenReview.shouldReviewStep({ type: 'type' }, 0, { ...settings, enabled: false }), false);
   assert.equal(screenReview.screenReviewCaption({ name: 'Input “hi”' }), 'Screen check — Input “hi”');
+  assert.equal(
+    screenReview.screenReviewCaption({ name: 'Input “hi”' }, { read: 1, reads: 2 }),
+    'Screen check — Input “hi” (read 1 of 2)',
+    'a retried check names which read each frame is'
+  );
+  assert.equal(
+    screenReview.screenReviewCaption({ name: 'Input “hi”' }, { read: 1, reads: 1 }),
+    'Screen check — Input “hi”',
+    'a single read needs no number'
+  );
+});
+
+test('a plan repaired before the run still sees the validated shortcuts', async () => {
+  const goal = 'Open Chrome, go to YouTube, and play a video';
+  const draft = {
+    steps: [
+      { type: 'launchApp', name: 'Open Chrome', params: { target: 'chrome.exe' }, timeoutMs: 20000 },
+      { type: 'key', name: 'Focus the address bar', params: { keys: ['ctrl+l'], foreground: 'Chrome' }, timeoutMs: 10000 },
+      { type: 'type', name: 'Search YouTube', params: { text: 'diamond lattice', foreground: 'Chrome' }, timeoutMs: 10000 },
+    ],
+  };
+  const repaired = {
+    steps: [
+      { type: 'launchApp', name: 'Open Chrome', params: { target: 'chrome.exe' }, timeoutMs: 20000 },
+      { type: 'key', name: 'Focus the address bar', params: { keys: ['ctrl+l'], foreground: 'Chrome' }, timeoutMs: 10000 },
+      { type: 'type', name: 'Search YouTube', params: { text: 'diamond lattice', foreground: 'Chrome' }, timeoutMs: 10000 },
+      { type: 'wait', name: 'Wait for results', params: { ms: 2000 }, timeoutMs: 5000 },
+      { type: 'clickElement', name: 'Open the first result', params: { name: 'Diamond lattice', window: 'Chrome' }, timeoutMs: 15000 },
+      { type: 'wait', name: 'Wait for the player', params: { ms: 2000 }, timeoutMs: 5000 },
+      { type: 'playMedia', name: 'Play the video', params: { x: 640, y: 400, title: 'YouTube' }, timeoutMs: 20000 },
+      { type: 'verifyScreen', name: 'Confirm playback', params: { question: 'Is a video playing?' }, timeoutMs: 15000 },
+    ],
+  };
+  const bodies = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      bodies.push(JSON.parse(body || '{}'));
+      const answer = bodies.length === 1 ? draft : repaired;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: { content: JSON.stringify(answer) } }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const d = store.db();
+  const before = { ...d.settings };
+  const habits = d.shortcutHabits;
+  d.shortcutHabits = [
+    {
+      id: 'sh_bar',
+      app: 'Chrome',
+      keys: 'ctrl+l',
+      action: 'Focus the address bar',
+      approved: true,
+      enabled: true,
+      replayStatus: 'passed',
+      successes: 4,
+      failures: 0,
+    },
+  ];
+  d.settings.endpoint = `http://127.0.0.1:${port}/api/chat`;
+  d.settings.chatPath = '/api/chat';
+  d.settings.apiStyle = 'ollama';
+  d.settings.gatewayEnabled = false;
+  d.settings.model = 'test-planner';
+  try {
+    const plan = await planner.planSteps(goal, null, { isAppRunning: () => false });
+    assert.equal(bodies.length, 2, 'the draft was sent back for repair');
+    const repairPrompt = JSON.stringify(bodies[1]);
+    assert.match(repairPrompt, /VALIDATED SHORTCUTS/);
+    assert.match(repairPrompt, /Focus the address bar: ctrl\+l/);
+    assert.match(plan.note || '', /repaired/i, 'the corrected plan was the one adopted');
+    const kept = plan.steps.find((step) => step.type === 'key');
+    assert.ok(kept, 'the repaired plan keeps the validated shortcut');
+    // normalizeStep rewrites "ctrl+l" as SendKeys "^l"; either spelling is the same shortcut.
+    assert.match(JSON.stringify(kept.params.keys), /\^l|ctrl\+l/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    Object.assign(d.settings, before);
+    d.shortcutHabits = habits;
+  }
 });

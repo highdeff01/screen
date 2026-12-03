@@ -207,12 +207,14 @@ test('reordering only permutes pending steps after the running one', () => {
       { id: 'e', type: 'note', name: 'Last', status: 'passed' },
     ],
   });
-  const record = repair.reorderPending(entry, ['d']);
+  // The run loop is standing on the first pending step when it reorders.
+  const fromId = entry.steps[2].id;
+  const record = repair.reorderPending(entry, ['d'], { fromId });
   assert.ok(record);
   assert.deepEqual(entry.steps.map((step) => step.id), ['a', 'b', 'd', 'c', 'e']);
   assert.equal(entry.steps[1].status, 'running', 'the running step is untouched');
   assert.equal(entry.steps[4].status, 'passed', 'a finished tail step keeps its slot');
-  assert.equal(repair.reorderPending(entry, ['d']), null, 'an order already in place is not re-applied');
+  assert.equal(repair.reorderPending(entry, ['d'], { fromId }), null, 'an order already in place is not re-applied');
 });
 
 test('the monitor moves a visible later step ahead of a missing one', () => {

@@ -3,6 +3,8 @@
  * mission runner and error analytics.
  */
 
+import { PYTHON_CONSOLE_URL } from './pythonTemplates.js';
+
 export const AUTOMATION_PYTHON_FILES = [
   {
     name: 'knack_export.py',
@@ -11,8 +13,10 @@ export const AUTOMATION_PYTHON_FILES = [
 
 Usage:
     python knack_export.py
-    python knack_export.py --base-url http://127.0.0.1:4317 --out knack-import
+    python knack_export.py --out knack-import
     python knack_export.py --include-mapping
+
+The console address comes from data/console.lock; --base-url only overrides it.
 
 Import the files in this order, matching on the *_id columns:
     1. workflows.csv   2. steps.csv   3. runs.csv   4. sessions.csv   5. events.csv
@@ -32,6 +36,9 @@ def get_json(base, path):
         return json.loads(response.read().decode("utf-8"))
 
 
+${PYTHON_CONSOLE_URL}
+
+
 ORDER = ["workflows", "steps", "runs", "sessions", "events"]
 
 
@@ -48,7 +55,7 @@ def write_csv(path, rows):
 
 def main():
     parser = argparse.ArgumentParser(description="Export Sightline records for Knack import")
-    parser.add_argument("--base-url", default=os.environ.get("SIGHTLINE_URL", "http://127.0.0.1:4317"))
+    parser.add_argument("--base-url", default=console_url())
     parser.add_argument("--out", default="knack-import")
     parser.add_argument("--include-mapping", action="store_true", help="also write knack-mapping.json")
     args = parser.parse_args()
@@ -105,6 +112,10 @@ import sys
 import time
 import urllib.request
 
+
+${PYTHON_CONSOLE_URL}
+
+
 TERMINAL = {"passed", "failed", "cancelled", "needs_review"}
 
 
@@ -122,7 +133,7 @@ def api(base, path, method="GET", body=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Run a Sightline mission from the terminal")
-    parser.add_argument("--base-url", default=os.environ.get("SIGHTLINE_URL", "http://127.0.0.1:4317"))
+    parser.add_argument("--base-url", default=console_url())
     parser.add_argument("--workflow", help="workflow id (see /api/state)")
     parser.add_argument("--goal", default="", help="what must be true at the end")
     parser.add_argument("--mode", choices=["dry", "live"], default="dry")
@@ -203,7 +214,9 @@ if __name__ == "__main__":
 
 Usage:
     python error_analytics.py
-    python error_analytics.py --base-url http://127.0.0.1:4317 --json report.json
+    python error_analytics.py --json report.json
+
+The console address comes from data/console.lock; --base-url only overrides it.
 """
 
 import argparse
@@ -214,6 +227,9 @@ import urllib.request
 from collections import Counter, defaultdict
 
 
+${PYTHON_CONSOLE_URL}
+
+
 def get_json(base, path):
     with urllib.request.urlopen(base + path, timeout=30) as response:
         return json.loads(response.read().decode("utf-8"))
@@ -221,7 +237,7 @@ def get_json(base, path):
 
 def main():
     parser = argparse.ArgumentParser(description="Retry and failure analytics for Sightline")
-    parser.add_argument("--base-url", default=os.environ.get("SIGHTLINE_URL", "http://127.0.0.1:4317"))
+    parser.add_argument("--base-url", default=console_url())
     parser.add_argument("--json", dest="json_path", help="write the raw report to this file")
     args = parser.parse_args()
 
@@ -322,6 +338,10 @@ import time
 import urllib.error
 import urllib.request
 
+
+${PYTHON_CONSOLE_URL}
+
+
 TERMINAL = {"passed", "cancelled"}
 
 
@@ -414,7 +434,7 @@ def supervisor_loop(base, workflow_id, goal, mode="dry", attempts=2, rounds=3, c
 
 def main():
     parser = argparse.ArgumentParser(description="Compact supervisor loop for a multi-agent mission")
-    parser.add_argument("--base-url", default=os.environ.get("SIGHTLINE_URL", "http://127.0.0.1:4317"))
+    parser.add_argument("--base-url", default=console_url())
     parser.add_argument("--workflow", required=True)
     parser.add_argument("--goal", default="Complete the workflow and verify the result")
     parser.add_argument("--mode", choices=["dry", "live"], default="dry")
@@ -446,7 +466,9 @@ if __name__ == "__main__":
 
 Usage:
     python server_probe.py
-    python server_probe.py --base-url http://127.0.0.1:4317 --json
+    python server_probe.py --json
+
+The console address comes from data/console.lock; --base-url only overrides it.
 """
 
 import argparse
@@ -457,6 +479,9 @@ import urllib.error
 import urllib.request
 
 
+${PYTHON_CONSOLE_URL}
+
+
 def get(base, path, timeout=15):
     with urllib.request.urlopen(base + path, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
@@ -464,7 +489,7 @@ def get(base, path, timeout=15):
 
 def main():
     parser = argparse.ArgumentParser(description="Probe Sightline server connections")
-    parser.add_argument("--base-url", default=os.environ.get("SIGHTLINE_URL", "http://127.0.0.1:4317"))
+    parser.add_argument("--base-url", default=console_url())
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     base = args.base_url.rstrip("/")

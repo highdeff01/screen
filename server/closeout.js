@@ -120,8 +120,10 @@ function screenState(run) {
 /**
  * The closeout a view should show. A prediction recorded before the screen
  * review existed carries no screenReview, so a mismatch recorded on the run
- * since then would stay invisible in the closeout box. Fill it in from the run
- * itself — once, so the confidence is not lowered on every read.
+ * since then would stay invisible in the closeout box. Return it filled in
+ * from the run itself — as a copy, because this is a render path and a view
+ * must never write: only recordCloseout stores the field, when it records an
+ * actual closeout.
  */
 export function closeoutFor(run) {
   const stored = run?.closeout;
@@ -137,9 +139,7 @@ export function closeoutFor(run) {
     ];
     filled.confidence = Math.round(Math.max(0, Number(stored.confidence || 0) - 0.2) * 100) / 100;
   }
-  run.closeout = filled;
-  persist();
-  return run.closeout;
+  return filled;
 }
 
 export function predictCloseout(run, options = {}) {

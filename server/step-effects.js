@@ -256,17 +256,37 @@ function keysOf(step) {
     .filter(Boolean);
 }
 
-export function performsStepAction(step, steps = []) {
+/**
+ * Does the focused control prove that an activation key lands on the control
+ * this step names? Enter and Space activate *the focused control* and nothing
+ * else: with a form in front, Enter submits that form, which is not a click on
+ * “Save”. Only a caret already sitting in the named control (same window, same
+ * label) makes the key press the click. Returns the reason, or ''.
+ */
+export function activationLandsOnControl({ step, focused = null } = {}) {
+  if (!focused || focused.found === false) return '';
+  const params = step?.params || {};
+  const label = norm(params.name ?? params.text ?? params.value);
+  const control = norm(focused.name);
+  if (!label || !control || !(control.includes(label) || label.includes(control))) return '';
+  const window = norm(params.window || params.title || params.foreground || '');
+  const shown = norm(focused.window);
+  if (window && shown && !(shown.includes(window) || window.includes(shown))) return '';
+  return `the focused control is “${String(focused.name || '').trim().slice(0, 60)}”`;
+}
+
+export function performsStepAction(step, steps = [], { focused = null } = {}) {
   const type = String(step?.type || '');
   const list = (steps || []).filter(Boolean);
   if (!type || !list.length) return false;
   const has = (...types) => list.some((entry) => types.includes(String(entry.type || '')));
   if (CLICK_ACTIONS.has(type)) {
-    // Enter or Space on the focused control activates it; Escape and Tab do not.
-    return (
-      has('clickElement', 'click', 'doubleClick', 'rightClick') ||
-      list.some((entry) => String(entry.type) === 'key' && keysOf(entry).some((key) => ACTIVATION_KEYS.test(key)))
-    );
+    // A click is replaced by a click. Enter or Space is only the click when the
+    // named control already holds the caret; otherwise the keys prepare the
+    // screen and the click itself still has to land.
+    if (has('clickElement', 'click', 'doubleClick', 'rightClick')) return true;
+    if (!activationLandsOnControl({ step, focused })) return false;
+    return list.some((entry) => String(entry.type) === 'key' && keysOf(entry).some((key) => ACTIVATION_KEYS.test(key)));
   }
   if (type === 'home') return has('home', 'clickElement', 'click');
   if (type === 'type') return has('type', 'clipboard');

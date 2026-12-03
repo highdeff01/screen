@@ -3,7 +3,8 @@
  *
  * One model call per irreparable step. It sees the full plan state, the exact
  * failure, enabled-agent advice, saved notes, successful methods from earlier
- * runs and durable lessons. It returns either a verified replacement sequence
+ * runs, durable lessons and the approved, replay-verified shortcuts for the
+ * app. It returns either a verified replacement sequence
  * for the failed step or a rewritten remainder of the plan. The engine executes
  * every returned step through the same window/effect/screen checks as a normal
  * step, so model output cannot claim success by itself.
@@ -18,10 +19,12 @@ import { catalogEntry } from './app-install.js';
 import { platformMethodGuidance, strategyBrief } from './strategy.js';
 import { matchAppHint } from './app-launch-hints.js';
 import { liveControl } from './platform.js';
+import { eligibleShortcuts, shortcutBrief } from './shortcuts.js';
 
 const MAX_REPAIR_STEPS = 6;
 const MAX_REMAINING_STEPS = 12;
 const MAX_LESSONS = 80;
+const MAX_SHORTCUTS = 4;
 
 const INPUT_TYPES = new Set([
   'type',
@@ -181,6 +184,24 @@ function defaultGuard(run, step, workflow) {
     if (checks.length) return checks[0].title || checks[0].process || checks[0].label;
   }
   return '';
+}
+
+/**
+ * The approved, replay-verified shortcut habits this repair may reuse. Scoped
+ * to the app the goal names, or to the failed step's own window guard when the
+ * goal names none; with neither there is no safe scope, so nothing is offered.
+ */
+export function validatedShortcuts({ app = '', process = '', guard = '', limit = MAX_SHORTCUTS } = {}) {
+  const name = String(app || guard || '').trim();
+  if (!name) return [];
+  try {
+    return eligibleShortcuts(limit, { app: name, process: String(process || '').trim() });
+  } catch (err) {
+    // A broken shortcut store must not cost the run its repair, but it must not
+    // look like "no shortcuts" either.
+    console.warn(`[replan] Shortcut lookup failed: ${err.message}`);
+    return [];
+  }
 }
 
 function sanitizeStep(step, guard, { failedStep = null, fallbackApp = null, goal = '' } = {}) {
@@ -343,6 +364,11 @@ export async function agentReplan({
   const failedIndex = index >= 0 ? index : run.steps.indexOf(step);
   const guard = defaultGuard(run, step, workflow);
   const fallbackApp = appFromGoal(goal);
+  const stepApp = String(step?.params?.process || step?.params?.foreground || step?.params?.window || guard || '').trim();
+  const shortcuts = fallbackApp
+    ? validatedShortcuts({ app: fallbackApp.name, process: fallbackApp.process })
+    : validatedShortcuts({ guard: stepApp });
+  const shortcutLabel = fallbackApp ? fallbackApp.name : stepApp;
   const notes = relevantNotes(database, { goal, step, limit: 3 });
   const methods = relevantMethods(database, { step, limit: 4 });
   const lessons = relevantLessons(database, { goal, limit: 4 });
@@ -397,11 +423,15 @@ ${methods.length ? methods.map((method) => `- ${method.step}: ${method.method} (
 DURABLE LESSONS:
 ${lessons.length ? lessons.map((lesson) => `- ${lesson}`).join('\n') : '(none matched)'}
 
+VALIDATED SHORTCUTS FOR ${shortcutLabel || 'this goal'} (approved and replay-verified in a live test — reuse one only when it performs the failed action in this app; otherwise use mouse/visible controls):
+${shortcutBrief(shortcuts, shortcutLabel)}
+
 TASK:
 First compare the screen with what the failed step was trying to produce. If the desktop already shows that state — a Save/Open/install dialog, the app window, the requested page — repair by continuing from it (type into the open dialog, click its own Next/Save/Finish, focus the existing window) instead of restarting the flow, relaunching the app or opening another download. Set params.preview:true on a critical click so the screen is read before it, and params.humanize:true when the pointer must pass over a menu.
 Diagnose why this failed and choose the fastest reliable fix using only methods supported by the reported platform and backend. Do not claim web access. Do not repeat the failed action unchanged.
 If the failed step is a windowAction (minimize, maximize, restore), the repair must contain that same action on the same window; opening a different app is not a fix.
 Use only the app the goal names; never substitute another app. Keep the repair to the fewest steps that perform the failed action and prove it.
+When a validated shortcut above performs the failed action in the same app, prefer it over another click or OCR attempt: give the key step params.foreground (the shortcut's window title when one is listed, otherwise the app's window) and keep a step that proves the result. When no validated shortcut matches, keep using mouse and visible controls.
 Continue from the furthest step that already passed and from the current screen; do not rebuild phases that worked. If the failure is a blocker — an error or confirmation dialog, an installer window, a download page, a loader — deal with that blocker (dismiss it, click its own Next/Finish/Cancel, or act inside it) and then retry only the failed step.
 If the failed step is a playback check, read the error: "never started" (progress at 0:00, play overlay) means start the media from the player's own control or reopen the same file once; "paused" or "buffering" means resume and wait; "finished" means the video already played, so verify the end state instead of replaying it. A video that demonstrably played to its end is a success, not a failure.
 When the remaining steps are still valid, return them as remainingSteps so the run continues instead of failing the whole workflow.

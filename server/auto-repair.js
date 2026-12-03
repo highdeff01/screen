@@ -255,10 +255,7 @@ export function reorderPending(run, desiredIds = [], { fromId = null } = {}) {
   // `fromId` anchors the permutation at the step that is about to run, so the
   // move lands in the slot the loop is standing on instead of one it has already
   // passed (which would drop the moved step entirely).
-  const anchorIndex = fromId ? steps.findIndex((step) => step.id === fromId) : -1;
-  const currentIndex = run.currentStepId ? steps.findIndex((step) => step.id === run.currentStepId) : -1;
-  const tailStart =
-    anchorIndex >= 0 ? anchorIndex : currentIndex >= 0 ? currentIndex + 1 : steps.findIndex((step) => step.status === 'pending');
+  const tailStart = steps.findIndex((step) => step.id === fromId);
   if (tailStart < 0) return null;
   const tail = steps.slice(tailStart);
   const pending = tail.filter((step) => step.status === 'pending');
@@ -354,7 +351,7 @@ export function reorderCandidates(run, step) {
  * and carry no skip rule of their own, never across a lifecycle step, at most
  * two moves per run, and a read budget per run. Nothing here types or clicks.
  */
-export async function reorderBeforeStep(run, step, { read = null, log = null } = {}) {
+export async function reorderBeforeStep(run, step, { read = null, log } = {}) {
   if (!run || !step || run.dryRun || run.shadow) return null;
   const candidates = reorderCandidates(run, step);
   if (candidates.length < 2) return null;

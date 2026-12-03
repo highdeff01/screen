@@ -10,6 +10,7 @@ process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const agent = await load('server/agent-replan.js');
 const planner = await load('server/planner.js');
+const shortcuts = await load('server/shortcuts.js');
 const store = await load('server/store.js');
 const engine = await load('server/engine.js');
 
@@ -613,4 +614,95 @@ test('an AI expect check that names another app is retargeted to the goal app', 
   assert.equal(result.steps[2].params.value, 'Example Domain');
   // A non-app check keeps its text.
   assert.equal(result.steps[3].params.value, 'Calculator');
+});
+
+const saveStep = () => ({ id: 's1', type: 'clickElement', name: 'Save the note', params: { name: 'Save', window: 'Notepad' } });
+
+const shortcutHabit = (overrides = {}) => ({
+  id: 'sh_default',
+  app: 'Notepad',
+  keys: 'ctrl+s',
+  action: 'Save the note',
+  approved: true,
+  enabled: true,
+  replayStatus: 'passed',
+  successes: 4,
+  failures: 0,
+  ...overrides,
+});
+
+async function promptForRepair({ step = saveStep(), workflow = { name: 'Ask an app', steps: [] } } = {}) {
+  let promptSeen = '';
+  await agent.agentReplan({
+    run: runFor(step),
+    workflow,
+    step,
+    index: 1,
+    error: 'control not found',
+    failure: { category: 'assertion_failed' },
+    database: fakeDb(),
+    ask: async ({ prompt }) => {
+      promptSeen = prompt;
+      return JSON.stringify({ diagnosis: 'x', steps: [] });
+    },
+  });
+  return promptSeen;
+}
+
+test('the repair prompt offers only approved, replay-verified shortcuts for the app', async () => {
+  const d = store.db();
+  d.shortcutHabits = [
+    shortcutHabit({ preconditions: { windowTitle: 'Untitled - Notepad' } }),
+    shortcutHabit({ id: 'sh_copy', app: 'Calculator', keys: 'ctrl+c', action: 'Copy the total' }),
+    shortcutHabit({ id: 'sh_pending', keys: 'ctrl+p', action: 'Print the note', replayStatus: 'pending' }),
+    shortcutHabit({ id: 'sh_unapproved', keys: 'ctrl+a', action: 'Select all', approved: false }),
+  ];
+  const prompt = await promptForRepair();
+  assert.match(prompt, /VALIDATED SHORTCUTS FOR Notepad/);
+  assert.match(prompt, /Save the note: ctrl\+s/);
+  assert.match(prompt, /only when the focused window contains "Untitled - Notepad"/);
+  assert.doesNotMatch(prompt, /Copy the total/);
+  assert.doesNotMatch(prompt, /Print the note/);
+  assert.doesNotMatch(prompt, /Select all/);
+  assert.match(prompt, /mouse\/visible controls/);
+  d.shortcutHabits = [];
+});
+
+test('the goal app scopes the repair shortcuts, not another app in the run', async () => {
+  const d = store.db();
+  d.shortcutHabits = [shortcutHabit()];
+  const prompt = await promptForRepair({ workflow: goalPaint() });
+  assert.match(prompt, /VALIDATED SHORTCUTS FOR Paint/);
+  assert.match(prompt, /None for Paint\. Use mouse\/visible controls; do not invent shortcuts from another app\./);
+  assert.doesNotMatch(prompt, /Save the note: ctrl\+s/);
+  d.shortcutHabits = [];
+});
+
+test('a repair with no matching shortcut keeps visible controls as the default', async () => {
+  const d = store.db();
+  d.shortcutHabits = [shortcutHabit({ id: 'sh_copy2', app: 'Calculator', keys: 'ctrl+c', action: 'Copy the total' })];
+  const prompt = await promptForRepair();
+  assert.match(prompt, /None for Notepad\. Use mouse\/visible controls; do not invent shortcuts from another app\./);
+  assert.doesNotMatch(prompt, /Copy the total/);
+  d.shortcutHabits = [];
+});
+
+test('an executable-style guard still matches the app shortcut', async () => {
+  const d = store.db();
+  d.shortcutHabits = [shortcutHabit()];
+  const prompt = await promptForRepair({
+    step: { id: 's1', type: 'clickElement', name: 'Save the note', params: { name: 'Save', window: 'notepad.exe' } },
+  });
+  assert.match(prompt, /Save the note: ctrl\+s/);
+  d.shortcutHabits = [];
+});
+
+test('the shared shortcut section is what both prompts print', () => {
+  assert.equal(shortcuts.shortcutBrief([], 'Notepad'), 'None for Notepad. Use mouse/visible controls; do not invent shortcuts from another app.');
+  assert.equal(
+    shortcuts.shortcutBrief([
+      shortcutHabit({ confidence: 80, preconditions: { windowTitle: 'Untitled - Notepad' } }),
+    ]),
+    '- Notepad / Save the note: ctrl+s (80% confidence, 4 success, 0 failure; only when the focused window contains "Untitled - Notepad")'
+  );
 });

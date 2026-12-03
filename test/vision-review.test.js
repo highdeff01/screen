@@ -190,6 +190,10 @@ test('a new frame triggers one review, and the gap defers the next', async () =>
     await h.feed(makePng(WIDTH, HEIGHT, flat(20, 22, 28)));
     h.reviewer.start();
     await waitFor(() => calls.length === 1);
+    // The gap is measured from when the call settles, so wait for it before the
+    // clock moves: a frame fed mid-call is refused by the in-flight rule instead
+    // of being deferred, which is a different fact and a race in the test.
+    await waitFor(() => h.reviewer.state().busy === false);
 
     clockValue += 1000;
     await h.feed(makePng(WIDTH, HEIGHT, (x) => (x > WIDTH / 2 ? [200, 40, 40] : [20, 22, 28])));
@@ -200,10 +204,147 @@ test('a new frame triggers one review, and the gap defers the next', async () =>
 
     clockValue += 5000;
     await h.feed(makePng(WIDTH, HEIGHT, (x, y) => (y > HEIGHT / 2 ? [30, 160, 60] : [20, 22, 28])));
-    await waitFor(() => calls.length === 2);
+    // The review is counted when it finishes, not when the call is entered.
+    await waitFor(() => h.reviewer.state().calls === 2);
     assert.equal(h.reviewer.state().calls, 2);
     assert.equal(h.reviewer.state().lastReview.seq, 3);
   } finally {
     h.cleanup();
   }
+});
+
+test('the newest frame that changed during a call is read when it settles', async () => {
+  let release;
+  const calls = [];
+  const ask = async (messages, options) => {
+    calls.push({ messages, options });
+    if (calls.length === 1) {
+      return new Promise((resolve) => {
+        release = () => resolve({ ok: true, content: '{"labels":[],"summary":"first frame","next":""}' });
+      });
+    }
+    return { ok: true, content: '{"labels":[],"summary":"newest frame","next":""}' };
+  };
+  const h = harness(ask);
+  try {
+    const first = makePng(WIDTH, HEIGHT, flat(20, 22, 28));
+    const second = makePng(WIDTH, HEIGHT, (x) => (x > WIDTH / 2 ? [200, 40, 40] : [20, 22, 28]));
+    const third = makePng(WIDTH, HEIGHT, (x, y) => (y > HEIGHT / 2 ? [30, 160, 60] : [20, 22, 28]));
+    await h.feed(first);
+    h.reviewer.start();
+    await waitFor(() => calls.length === 1 && typeof release === 'function');
+
+    // Both arrive while the first call is still in flight.
+    await h.feed(second);
+    await h.feed(third);
+    assert.equal(calls.length, 1, 'a frame that changes mid-call does not join the call in flight');
+    assert.ok(h.reviewer.state().busy, 'the first review is still running');
+
+    release();
+    await waitFor(() => h.reviewer.state().calls === 2);
+    assert.equal(h.reviewer.state().lastReview.seq, 3, 'the newest changed frame is the one read next');
+    assert.match(String(calls[1].messages.at(-1).content), /Frame #3/, 'the trailing read is told which frame it is');
+    assert.equal(calls[1].options.images.at(-1), third.toString('base64'), 'and it is the newest frame, not the first or second');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('a failed call does not chase the frames that changed during it', async () => {
+  let release;
+  const calls = [];
+  const ask = async () => {
+    calls.push(1);
+    if (calls.length === 1) return new Promise((resolve) => { release = () => resolve({ ok: false, error: 'Endpoint 500: no model' }); });
+    return { ok: true, content: '{"labels":[],"summary":"read","next":""}' };
+  };
+  const h = harness(ask);
+  try {
+    await h.feed(makePng(WIDTH, HEIGHT, flat(20, 22, 28)));
+    h.reviewer.start();
+    await waitFor(() => calls.length === 1 && typeof release === 'function');
+    await h.feed(makePng(WIDTH, HEIGHT, (x) => (x > WIDTH / 2 ? [200, 40, 40] : [20, 22, 28])));
+    release();
+    await waitFor(() => h.reviewer.state().busy === false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(calls.length, 1, 'a refusing endpoint is not asked again for a frame that changed during its failure');
+    assert.equal(h.reviewer.state().errors, 1);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('a review sends the previous frame beside the current one and says which is which', async () => {
+  const calls = [];
+  const ask = async (messages, options) => {
+    calls.push({ messages, options });
+    return { ok: true, content: '{"labels":[],"summary":"the dialog opened","next":""}' };
+  };
+  const h = harness(ask);
+  try {
+    const firstFrame = makePng(WIDTH, HEIGHT, flat(20, 22, 28));
+    const secondFrame = makePng(WIDTH, HEIGHT, (x) => (x > WIDTH / 2 ? [200, 40, 40] : [20, 22, 28]));
+    await h.feed(firstFrame);
+    await h.reviewer.reviewNow();
+    await h.feed(secondFrame);
+    await h.reviewer.reviewNow();
+
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].options.images.length, 1, 'the first frame has no earlier frame to pair with');
+    assert.equal(calls[1].options.images.length, 2, 'the previous frame is sent with the current one');
+    assert.equal(calls[1].options.images[0], firstFrame.toString('base64'), 'the previous frame is the first image');
+    assert.equal(calls[1].options.images[1], secondFrame.toString('base64'), 'the current frame is the second image');
+    const prompt = String(calls[1].messages.at(-1).content);
+    assert.match(prompt, /The first image is frame #1, the frame before this one/);
+    assert.match(prompt, /the second image is frame #2, the one to label/);
+    assert.match(String(calls[1].messages[0].content), /one or two screenshots/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('an endpoint that refuses two images still reads the current frame', async () => {
+  const calls = [];
+  const ask = async (messages, options) => {
+    calls.push({ messages, options });
+    if (options.images.length > 1) return { ok: false, error: 'only one image per request' };
+    return { ok: true, content: '{"labels":[],"summary":"one frame read","next":""}' };
+  };
+  const h = harness(ask);
+  try {
+    await h.feed(makePng(WIDTH, HEIGHT, flat(20, 22, 28)));
+    await h.reviewer.reviewNow();
+    const secondFrame = makePng(WIDTH, HEIGHT, (x) => (x > WIDTH / 2 ? [200, 40, 40] : [20, 22, 28]));
+    await h.feed(secondFrame);
+    const entry = await h.reviewer.reviewNow();
+
+    assert.equal(entry.summary, 'one frame read', 'the reading survives the refused pair');
+    assert.equal(calls.length, 3, 'the pair was tried once and then the single frame');
+    assert.equal(calls[1].options.images.length, 2);
+    assert.equal(calls[2].options.images.length, 1, 'the retry sends the current frame alone');
+    assert.equal(calls[2].options.images[0], secondFrame.toString('base64'), 'and it is the frame being read');
+    assert.doesNotMatch(String(calls[2].messages.at(-1).content), /The first image is frame/, 'the pair line is dropped too');
+    assert.match(String(calls[1].messages.at(-1).content), /The first image is frame #1/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('the review prompt carries the last readings without repeating the frame being read', () => {
+  const [, user] = reviewPrompt({
+    frame: { seq: 5, changedPct: 4 },
+    readings: [
+      { seq: 5, summary: 'the same frame again' },
+      { seq: 4, summary: 'a dialog was open' },
+      { seq: 3, summary: 'a menu was open' },
+      { seq: 2, summary: 'a toolbar was open' },
+      { seq: 1, summary: 'an older screen' },
+    ],
+  });
+  assert.match(
+    user.content,
+    /Earlier readings — frame #4: a dialog was open; frame #3: a menu was open; frame #2: a toolbar was open\./
+  );
+  assert.doesNotMatch(user.content, /the same frame again/, 'the frame being read is not repeated as history');
+  assert.doesNotMatch(user.content, /an older screen/, 'the last three readings are the recent few');
 });
