@@ -208,14 +208,29 @@ test('a lost console server warns once instead of on every poll', async () => {
   assert.deepEqual(toasts.map((entry) => entry.message), ['Failed to fetch']);
   assert.equal(engine.textContent, 'console offline · retrying');
   assert.equal(engine.previousElementSibling.className, 'dot bad');
-  assert.equal(rendering, 0, 'the poll does not repaint while the server is away');
+  // With no state yet the page would sit on "Connecting…" forever, so the first
+  // failure paints the down state once; the poll after it stays quiet.
+  assert.equal(rendering, 1, 'the first failure replaces "Connecting…" with the down state');
+  assert.equal(ui.offlineError, 'Failed to fetch');
 
   offline = false;
   await vm.runInNewContext('(async () => { await refresh(); })()', context);
   assert.deepEqual(toasts.map((entry) => entry.message), ['Failed to fetch', 'Reconnected to the console server.']);
   assert.equal(reached, 1, 'the rail label is repainted on reconnect');
-  assert.equal(rendering, 1);
+  // One paint on the way down, one when the poll gets through again: the poll
+  // does not repeat the down state while it stays down.
+  assert.equal(rendering, 2, 'the reconnect paints the state it could not show while away');
   assert.equal(ui.offline, false);
+  assert.equal(ui.offlineError, '');
+
+  // Once there is state, a lost server must not repaint: the poll runs every
+  // couple of seconds and rebuilding the view under the pointer is what made
+  // the page drift.
+  offline = true;
+  await vm.runInNewContext('(async () => { await refresh(); })()', context);
+  await vm.runInNewContext('(async () => { await refresh(); })()', context);
+  assert.equal(rendering, 2, 'a poll that loses the server again leaves the painted view alone');
+  assert.deepEqual(toasts.map((entry) => entry.message), ['Failed to fetch', 'Reconnected to the console server.', 'Failed to fetch']);
 });
 
 test('in-memory status of a running job still reaches its view', async () => {

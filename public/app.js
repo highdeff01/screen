@@ -849,7 +849,11 @@ let lastViewHtml = null;
 
 function render() {
   if (!ui.data) {
-    $('#view').innerHTML = '<div class="empty"><strong>Connecting…</strong>Loading console state.</div>';
+    // A console that is not running refuses the poll immediately. Saying so is
+    // the honest state; "Connecting…" forever looks like a load that will end.
+    $('#view').innerHTML = ui.offline
+      ? `<div class="empty"><strong>Console server is down.</strong>${esc(ui.offlineError || 'The page could not reach the console.')}<div class="row" style="margin-top:12px"><button class="btn" data-act="refresh">Try again</button></div><p class="muted small" style="margin-top:10px">Start it with <code>npm run dev</code> in the project folder. This page keeps checking and reconnects on its own.</p></div>`
+      : '<div class="empty"><strong>Connecting…</strong>Loading console state.</div>';
     return;
   }
   const previous = lastRenderState;
@@ -7263,9 +7267,10 @@ async function refresh(options = {}) {
     // The poll runs every couple of seconds. Toasting each failure buried the
     // page in identical errors and hid the first one, so say it once and stay
     // quiet until the console answers again.
+    ui.offlineError = res.error || 'Could not reach the console server';
     if (!ui.offline) {
       ui.offline = true;
-      toast(res.error || 'Could not reach the console server', 'error');
+      toast(ui.offlineError, 'error');
       // The toast fades in a few seconds; the rail keeps saying why the page
       // has stopped moving until the console answers again.
       const engine = $('#engine-label');
@@ -7275,10 +7280,14 @@ async function refresh(options = {}) {
         if (dot) dot.className = 'dot bad';
       }
     }
+    // With no state yet, the view still says "Connecting…"; replace it with the
+    // down state so the page says what is wrong instead of spinning forever.
+    if (!ui.data) render();
     return;
   }
   if (ui.offline) {
     ui.offline = false;
+    ui.offlineError = '';
     toast('Reconnected to the console server.', 'ok');
     renderHeader();
   }
