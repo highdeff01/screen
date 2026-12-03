@@ -298,7 +298,19 @@ function appMethod(step) {
   return 'foreground interaction';
 }
 
-async function refreshApp(run, step, { status = null } = {}) {
+/**
+ * The window in front, read the way this run reads the desktop. A run driven by
+ * a probe (a test adapter, or any caller that brings its own desktop reads) has
+ * no real desktop to touch: asking the machine instead starts a PowerShell
+ * process mid-run, which is slow enough to park a step and wrong for a test.
+ * Only a live run with no probe reads the real foreground.
+ */
+async function readForegroundFor(run, probe = null) {
+  if (probe) return probe.readForegroundWindow ? probe.readForegroundWindow() : null;
+  return readForegroundWindow();
+}
+
+async function refreshApp(run, step, { status = null, probe = null } = {}) {
   const presenter = ensurePresenter(run);
   // Once a repair switches the app the run really drives, later steps still
   // carry the old window title. Keep describing the app that actually ran
@@ -327,7 +339,10 @@ async function refreshApp(run, step, { status = null } = {}) {
       : 'Simulated run; no desktop window is read.';
     return presenter.app;
   }
-  const actual = await readForegroundWindow();
+  const actual = await readForegroundFor(run, probe);
+  // A run with its own reads that offers none has no window to describe; the
+  // presenter keeps what it already knows instead of reporting a false failure.
+  if (actual === null) return presenter.app;
   if (actual?.error) {
     presenter.app.status = 'failed';
     presenter.app.detail = `Could not read the foreground window: ${actual.error}`;
@@ -446,7 +461,7 @@ function reviewAgents(run, workflow, step, { error = '' } = {}) {
  * `repairedFrom`, while the presenter, its fallbacks and the final verifier
  * describe the app that actually ran.
  */
-export async function presenterAdoptApp(run, workflow, { steps = [], method = '', step = null } = {}) {
+export async function presenterAdoptApp(run, workflow, { steps = [], method = '', step = null, probe = null } = {}) {
   const presenter = ensurePresenter(run, workflow);
   const next = effectiveAppFromSteps(steps);
   if (!next) return null;
@@ -455,7 +470,7 @@ export async function presenterAdoptApp(run, workflow, { steps = [], method = ''
   let actual = null;
   if (!run.dryRun) {
     try {
-      actual = await readForegroundWindow();
+      actual = await readForegroundFor(run, probe);
     } catch {
       actual = null;
     }
@@ -504,7 +519,7 @@ export async function presenterAdoptApp(run, workflow, { steps = [], method = ''
   return presenter.app;
 }
 
-export async function presenterStart(run, workflow) {
+export async function presenterStart(run, workflow, { probe = null } = {}) {
   const presenter = ensurePresenter(run, workflow);
   presenter.active = true;
   presenter.startedAt = presenter.startedAt || now();
@@ -512,20 +527,20 @@ export async function presenterStart(run, workflow) {
   presenter.ai = { status: 'thinking', action: null, detail: 'Reading the workflow and preparing the first step.', reason: workflow?.description || '', at: now() };
   timeline(run, 'system', 'intent', `Presenter started for “${presenter.workflowName}”. Goal: ${presenter.goal}`);
   timeline(run, 'ai', 'decision', 'Plan loaded. The presenter will announce the app, method, action and verification for each step.');
-  await refreshApp(run, workflow?.steps?.[0] || null);
+  await refreshApp(run, workflow?.steps?.[0] || null, { probe });
   if (presenter.app.status !== 'open') observe(run, 'info', `App is not confirmed yet: ${presenter.app.detail}`);
   else observe(run, 'info', `App available: ${presenter.app.title || presenter.app.process}.`);
   persist();
   return presenter;
 }
 
-export async function presenterBeginStep(run, workflow, step) {
+export async function presenterBeginStep(run, workflow, step, { probe = null } = {}) {
   const presenter = ensurePresenter(run, workflow);
   const index = (run.steps || []).findIndex((entry) => entry.id === step.id);
   presenter.current = { index, id: step.id, name: step.name, type: step.type, status: 'running', reason: stepReason(step, workflow) };
   presenter.ai = { status: 'acting', action: step.type, detail: step.name, reason: stepReason(step, workflow), at: now() };
   timeline(run, 'ai', 'action', `Acting: ${step.name} (${step.type}). Why: ${stepReason(step, workflow)}`, { stepId: step.id });
-  await refreshApp(run, step);
+  await refreshApp(run, step, { probe });
   const mismatch = !run.dryRun && presenter.app.target && presenter.app.status !== 'open';
   if (mismatch) observe(run, 'warn', `This is not there yet: expected ${presenter.app.target}, foreground is ${presenter.app.title || presenter.app.process || 'unknown'}.`, { stepId: step.id });
   else observe(run, 'info', `App is available: ${presenter.app.title || presenter.app.process || 'foreground window'}.`, { stepId: step.id });
@@ -537,13 +552,13 @@ export async function presenterBeginStep(run, workflow, step) {
   return presenter;
 }
 
-export async function presenterAfterStep(run, workflow, step, { ok = true } = {}) {
+export async function presenterAfterStep(run, workflow, step, { ok = true, probe = null } = {}) {
   const presenter = ensurePresenter(run, workflow);
   const waitMs = run.dryRun ? 0 : Math.max(0, Math.min(10000, Number(db().settings.presenterSettleMs ?? 2000)));
   presenter.ai = { status: 'verifying', action: step.type, detail: `Waiting ${waitMs}ms, then checking the app/window state.`, reason: 'Do not declare the step done before the UI has time to respond.', at: now() };
   timeline(run, 'ai', 'verification', `Verifying “${step.name}” after a ${waitMs}ms settle window.`, { stepId: step.id });
   if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
-  await refreshApp(run, step, { status: ok ? 'in_progress' : 'failed' });
+  await refreshApp(run, step, { status: ok ? 'in_progress' : 'failed', probe });
   recordPosition(run, workflow, step, { ok });
   const pointer = pointForStep(step);
   if (pointer) presenter.pointer = { x: pointer.x, y: pointer.y, at: now(), stepId: step.id };
@@ -560,7 +575,7 @@ export async function presenterAfterStep(run, workflow, step, { ok = true } = {}
   return presenter;
 }
 
-export async function presenterFailStep(run, workflow, step, error) {
+export async function presenterFailStep(run, workflow, step, error, { probe = null } = {}) {
   const presenter = ensurePresenter(run, workflow);
   const text = String(error || 'Step failed');
   presenter.ai = { status: 'failed', action: step?.type || null, detail: text, reason: stepReason(step, workflow), at: now() };

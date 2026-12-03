@@ -2998,7 +2998,7 @@ async function executeRun(runId) {
     }
   }
   try {
-    await presenterStart(run, workflow);
+    await presenterStart(run, workflow, { probe });
   } catch (err) {
     pushLog(run, 'warn', `Presenter start failed: ${err.message}`);
   }
@@ -3295,7 +3295,7 @@ async function executeRun(runId) {
       // it so the presenter, fallbacks, continuation and final check describe
       // the app that actually ran (for example Calculator, not the missing window).
       try {
-        await presenterAdoptApp(run, workflow, { steps: candidate.steps, method: candidate.method, step });
+        await presenterAdoptApp(run, workflow, { steps: candidate.steps, method: candidate.method, step, probe });
       } catch (err) {
         pushLog(run, 'warn', `Presenter could not adopt the repaired app: ${err.message}`, step.id);
       }
@@ -3640,7 +3640,7 @@ async function executeRun(runId) {
       }
     }
     try {
-      await presenterBeginStep(run, workflow, step);
+      await presenterBeginStep(run, workflow, step, { probe });
     } catch (err) {
       pushLog(run, 'warn', `Presenter step start failed: ${err.message}`, step.id);
     }
@@ -4057,7 +4057,7 @@ async function executeRun(runId) {
         step.evidenceIds.push(evidence.id);
       }
       try {
-        await presenterAfterStep(run, workflow, step, { ok: true });
+        await presenterAfterStep(run, workflow, step, { ok: true, probe });
       } catch (err) {
         pushLog(run, 'warn', `Presenter verification failed: ${err.message}`, step.id);
       }
@@ -4097,7 +4097,7 @@ async function executeRun(runId) {
       pushLog(run, 'error', `Step "${step.name}" failed: ${step.error}`, step.id);
       if (run.policy?.captureScreenshot) await captureFailureEvidence(run, step, workflow);
       try {
-        await presenterFailStep(run, workflow, step, step.error);
+        await presenterFailStep(run, workflow, step, step.error, { probe });
       } catch (err) {
         pushLog(run, 'warn', `Presenter failure update failed: ${err.message}`, step.id);
       }

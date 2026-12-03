@@ -78,6 +78,10 @@ function probe({ executeStep }) {
     executeStep: async (step, ctx) =>
       isGuardStep(step) ? { output: 'confirmed', evidence: [] } : executeStep(step, ctx),
     captureScreenSignature: async () => ({ at: new Date().toISOString(), cells: [] }),
+    // The window in front, as this test says it is. Without it the presenter
+    // falls back to reading the machine's real foreground window, which is the
+    // test runner's own desktop and has nothing to do with this workflow.
+    readForegroundWindow: async () => ({ title: 'Getting started - Kiro', process: 'Kiro', hwnd: 0, path: '', version: '' }),
     readFocusedElement: async () => ({
       found: true,
       name: 'text area',
@@ -201,7 +205,7 @@ test('reject caps stop prepared corrections after they keep failing', async () =
   assert.match(JSON.stringify(finished.log || []), /Step thinking stopped|held back/);
 });
 
-test('keep-running continues after an unrepaired failure, up to its cap', async () => {
+test('keep-running continues after an unrepaired failure, up to its cap', { timeout: 120000 }, async () => {
   const d = resetDb({ enabled: true, modelAssist: false, pixels: 0, elements: 0, keepRunning: true, maxStepFailures: 2 });
   const wf = {
     id: 'wf_engine_keep_running',
@@ -225,10 +229,13 @@ test('keep-running continues after an unrepaired failure, up to its cap', async 
   });
   stub.readThinkObservation = async () => null;
 
+  // A live run's own budget: the desktop reads this run makes can be slow on a
+  // busy machine, and a step cut off by the test's timer would report as
+  // "pending" rather than as the failure it is.
   const run = engine.createRun(wf, { dryRun: false, probe: stub, repair: true, aiReplan: false });
   const finished = await settle(run.id);
   assert.equal(finished.steps[1].status, 'failed');
-  assert.equal(finished.steps[2].status, 'passed', 'the later independent step still ran');
+  assert.equal(finished.steps[2].status, 'passed', `the later independent step still ran (run ${finished.status})`);
   assert(Array.isArray(finished.keptRunning) && finished.keptRunning.length === 1);
   assert.equal(finished.status, 'needs_review');
   assert.match(JSON.stringify(finished.log || []), /Keeping the run going/);

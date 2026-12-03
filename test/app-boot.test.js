@@ -188,34 +188,102 @@ test('header renders and clears the relay review badge', () => {
 
 test('a lost console server warns once instead of on every poll', async () => {
   const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const refresh = source.slice(source.indexOf('async function refresh(options = {})'), source.indexOf('async function loadHealth()'));
+  // The app's own render() and refresh(), not stand-ins: the assertions below
+  // read what the page would actually paint. The slice stops at loadHealth()
+  // (the last thing refresh() needs, liveSignature(), is just above it); what
+  // follows redeclares sandbox-level consts and a fresh sandbox per poll would
+  // die with "already been declared".
+  const code = `${source.slice(source.indexOf('function render() {'), source.indexOf('async function loadHealth()')).replace(/\r\n/g, '\n')}\nfunction esc(value) { return String(value == null ? '' : value); }\n`;
+  assert.match(code, /^function render\(\) \{/, 'render() is taken from the app, not stubbed');
+  assert.match(code, /async function refresh\(options = \{\}\) \{/, 'refresh() is taken from the app, not stubbed');
+
+  // The sandbox gets the test's own `ui` and a `$` that answers from two
+  // stand-in elements, so the state refresh() sets is the state asserted on.
+  // Only the network and the toast are stubbed, which is what lets this test
+  // say exactly which request failed and count how often the page complained.
   const toasts = [];
-  let rendering = 0;
   let reached = 0;
-  let offline = true;
   const engine = { textContent: '', previousElementSibling: { className: '' } };
+  const view = { innerHTML: '' };
   const ui = { view: 'builder', data: null, rev: null };
-  const context = {
-    ui,
-    api: async () => (offline ? { ok: false, error: 'Failed to fetch' } : { ok: true, rev: 1, counts: {} }),
-    toast: (message, kind) => toasts.push({ message, kind }),
-    $: (selector) => (selector === '#engine-label' ? engine : null),
-    render: () => { rendering += 1; },
-    renderHeader: () => { reached += 1; },
-    document: { activeElement: null, hidden: false },
+  let offline = true;
+  // A loaded state complete enough for the builder view to paint itself, so the
+  // reconnect repaints the page the way the browser would.
+  const state = {
+    ok: true,
+    rev: 1,
+    counts: {},
+    gitSync: { status: 'idle', ahead: 0, behind: 0 },
+    live: { running: false },
+    relay: {},
+    pipeline: {},
+    activity: [],
+    workflows: [],
+    runs: [],
+    proposals: [],
+    suggestions: [],
+    settings: { dryRun: true },
+    platform: { available: true, backend: 'win32' },
+    tools: [],
   };
-  await vm.runInNewContext(`${refresh}\n(async () => { await refresh(); await refresh(); })()`, context);
+  const poll = () => vm.runInNewContext(`const ui = globalThis.ui;\nconst $ = (selector) => document.querySelector(selector);\nlet lastRenderState = null;\nlet lastViewHtml = null;\n${code}\n(async () => { await refresh(); })()`, {
+    ui,
+    // The app's api() is in the sandbox too and builds its timeout with an
+    // AbortController; fetch is never reached because api() is the stub.
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    location: { href: 'http://localhost/' },
+    api: async () => (offline ? { ok: false, error: 'Failed to fetch' } : state),
+    toast: (message, kind) => toasts.push({ message, kind }),
+    renderHeader: () => { reached += 1; },
+    document: {
+      activeElement: null,
+      hidden: false,
+      // render() asks for #view; refresh() asks for #engine-label so the rail
+      // can say the console is offline without repainting the view.
+      querySelector: (selector) => (selector === '#view' ? view : selector === '#engine-label' ? engine : null),
+    },
+  });
+
+  await poll();
   assert.deepEqual(toasts.map((entry) => entry.message), ['Failed to fetch']);
   assert.equal(engine.textContent, 'console offline · retrying');
   assert.equal(engine.previousElementSibling.className, 'dot bad');
-  assert.equal(rendering, 0, 'the poll does not repaint while the server is away');
+  // With no state yet the page would sit on "Connecting…" forever, so the first
+  // failure replaces it with the down state, and says why.
+  assert.match(view.innerHTML, /Console server is down\./);
+  assert.match(view.innerHTML, /Failed to fetch/);
+  assert.match(view.innerHTML, /data-act="refresh"/, 'the down state offers a way to retry');
+  assert.equal(ui.offlineError, 'Failed to fetch');
+
+  // The poll after it stays quiet: the toast is not repeated, and the down
+  // state it already shows is the same text, so nothing changes on screen.
+  const painted = view.innerHTML;
+  await poll();
+  assert.equal(view.innerHTML, painted, 'a second failed poll paints the same down state');
+  assert.deepEqual(toasts.map((entry) => entry.message), ['Failed to fetch']);
 
   offline = false;
-  await vm.runInNewContext('(async () => { await refresh(); })()', context);
+  await poll();
   assert.deepEqual(toasts.map((entry) => entry.message), ['Failed to fetch', 'Reconnected to the console server.']);
-  assert.equal(reached, 1, 'the rail label is repainted on reconnect');
-  assert.equal(rendering, 1);
+  // renderHeader() runs once from refresh() on reconnect and once from the
+  // render() that follows it: two repaints of the rail, as on the real page.
+  assert.equal(reached, 2, 'the rail label is repainted on reconnect');
   assert.equal(ui.offline, false);
+  assert.equal(ui.offlineError, '');
+  assert.equal(ui.data.rev, 1, 'the state the page could not load while away is loaded on reconnect');
+
+  // Once there is state, a lost server must not repaint: the poll runs every
+  // couple of seconds and rebuilding the view under the pointer is what made
+  // the page drift. The rail and the toast still say what happened.
+  offline = true;
+  view.innerHTML = 'painted state';
+  await poll();
+  await poll();
+  assert.equal(view.innerHTML, 'painted state', 'a poll that loses the server leaves the painted view alone');
+  assert.equal(engine.textContent, 'console offline · retrying');
+  assert.deepEqual(toasts.map((entry) => entry.message), ['Failed to fetch', 'Reconnected to the console server.', 'Failed to fetch']);
 });
 
 test('in-memory status of a running job still reaches its view', async () => {
