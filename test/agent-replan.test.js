@@ -687,6 +687,44 @@ test('a repair with no matching shortcut keeps visible controls as the default',
   d.shortcutHabits = [];
 });
 
+test('a multi-app goal scopes the repair shortcuts to the failed step app', async () => {
+  const d = store.db();
+  d.shortcutHabits = [
+    shortcutHabit({ id: 'sh_chrome', app: 'Chrome', keys: 'ctrl+l', action: 'Focus the address bar' }),
+    shortcutHabit({
+      id: 'sh_vlc',
+      app: 'VLC',
+      keys: 'space',
+      action: 'Toggle play',
+      preconditions: { windowTitle: 'VLC media player' },
+    }),
+  ];
+  const step = { id: 's1', type: 'key', name: 'Toggle play', params: { keys: [' '], foreground: 'VLC media player' } };
+  const prompt = await promptForRepair({
+    step,
+    workflow: { name: 'Play and browse', description: 'Open Chrome, go to YouTube, and play the clip in VLC.', steps: [] },
+  });
+  assert.match(prompt, /VALIDATED SHORTCUTS FOR VLC/);
+  assert.match(prompt, /Toggle play: space/);
+  assert.match(prompt, /only when the focused window contains "VLC media player"/);
+  assert.doesNotMatch(prompt, /Focus the address bar/);
+  d.shortcutHabits = [];
+});
+
+test('a single-app goal keeps the goal app shortcuts for a step from another app', async () => {
+  const d = store.db();
+  d.shortcutHabits = [
+    shortcutHabit({ id: 'sh_paint', app: 'Paint', keys: 'ctrl+s', action: 'Save the drawing' }),
+    shortcutHabit({ id: 'sh_notepad', app: 'Notepad', keys: 'ctrl+n', action: 'Open a new note' }),
+  ];
+  const step = { id: 's1', type: 'key', name: 'Open a new note', params: { keys: ['ctrl+n'], foreground: 'Untitled - Notepad' } };
+  const prompt = await promptForRepair({ step, workflow: goalPaint() });
+  assert.match(prompt, /VALIDATED SHORTCUTS FOR Paint/);
+  assert.match(prompt, /Save the drawing: ctrl\+s/);
+  assert.doesNotMatch(prompt, /Open a new note: ctrl\+n/);
+  d.shortcutHabits = [];
+});
+
 test('an executable-style guard still matches the app shortcut', async () => {
   const d = store.db();
   d.shortcutHabits = [shortcutHabit()];

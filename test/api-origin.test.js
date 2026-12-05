@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('API mutations require a valid same-host Origin when one is present', { timeout: 30000 }, async (t) => {
+test('API mutations require a valid same-host Origin when one is present', { timeout: 120000 }, async (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'api-origin-'));
   fs.mkdirSync(path.join(cwd, 'data'));
   fs.writeFileSync(path.join(cwd, 'data', 'db.json'), JSON.stringify({

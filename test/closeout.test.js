@@ -191,6 +191,29 @@ test('a stored closeout that predates the screen review picks up a later mismatc
   assert.equal(run.closeout.screenReview, undefined, 'and still leaves the record as it was written');
 });
 
+test('the closeout read never records one for a run that has none', () => {
+  const run = probeRun();
+  const view = closeout.readCloseout(run);
+  assert.equal(view, null, 'a run with no closeout reads as none');
+  assert.equal(run.closeout, undefined, 'the read did not record one');
+  assert.equal((run.log || []).length, 0, 'the read wrote no log line');
+  assert.equal(
+    store.db().suggestions.filter((entry) => entry.kind === 'closeout').length,
+    0,
+    'the read drafted no suggestion'
+  );
+});
+
+test('the closeout read route answers from the stored record only', () => {
+  const source = fs.readFileSync(new URL('../server/index.js', import.meta.url), 'utf8');
+  const start = source.indexOf("route('GET', /^\\/api\\/closeout\\/([^/]+)$/");
+  assert.ok(start >= 0, 'the read route exists');
+  const end = source.indexOf("route('POST', /^\\/api\\/closeout\\/([^/]+)\\/append$/", start);
+  const route = source.slice(start, end > start ? end : start + 700);
+  assert.match(route, /readCloseout\(run\)/, 'the read answers from the stored closeout');
+  assert.doesNotMatch(route, /recordCloseout/, 'a GET never records a closeout');
+});
+
 test('a stored closeout with no mismatch is left exactly as recorded', () => {
   const run = probeRun();
   closeout.recordCloseout(run);

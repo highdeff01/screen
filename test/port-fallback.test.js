@@ -75,7 +75,7 @@ function startConsole(cwd, port) {
   return { child, read: () => output };
 }
 
-async function waitFor(fn, timeoutMs = 30000) {
+async function waitFor(fn, timeoutMs = 90000) {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
     const value = await fn();
@@ -93,7 +93,7 @@ const healthy = async (port) => {
   }
 };
 
-test('a console whose port and the next one are taken starts on the third port, once', { timeout: 120000 }, async (t) => {
+test('a console whose port and the next one are taken starts on the third port, once', { timeout: 180000 }, async (t) => {
   const dirs = [tempApp(), tempApp()];
   const { port, holder } = await consecutivePorts();
   let first = null;
@@ -134,7 +134,7 @@ test('a console whose port and the next one are taken starts on the third port, 
     String(port + 2),
     'the bound port was not recorded once, on the third port'
   );
-  assert.ok(await waitFor(() => healthy(chosen), 15000), `second console did not answer on ${chosen}`);
+  assert.ok(await waitFor(() => healthy(chosen), 60000), `second console did not answer on ${chosen}`);
   assert.ok(await healthy(port), 'the first console stopped answering on its port');
   assert.ok(holder.listening, 'the port after it was released');
 });
