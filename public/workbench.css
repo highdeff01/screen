@@ -492,3 +492,31 @@ code.cmd {
 .film-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .film-row .btn { text-align: left; overflow: hidden; text-overflow: ellipsis; }
 #film-cap.bad { color: #ffb4a8; }
+
+/* program packs: a program turned into files that pass their own test */
+.packs { display: flex; flex-direction: column; gap: 8px; }
+.pack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+}
+.pack[data-status="passed"] { border-color: rgba(55, 211, 155, 0.35); }
+.pack[data-status="failed"] { border-color: rgba(255, 107, 107, 0.35); }
+.pack-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pack-head strong { font-size: 12.5px; }
+.pack .hint { font-size: 11px; word-break: break-word; }
+.pack-findings { margin: 0; padding-left: 16px; color: #fbbf24; }
+.pack details ul { margin: 4px 0 0; padding-left: 16px; }
+.pack-output {
+  max-height: 220px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.55);
+  font-size: 11px;
+  white-space: pre-wrap;
+}

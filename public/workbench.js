@@ -24,6 +24,9 @@ const el = {
   commandsTests: $('#commands-tests'),
   commandsPreviews: $('#commands-previews'),
   commandsSource: $('#commands-source'),
+  packList: $('#pack-list'),
+  packProgram: $('#pack-program'),
+  packOutput: $('#pack-output'),
   agents: $('#agents'),
   feedback: $('#feedback'),
   jobPill: $('#job-pill'),
@@ -48,6 +51,7 @@ const ui = {
   tasks: [],
   commands: null,
   commandTimer: null,
+  activePack: null,
   analyzeToken: 0,
   liveTimer: null,
 };
@@ -1646,6 +1650,141 @@ $('#models-load').addEventListener('click', async () => {
 // Loading is lazy: machine stats cost a PowerShell call, so the tab pays for it.
 document.querySelector('.tab[data-tab="sources"]')?.addEventListener('click', () => {
   if (!sourceUi.loaded) loadSources();
+});
+
+/* ------------------------------------------------------------------- packs */
+
+// A pack is a program turned into files: the build already ran its test and
+// reviewed the result, so the card leads with that rather than with a promise.
+function packCard(pack) {
+  const review = pack.review || null;
+  const findings = review && !review.ok ? [review.why, ...(review.findings || [])].filter(Boolean).slice(0, 4) : [];
+  const files = (pack.files || [])
+    .map((name) => `<a class="btn tiny ghost" href="/api/packs/${encodeURIComponent(pack.id)}/file/${encodeURIComponent(name)}" target="_blank" rel="noreferrer">${esc(name)}</a>`)
+    .join('');
+  const testLine = pack.test
+    ? `<div class="hint">${pack.test.ok ? 'test passed' : 'test failed'} · exit ${esc(pack.test.code)}${pack.test.durationMs != null ? ` · ${pack.test.durationMs} ms` : ''}</div>`
+    : '<div class="hint">not tested yet</div>';
+  return `<article class="pack" data-pack="${esc(pack.id)}" data-status="${esc(pack.status)}">
+    <div class="pack-head"><strong>${esc(pack.name)}</strong><span class="badge">${esc(pack.status)}</span>${pack.retried ? '<span class="badge">retried once</span>' : ''}<span class="hint">${pack.steps} step(s) · ${time(pack.builtAt)}</span></div>
+    ${pack.intent ? `<div class="hint">${esc(pack.intent)}</div>` : ''}
+    ${testLine}
+    ${findings.length ? `<ul class="pack-findings small">${findings.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>` : ''}
+    ${(pack.suggestions || []).length ? `<details><summary class="small">${pack.suggestions.length} suggestion(s)</summary><ul class="small">${pack.suggestions.map((line) => `<li>${esc(line)}</li>`).join('')}</ul></details>` : ''}
+    <div class="row wrap">${files}</div>
+    <div class="row wrap">
+      <button class="btn tiny" data-pack-test="${esc(pack.id)}">Test again</button>
+      <button class="btn tiny ghost" data-pack-retry="${esc(pack.id)}">Rebuild &amp; retry</button>
+      <button class="btn tiny ghost" data-pack-open="${esc(pack.id)}">Show output</button>
+    </div>
+  </article>`;
+}
+
+function showPackOutput(pack) {
+  if (!el.packOutput) return;
+  const output = pack?.test?.output || '';
+  el.packOutput.hidden = !output;
+  el.packOutput.textContent = output;
+}
+
+function renderPacks(list = [], activeId = null) {
+  const badge = $('#tab-packs');
+  if (badge) badge.textContent = list.length || '';
+  if (!el.packList) return;
+  el.packList.innerHTML = list.length
+    ? list.map(packCard).join('')
+    : '<p class="empty-note">No pack yet. Pick a program and build one: its test runs here.</p>';
+  const active = list.find((pack) => pack.id === activeId) || list[0] || null;
+  showPackOutput(active);
+}
+
+async function loadPackPrograms() {
+  if (!el.packProgram) return;
+  try {
+    const out = await api('/api/packs/programs');
+    const programs = out.programs || [];
+    el.packProgram.innerHTML = programs.length
+      ? programs
+          .map((program) => `<option value="${esc(program.id)}">${esc(program.name)} · ${program.steps} step(s)${program.archived ? ' · archived' : ''}</option>`)
+          .join('')
+      : '<option value="">No program in the Builder yet</option>';
+  } catch (error) {
+    toast(error.message, 'bad');
+  }
+}
+
+async function loadPacks() {
+  try {
+    const out = await api('/api/packs');
+    const packs = out.packs || [];
+    renderPacks(packs, ui.activePack);
+    return packs;
+  } catch (error) {
+    toast(error.message, 'bad');
+    return [];
+  }
+}
+
+async function buildPackFromProgram() {
+  const button = $('#pack-build');
+  const workflowId = el.packProgram?.value;
+  if (!workflowId) return toast('Build a program in the Builder first.', 'bad');
+  button.disabled = true;
+  button.textContent = 'Building…';
+  try {
+    const out = await api('/api/packs/build', { method: 'POST', body: { workflowId } });
+    ui.activePack = out.pack.id;
+    await loadPacks();
+    toast(
+      out.pack.status === 'passed'
+        ? `Packed ${out.pack.name}; its test passed${out.pack.retried ? ' after one retry' : ''}.`
+        : `Packed ${out.pack.name}, but its test did not pass. Review says why.`,
+      out.pack.status === 'passed' ? 'ok' : 'bad'
+    );
+  } catch (error) {
+    toast(error.message, 'bad');
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Build pack';
+  }
+}
+
+async function runPackAction(button, kind) {
+  const id = button.dataset.packTest || button.dataset.packRetry;
+  button.disabled = true;
+  try {
+    const out = await api(`/api/packs/${encodeURIComponent(id)}/${kind}`, { method: 'POST', body: {} });
+    ui.activePack = out.pack.id;
+    await loadPacks();
+    toast(out.pack.status === 'passed' ? `${out.pack.name}: test passed.` : `${out.pack.name}: test failed.`, out.pack.status === 'passed' ? 'ok' : 'bad');
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, 'bad');
+  }
+}
+
+el.packList?.addEventListener('click', (event) => {
+  const testButton = event.target.closest('[data-pack-test]');
+  if (testButton) return runPackAction(testButton, 'test');
+  const retryButton = event.target.closest('[data-pack-retry]');
+  if (retryButton) return runPackAction(retryButton, 'retry');
+  const openButton = event.target.closest('[data-pack-open]');
+  if (openButton) {
+    ui.activePack = openButton.dataset.packOpen;
+    return loadPacks();
+  }
+});
+
+$('#pack-build')?.addEventListener('click', buildPackFromProgram);
+$('#pack-refresh')?.addEventListener('click', () => {
+  loadPackPrograms();
+  loadPacks();
+});
+
+// Read lazily: the programs and the packs only matter when the tab is open.
+document.querySelector('.tab[data-tab="packs"]')?.addEventListener('click', () => {
+  loadPackPrograms();
+  loadPacks();
 });
 
 /* -------------------------------------------------------------------- misc */

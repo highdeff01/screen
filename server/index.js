@@ -382,6 +382,7 @@ import {
   writeWorkspaceFile,
 } from './workbench.js';
 import { extractionBoard, recordFact, recordSource, resetExtraction } from './extraction.js';
+import { buildAndTest, listPacks, readPackFile, retryPack, testPackFile } from './program-pack.js';
 import { armOperate, fillAndTest, inspectWindow, operate, operateState, shot as operateShot, shotFile } from './operate.js';
 import {
   addRoot,
@@ -1508,6 +1509,57 @@ route('POST', /^\/api\/extraction$/, async (req, res) => {
 route('DELETE', /^\/api\/extraction$/, async (req, res) => {
   resetExtraction();
   sendJson(res, 200, { ok: true, board: extractionBoard() });
+});
+
+/* ---------------- Program packs: a program becomes an application on disk -------- */
+
+route('GET', /^\/api\/packs$/, async (req, res) => sendJson(res, 200, { ok: true, packs: listPacks() }));
+
+// What can be packed right now: the programs in the Builder.
+route('GET', /^\/api\/packs\/programs$/, async (req, res) => {
+  const programs = (db().workflows || []).map((workflow) => ({
+    id: workflow.id,
+    name: workflow.name,
+    intent: workflow.description || '',
+    steps: (workflow.steps || []).length,
+    archived: workflow.status === 'archived',
+  }));
+  sendJson(res, 200, { ok: true, programs });
+});
+
+// Build, test, review, and retry once when the review names a safe fix.
+route('POST', /^\/api\/packs\/build$/, async (req, res) => {
+  const body = await readBody(req);
+  const workflow = (db().workflows || []).find((entry) => entry.id === String(body?.workflowId || ''));
+  if (!workflow) return fail(res, 404, 'Program not found');
+  try {
+    const pack = await buildAndTest({ workflow, board: extractionBoard() });
+    logActivity('pack', `Built ${pack.name}: ${pack.status}${pack.retried ? ' after one retry' : ''}`, { packId: pack.id });
+    sendJson(res, 200, { ok: true, pack });
+  } catch (err) {
+    fail(res, 500, `Could not build the pack: ${err.message}`);
+  }
+});
+
+route('POST', /^\/api\/packs\/([^/]+)\/test$/, async (req, res, [id]) => {
+  const pack = await testPackFile(id);
+  if (!pack) return fail(res, 404, 'Pack not found');
+  sendJson(res, 200, { ok: true, pack });
+});
+
+route('POST', /^\/api\/packs\/([^/]+)\/retry$/, async (req, res, [id]) => {
+  const pack = await retryPack(id, { board: extractionBoard() });
+  if (!pack) return fail(res, 404, 'Pack not found');
+  logActivity('pack', `Rebuilt ${pack.name}: ${pack.status}`, { packId: pack.id });
+  sendJson(res, 200, { ok: true, pack });
+});
+
+// A pack's own file, as text. Only the files the pack is made of.
+route('GET', /^\/api\/packs\/([^/]+)\/file\/([^/]+)$/, async (req, res, [id, name]) => {
+  const content = readPackFile(id, name);
+  if (content === null) return fail(res, 404, 'Pack file not found');
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(content);
 });
 
 // The picture a frame's labels were read from.

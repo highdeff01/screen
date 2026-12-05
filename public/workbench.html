@@ -113,6 +113,7 @@
       <button class="tab" data-tab="guard" role="tab">Guard <em id="tab-guard"></em></button>
       <button class="tab" data-tab="tasks" role="tab">Tasks <em id="tab-tasks"></em></button>
       <button class="tab" data-tab="commands" role="tab">Commands <em id="tab-commands"></em></button>
+      <button class="tab" data-tab="packs" role="tab">Packs <em id="tab-packs"></em></button>
       <button class="tab" data-tab="extracted" role="tab">Extracted <em id="tab-extracted"></em></button>
       <button class="tab" data-tab="sources" role="tab">Sources</button>
       <button class="tab" data-tab="film" role="tab">Film</button>
@@ -215,6 +216,20 @@
       <div id="commands-tests" class="commands"></div>
       <h3 class="small-head">Previews</h3>
       <div id="commands-previews" class="commands"></div>
+    </div>
+
+    <div class="tab-body" data-panel="packs" hidden>
+      <p class="small dim">A program turned into an application you can keep: <span class="mono">pack.json</span>,
+        a runnable <span class="mono">app.mjs</span>, a README with its details, a replayable
+        <span class="mono">program.json</span> and a test. Building runs that test, reviews the result and
+        names one fix; a safe fix is applied and the pack rebuilt once.</p>
+      <div class="row wrap">
+        <select id="pack-program" aria-label="Program"></select>
+        <button class="btn tiny" id="pack-build">Build pack</button>
+        <button class="btn tiny ghost" id="pack-refresh">Re-read</button>
+      </div>
+      <div id="pack-list" class="packs"></div>
+      <pre id="pack-output" class="pack-output" hidden></pre>
     </div>
 
     <div class="tab-body" data-panel="extracted" hidden>
