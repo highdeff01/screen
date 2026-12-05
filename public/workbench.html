@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sightline — workbench</title>
+<link rel="stylesheet" href="/mirror.css" />
+<link rel="stylesheet" href="/workbench.css" />
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <span><strong>Workbench</strong><small>files · runs · tests · pipelines</small></span>
+  </div>
+  <div class="bar-mid">
+    <label class="field-inline" title="Project folder inside this repository">
+      <span>project</span>
+      <select id="project-select" aria-label="Project"></select>
+    </label>
+    <span class="pill ghost" id="runtime-pill" title="Interpreter used for Python files">python …</span>
+    <span class="pill" id="job-pill"><span class="dot"></span><span id="job-pill-label">no run</span></span>
+    <label class="check" title="Run a file's tests whenever it is saved"><input type="checkbox" id="test-on-save" /> test on save</label>
+    <label class="check" title="Watch the project folder for test files as they arrive"><input type="checkbox" id="watch-toggle" /> watch tests</label>
+    <label class="check" title="Diagnose a failed test and let the configured model propose one exact replacement"><input type="checkbox" id="auto-repair" /> auto-repair</label>
+    <label class="check" title="Run syntax and structural checks after the tests"><input type="checkbox" id="advanced" /> advanced</label>
+  </div>
+  <div class="bar-actions">
+    <a class="btn ghost" href="/mirror.html">Mirror</a>
+    <a class="btn ghost" href="/">Console</a>
+  </div>
+</header>
+
+<main class="wb-grid">
+  <!-- tree --------------------------------------------------------------- -->
+  <section class="col wb-tree" aria-label="Project files">
+    <div class="col-head">
+      <h2>Files</h2>
+      <button class="btn tiny ghost" id="refresh" title="Re-read the folder">↻</button>
+    </div>
+    <div class="path-crumbs" id="crumbs"></div>
+    <div class="file-list" id="files"></div>
+    <div class="card quiet">
+      <h3>Backups</h3>
+      <div id="backups" class="backups"></div>
+    </div>
+  </section>
+
+  <!-- editor + console --------------------------------------------------- -->
+  <section class="col wb-main" aria-label="Editor and output">
+    <div class="card">
+      <div class="card-head">
+        <h2 id="file-title">No file open</h2>
+        <span class="hint" id="file-meta"></span>
+      </div>
+      <div class="row wrap">
+        <button class="btn tiny" id="save" disabled>Save (backup)</button>
+        <button class="btn tiny ghost" id="revert" disabled>Revert</button>
+        <button class="btn tiny ghost" id="run-window" disabled title="Start a tkinter app in its own window, then let the mirror read it">▣ Run window</button>
+        <span class="spacer"></span>
+        <button class="btn tiny" id="run" disabled>▶ Run</button>
+        <button class="btn tiny ghost" id="test" disabled>Test</button>
+        <button class="btn tiny ghost" id="stop" disabled>■ Stop</button>
+      </div>
+      <textarea id="editor" spellcheck="false" placeholder="Pick a file on the left."></textarea>
+      <div class="editor-foot">
+        <span id="dirty-state" class="dim small">clean</span>
+        <span id="live-state" class="hint">live: idle</span>
+        <span class="spacer"></span>
+        <span id="caret" class="hint">1:1</span>
+      </div>
+      <div id="live-warning" class="live-warning" hidden></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Program output</h2>
+        <span class="hint" id="console-hint">nothing has run yet</span>
+      </div>
+      <pre class="console" id="console" tabindex="0" aria-live="polite">Run a file and its output appears here, streamed as it is written.</pre>
+      <div class="row wrap">
+        <button class="btn tiny ghost" id="clear-console">Clear</button>
+        <span class="small dim" id="console-status"></span>
+      </div>
+    </div>
+
+    <div class="card" id="appview-card" hidden>
+      <div class="card-head">
+        <h2>App view</h2>
+        <span class="hint" id="appview-hint">builds the window without its event loop</span>
+      </div>
+      <div class="row wrap">
+        <button class="btn tiny" id="preview-app">Preview window</button>
+        <label class="check"><input type="checkbox" id="preview-live" /> refresh on save</label>
+        <span class="spacer"></span>
+        <span class="small dim" id="appview-meta"></span>
+      </div>
+      <canvas id="appview" width="900" height="420"></canvas>
+      <p class="hint">Widget sizes come from Tk itself. This is the real layout, drawn as boxes — not a screenshot.</p>
+    </div>
+
+    <div class="card" id="report-card" hidden>
+      <div class="card-head"><h2>Test report</h2><span class="hint" id="report-hint"></span></div>
+      <div id="report"></div>
+    </div>
+  </section>
+
+  <!-- right panels ------------------------------------------------------- -->
+  <aside class="col wb-side" aria-label="Assist">
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="suggest" role="tab">Suggest</button>
+      <button class="tab" data-tab="pipelines" role="tab">Pipelines <em id="tab-pipelines"></em></button>
+      <button class="tab" data-tab="guard" role="tab">Guard <em id="tab-guard"></em></button>
+      <button class="tab" data-tab="tasks" role="tab">Tasks <em id="tab-tasks"></em></button>
+      <button class="tab" data-tab="commands" role="tab">Commands <em id="tab-commands"></em></button>
+      <button class="tab" data-tab="extracted" role="tab">Extracted <em id="tab-extracted"></em></button>
+      <button class="tab" data-tab="sources" role="tab">Sources</button>
+      <button class="tab" data-tab="film" role="tab">Film</button>
+      <button class="tab" data-tab="agents" role="tab">Agents</button>
+      <button class="tab" data-tab="feedback" role="tab">Feedback</button>
+    </nav>
+
+    <div class="tab-body" data-panel="suggest">
+      <p class="small dim">Say what you want changed. This page reads it back as goals, says how it would
+        start, and can put it straight into the console's chat for the AI.</p>
+      <textarea id="suggest-text" rows="5" placeholder="e.g. the export button does nothing when the list is empty — make it explain why instead"></textarea>
+      <div class="row wrap">
+        <button class="btn tiny" id="interpret">What do I mean?</button>
+        <button class="btn tiny ghost" id="send-chat" disabled>Send to chat</button>
+        <button class="btn tiny ghost" id="build-pipe" disabled>Make pipeline</button>
+      </div>
+      <div id="interpretation" class="interp"></div>
+    </div>
+
+    <div class="tab-body" data-panel="film" hidden>
+      <p class="small dim">A film of this work: every scene is drawn here frame by frame and written as an MP4.
+        Pictures are the frames the mirror read, so the film shows the screens behind the words.</p>
+      <div class="row wrap">
+        <select id="film-size" aria-label="Shape">
+          <option value="landscape">16:9 landscape</option>
+          <option value="portrait">9:16 portrait</option>
+          <option value="square">1:1 square</option>
+        </select>
+        <input id="film-title" placeholder="film title" aria-label="Film title" />
+        <button class="btn tiny" id="make-film">Create animated video</button>
+        <button class="btn tiny ghost" id="make-film-shots" title="Every scene uses a frame the mirror read">From frames</button>
+      </div>
+      <p class="small dim" id="film-cap">checking ffmpeg and a browser…</p>
+      <div id="film-progress" class="film-progress" hidden><progress id="film-bar" value="0" max="100"></progress><span id="film-note" class="hint"></span></div>
+      <div id="film-player" class="film-player" hidden>
+        <video id="film-video" controls playsinline></video>
+        <div class="row wrap">
+          <a class="btn tiny ghost" id="film-download" download>Save film</a>
+          <span id="film-meta" class="hint"></span>
+        </div>
+      </div>
+      <div id="films" class="films"></div>
+    </div>
+
+    <div class="tab-body" data-panel="pipelines" hidden>
+      <p class="small dim">A pipeline is an ordered list of real commands for this project. A failure stops
+        the rest and names the step.</p>
+      <div class="row wrap">
+        <input id="pipe-goal" placeholder="goal (optional)" aria-label="Pipeline goal" />
+        <button class="btn tiny" id="new-pipe">Build for this file</button>
+      </div>
+      <div id="pipelines" class="pipelines"></div>
+    </div>
+
+    <div class="tab-body" data-panel="guard" hidden>
+      <p class="small dim">What this file defines, what an edit removed against its baseline, and whether the
+        project's imports still resolve.</p>
+      <div class="row wrap">
+        <button class="btn tiny" id="set-baseline">Set baseline</button>
+        <button class="btn tiny ghost" id="refresh-guard">Re-read</button>
+      </div>
+      <div id="guard"></div>
+      <h3 class="small-head">Versions</h3>
+      <div class="row wrap">
+        <select id="version-from" aria-label="Compare from"></select>
+        <select id="version-to" aria-label="Compare to"></select>
+      </div>
+      <div class="row wrap">
+        <button class="btn tiny ghost" id="compare-versions">Compare</button>
+        <button class="btn tiny ghost" id="restore-version">Restore chosen</button>
+      </div>
+      <div id="version-diff"></div>
+      <h3 class="small-head">Move with reference update</h3>
+      <div class="row wrap">
+        <input id="rename-to" placeholder="src/renamed.js" aria-label="New path" />
+        <button class="btn tiny ghost" id="rename-file">Move + update</button>
+      </div>
+    </div>
+
+    <div class="tab-body" data-panel="tasks" hidden>
+      <p class="small dim">Assembled from the project: broken imports, removed features, tests, the manifest.
+        Run pending, retry what failed, close what needs a person.</p>
+      <div class="row wrap">
+        <button class="btn tiny" id="assemble-tasks">Assemble tasks</button>
+        <button class="btn tiny ghost" data-continue="pending">Run pending</button>
+        <button class="btn tiny ghost" data-continue="failed">Retry failed</button>
+      </div>
+      <div id="tasks" class="tasks"></div>
+    </div>
+
+    <div class="tab-body" data-panel="commands" hidden>
+      <p class="small dim">The test and preview commands this folder offers, read from its manifest and its
+        files. A test finishes on its own; a preview keeps running until you stop it, and its own
+        output is streamed to Program output.</p>
+      <div class="row wrap">
+        <button class="btn tiny ghost" id="commands-refresh">Re-read</button>
+        <span class="small dim" id="commands-source">not read yet</span>
+      </div>
+      <h3 class="small-head">Tests</h3>
+      <div id="commands-tests" class="commands"></div>
+      <h3 class="small-head">Previews</h3>
+      <div id="commands-previews" class="commands"></div>
+    </div>
+
+    <div class="tab-body" data-panel="extracted" hidden>
+      <p class="small dim">Three boxes that fill in as work happens: what the model learned, what it
+        pulled from files, sites and programs, and the versions it has built. They refresh themselves.</p>
+      <div class="row wrap">
+        <button class="btn tiny ghost" id="extract-refresh">Refresh now</button>
+        <span class="small dim" id="extract-status">not read yet</span>
+      </div>
+      <div class="screen-strip" id="screen-strip" hidden>
+        <a id="screen-link" href="#" target="_blank" rel="noreferrer"><img id="screen-shot" alt="The last frame the mirror read" /></a>
+        <div class="screen-meta">
+          <div class="box-head"><b id="screen-app">—</b><span class="box-count" id="screen-at"></span></div>
+          <div class="small dim" id="screen-note">The screenshot those labels were read from.</div>
+        </div>
+      </div>
+      <div class="boxes" id="boxes"></div>
+
+      <h3 class="small-head">Operate a program</h3>
+      <p class="small dim">Reads a window's fields, fills them in, clicks, and checks what it shows. Live input
+        only while armed, with a screenshot after every step.</p>
+      <div class="row wrap">
+        <input id="operate-window" placeholder="window title or process (blank = the window in front)" aria-label="Window" />
+        <button class="btn tiny ghost" id="operate-inspect">Read fields</button>
+        <button class="btn tiny ghost" id="operate-shot">Screenshot</button>
+      </div>
+      <div id="operate-controls" class="tasks"></div>
+      <textarea id="operate-fields" rows="2" placeholder="Name = Dan&#10;Email = dan@example.com"></textarea>
+      <div class="row wrap">
+        <input id="operate-submit" placeholder="button to click (optional)" aria-label="Submit button" />
+        <input id="operate-expect" placeholder="text it should then show (optional)" aria-label="Expected text" />
+      </div>
+      <div class="row wrap">
+        <label class="check"><input type="checkbox" id="operate-arm" /> arm live input</label>
+        <button class="btn tiny" id="operate-plan">Plan</button>
+        <button class="btn tiny" id="operate-run">Fill + test</button>
+      </div>
+      <div id="operate-log" class="tasks"></div>
+    </div>
+
+    <div class="tab-body" data-panel="sources" hidden>
+      <p class="small dim">Connections to services, what this computer is doing, and the folders it may read.
+        Tokens stay on this machine; nothing outside the project is ever written.</p>
+
+      <h3 class="small-head">This machine</h3>
+      <div class="row wrap">
+        <button class="btn tiny" id="machine-refresh">Refresh</button>
+        <span class="small dim" id="machine-summary">not read yet</span>
+      </div>
+      <div id="machine"></div>
+
+      <h3 class="small-head">Connections</h3>
+      <div id="sources" class="tasks"></div>
+      <div class="row wrap">
+        <input id="source-name" placeholder="name, e.g. work GitHub" aria-label="Connection name" />
+        <select id="source-kind" aria-label="Connection kind"></select>
+      </div>
+      <div class="row wrap">
+        <input id="source-base" placeholder="base URL (blank uses the preset)" aria-label="Base URL" />
+        <input id="source-token" type="password" placeholder="token (stored locally)" aria-label="Token" />
+        <input id="source-probe" placeholder="probe path (e.g. /rate_limit)" aria-label="Probe path" />
+      </div>
+      <div class="row wrap">
+        <button class="btn tiny" id="source-add">Add connection</button>
+        <span class="small dim">GitHub, OpenAI, or a local OpenCode server (start it with <code>opencode serve</code>).</span>
+      </div>
+
+      <div class="row wrap">
+        <input id="repo-name" placeholder="owner/repo" aria-label="Repository" />
+        <button class="btn tiny ghost" id="repo-load">Project card</button>
+        <button class="btn tiny ghost" id="models-load">List models</button>
+      </div>
+      <div id="remote"></div>
+
+      <h3 class="small-head">Fix commands</h3>
+      <div class="row wrap">
+        <input id="fix-query" placeholder="what is wrong (port in use, memory, tkinter…)" aria-label="Problem" />
+        <button class="btn tiny ghost" id="fix-search">Find</button>
+      </div>
+      <div id="fixes" class="tasks"></div>
+
+      <h3 class="small-head">Reference paths</h3>
+      <div class="row wrap">
+        <input id="root-path" placeholder="C:\Projects or /home/me/notes" aria-label="Folder" />
+        <input id="root-label" placeholder="label (optional)" aria-label="Label" />
+        <button class="btn tiny" id="root-add">Add path</button>
+      </div>
+      <div id="roots" class="tasks"></div>
+
+      <h3 class="small-head">Documents</h3>
+      <div class="row wrap">
+        <select id="doc-root" aria-label="Where to search"></select>
+        <input id="doc-query" placeholder="search text or file name…" aria-label="Search documents" />
+        <button class="btn tiny ghost" id="doc-search">Search</button>
+      </div>
+      <div id="doc-hits" class="tasks"></div>
+      <pre id="doc-view" class="doc-view" hidden></pre>
+    </div>
+
+    <div class="tab-body" data-panel="agents" hidden>
+      <p class="small dim">Two slots, usable at once, for grouping two projects. Each slot scans both
+        projects and proposes a combination plan; ask a model for a second opinion only when you want one.</p>
+      <div class="row wrap">
+        <select id="agent-a" aria-label="First project"></select>
+        <select id="agent-b" aria-label="Second project"></select>
+      </div>
+      <input id="agent-goal" placeholder="what the combined thing should do" aria-label="Combination goal" />
+      <label class="check"><input type="checkbox" id="agent-ask" /> ask the model too</label>
+      <div class="row wrap">
+        <button class="btn tiny" data-agent-run="a">Run slot A</button>
+        <button class="btn tiny ghost" data-agent-run="b">Run slot B</button>
+      </div>
+      <div id="agents" class="agents"></div>
+    </div>
+
+    <div class="tab-body" data-panel="feedback" hidden>
+      <p class="small dim">Feedback is kept with the run it is about, so a diagnosis has the words that
+        came with it.</p>
+      <textarea id="feedback-text" rows="3" placeholder="what worked, what confused you, what the program got wrong"></textarea>
+      <div class="row wrap">
+        <select id="feedback-mood" aria-label="Mood">
+          <option value="">no label</option>
+          <option value="good">worked</option>
+          <option value="confused">confusing</option>
+          <option value="blocked">blocked</option>
+        </select>
+        <button class="btn tiny" id="send-feedback">Save feedback</button>
+      </div>
+      <div id="feedback" class="feedback"></div>
+    </div>
+  </aside>
+
+  <!-- the frames the mirror read ----------------------------------------- -->
+  <section class="wb-strip" aria-label="Frames the mirror read">
+    <div class="strip-head">
+      <h2>Screens it read</h2>
+      <span class="hint" id="frame-strip-head">no frames yet</span>
+    </div>
+    <div class="strip-list" id="frame-strip-list"></div>
+    <div class="frame-viewer" id="frame-viewer" hidden>
+      <div class="row wrap">
+        <b id="frame-viewer-meta" class="small">—</b>
+        <span class="spacer"></span>
+        <button class="btn tiny ghost" id="frame-viewer-open">Open full size ↗</button>
+        <button class="btn tiny ghost" id="frame-viewer-close">Close</button>
+      </div>
+      <img id="frame-viewer-img" alt="The frame the labels were read from" />
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+<script type="module" src="/frame-strip.js"></script>
+<script type="module" src="/film-tab.js"></script>
+<script type="module" src="/workbench.js"></script>
+</body>
+</html>
