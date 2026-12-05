@@ -218,17 +218,34 @@ export function buildRevisionPrompt({
   });
 
   // The shortcut store is keyed by app, so a revision may only see the habits
-  // for the app its plan acts in: the one the goal names, or the failed step's
-  // own process/window. With neither there is no safe scope, so nothing is
-  // offered and the visible control stays the default.
+  // for the app the failed step actually acts in. Resolve that app through the
+  // app hint first (its window/process/title), and only fall back to the goal's
+  // app when the step carries no app of its own. A goal naming several apps
+  // (Chrome and VLC) must not make the revision list the wrong app's shortcuts.
   const failedStep = steps?.[failedIndex] || null;
-  const goalHint = matchAppHint([goal || workflow.description || workflow.name || '']);
-  const stepApp = String(
-    failedStep?.params?.process || failedStep?.params?.foreground || failedStep?.params?.window || ''
+  const stepAppRaw = String(
+    failedStep?.params?.process ||
+      failedStep?.params?.foreground ||
+      failedStep?.params?.window ||
+      failedStep?.params?.app ||
+      failedStep?.params?.title ||
+      ''
   ).trim();
-  const shortcutApp = goalHint?.label || stepApp;
+  const stepHint = matchAppHint([
+    stepAppRaw,
+    failedStep?.params?.title,
+    failedStep?.params?.windowTitle,
+    failedStep?.params?.windowName,
+  ]);
+  const goalHint = matchAppHint([goal || workflow.description || workflow.name || '']);
+  const shortcutApp = stepHint?.label || stepAppRaw || goalHint?.label || '';
+  const shortcutProcess =
+    stepHint?.process ||
+    (stepAppRaw ? stepAppRaw.replace(/\.exe$/i, '') : '') ||
+    goalHint?.process ||
+    '';
   const shortcuts = shortcutApp
-    ? eligibleShortcuts(4, { app: shortcutApp, process: goalHint?.process || '' })
+    ? eligibleShortcuts(4, { app: shortcutApp, process: shortcutProcess })
     : [];
 
   const prompt = `Goal: ${text(goal || workflow.description || workflow.name || 'unknown', 700)}

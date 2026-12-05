@@ -24,9 +24,9 @@
  * no. Nothing here throws into the capture loop: a review that cannot happen is
  * a line of state, not a stopped stream.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { DATA, logActivity } from './store.js';
+import { reviewFrameImage } from './review-image.js';
 import { chat, parseJsonLoose } from './llm.js';
 import { vision } from './vision-engine.js';
 import { reviewerFindings, setFindingsSource } from './vision-findings.js';
@@ -48,6 +48,23 @@ const clamp01 = (value) => {
   return Number.isFinite(number) ? Math.max(0, Math.min(1, number)) : 0;
 };
 const textOf = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+
+/** Drop a `next` value that merely echoes the prompt's placeholder or instructions. */
+export function cleanNext(value) {
+  const text = textOf(value);
+  if (!text) return '';
+  const lower = text.toLowerCase();
+  const placeholders = [
+    'the single next action',
+    'goal implies',
+    'or an empty string',
+    'reply with json',
+    'json only',
+  ];
+  if (placeholders.some((phrase) => lower.includes(phrase))) return '';
+  if (/^(the|a|an)\s+(single|next)\s+action/i.test(text)) return '';
+  return text;
+}
 
 /** Normalize whatever the model called a label into the engine's label shape. */
 export function cleanLabels(raw) {
@@ -132,6 +149,7 @@ export function createVisionReviewer({
   let lastReviewedSeq = 0;
   let lastCallAt = 0;
   let lastReview = null;
+  let queuedFrame = null;
   const history = [];
   const stats = { calls: 0, labels: 0, errors: 0, deferred: 0, lastError: '', lastMs: null, lastAt: null };
 
@@ -143,10 +161,17 @@ export function createVisionReviewer({
     }
   }
 
-  /** A changed frame arrived. Review it now, or defer to the end of the gap. */
+  /** A changed frame arrived. Review it now, queue it for the end of the call, or defer to the end of the gap. */
   function consider(frame) {
     if (!enabled || !frame?.file) return;
     if (frame.seq <= lastReviewedSeq) return;
+    // A frame that changed while a call is in flight is not dropped: it is
+    // queued as the newest, and read as soon as that call settles.
+    if (inFlight) {
+      if (!queuedFrame || frame.seq > queuedFrame.seq) queuedFrame = frame;
+      stats.deferred += 1;
+      return;
+    }
     const wait = minGapMs - (clock() - lastCallAt);
     if (wait > 0) {
       stats.deferred += 1;
@@ -154,7 +179,8 @@ export function createVisionReviewer({
         timer = setTimeout(() => {
           timer = null;
           if (!enabled) return;
-          const newest = liveState().current;
+          const newest = queuedFrame || liveState().current;
+          queuedFrame = null;
           if (newest?.file && newest.seq > lastReviewedSeq) consider(newest);
         }, wait);
         timer?.unref?.();
@@ -170,29 +196,31 @@ export function createVisionReviewer({
     // Claim the frame even if the call fails: a frame the model could not read
     // is not retried in a tight loop, and the next changed frame gets the call.
     lastReviewedSeq = frame.seq;
+    // The gap is measured from the start of this call, so a call that took
+    // longer than the floor leaves the next queued frame ready to read at once.
+    lastCallAt = clock();
     const started = clock();
     let read = false;
     try {
       const absolute = path.resolve(dataDir, String(frame.file));
-      const bytes = fs.readFileSync(absolute);
-      if (!bytes.length) throw new Error('the frame file is empty');
+      const currentImage = reviewFrameImage(absolute);
+      if (!currentImage) throw new Error('the frame file is unreadable');
       const live = liveState();
       // The frame before this one, when it is still on disk: motion is most of
       // what a single still cannot say. A frame that aged out or cannot be read
       // is simply not shown — the call still has the current one.
       const prior = (live.frames || []).find((entry) => Number(entry.seq) < Number(frame.seq) && entry.file);
-      let priorBytes = null;
+      let priorImage = null;
       if (prior) {
         try {
-          priorBytes = fs.readFileSync(path.resolve(dataDir, String(prior.file)));
-          if (!priorBytes.length) priorBytes = null;
+          priorImage = reviewFrameImage(path.resolve(dataDir, String(prior.file)));
         } catch {
-          priorBytes = null;
+          priorImage = null;
         }
       }
       const digest = typeof engine.digest === 'function' ? engine.digest({ count: 30 }) : '';
-      const current64 = bytes.toString('base64');
-      const prior64 = priorBytes ? priorBytes.toString('base64') : null;
+      const current64 = currentImage.base64;
+      const prior64 = priorImage?.base64 || null;
       // One request per shape: the pair when a previous frame was kept, and the
       // current frame alone when that endpoint refuses two images. A model that
       // cannot take the pair must still see the screenshot it is asked about.
@@ -233,7 +261,7 @@ export function createVisionReviewer({
         seq: frame.seq,
         at: new Date(clock()).toISOString(),
         summary: textOf(parsed?.summary).slice(0, 400) || `Frame ${frame.seq} read.`,
-        next: textOf(parsed?.next ?? parsed?.nextStep).slice(0, 300),
+        next: cleanNext(parsed?.next ?? parsed?.nextStep).slice(0, 300),
         labels: labels.map((label) => label.text),
         tracked,
         ms: Number(reply.ms) || clock() - started,
@@ -243,7 +271,6 @@ export function createVisionReviewer({
       stats.labels += labels.length;
       stats.lastMs = lastReview.ms;
       stats.lastAt = lastReview.at;
-      lastCallAt = clock();
       history.unshift(lastReview);
       history.length = Math.min(history.length, keep);
       try {
@@ -261,16 +288,20 @@ export function createVisionReviewer({
       return null;
     } finally {
       inFlight = false;
-      // One call outlasts several frames of the stream. Those frames were not
-      // read: rather than drop the newest of them and wait for another change
-      // that may never come (the screen can go quiet right after a call starts),
-      // read the newest frame that arrived during this call as soon as the gap
-      // allows. Never after a failure: an endpoint that just said no is not asked
-      // again until a later frame rather than chased in a loop.
-      if (read && enabled) {
-        const newest = liveState().current;
-        if (newest?.file && newest.seq > lastReviewedSeq) consider(newest);
+      if (!read) {
+        // An endpoint that just said no is not chased: drop any queued frame and
+        // wait for a later change instead of looping against it.
+        queuedFrame = null;
+        return;
       }
+      if (!enabled) return;
+      // Read the newest frame that arrived during this call as soon as it can:
+      // the queued one if a change was seen mid-call, otherwise the frame the
+      // engine holds now. The gap only delays if the call was shorter than it.
+      const queued = queuedFrame;
+      queuedFrame = null;
+      const next = queued && queued.seq > lastReviewedSeq ? queued : liveState().current;
+      if (next?.file && next.seq > lastReviewedSeq) consider(next);
     }
   }
 

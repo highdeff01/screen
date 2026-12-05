@@ -6,6 +6,7 @@ import { createRun, findRun, cancelRun, controlRun } from './engine.js';
 import { chat, parseJsonLoose, listModels } from './llm.js';
 import { normalizeStep, resolveToolRef, addSuggestion, writeRunNote } from './planner.js';
 import { queueShortcutCandidates, recordShortcutOutcomes } from './shortcuts.js';
+import { reviewFrameImage } from './review-image.js';
 
 const ACTIVE_STATUSES = ['queued', 'planning', 'running', 'verifying', 'reviewing', 'replanning'];
 const ACTIVE = new Map();
@@ -417,10 +418,10 @@ export async function visionPayload(mission, run, deps = {}) {
   const latest = candidates[0];
   if (!latest) return {};
   try {
-    const buffer = fs.readFileSync(path.join(DATA, latest.path));
-    if (buffer.length > 1800000) return {};
+    const image = reviewFrameImage(path.join(DATA, latest.path));
+    if (!image) return {};
     logEvent(mission, 'verifier', 'action', `Attached ${latest.path} to the verification prompt.`, { path: latest.path });
-    return { images: [buffer.toString('base64')], path: latest.path };
+    return { images: [image.base64], path: latest.path };
   } catch {
     return {};
   }
@@ -682,16 +683,14 @@ async function observerImages(mission, run, fresh) {
   const paths = observerScreenshotPaths(mission, run, fresh);
   if (!paths.length) return { paths: [], images: [] };
   const images = [];
+  const used = [];
   for (const item of paths) {
-    try {
-      const buffer = fs.readFileSync(path.join(DATA, item.path));
-      if (buffer.length > 1800000) continue;
-      images.push(buffer.toString('base64'));
-    } catch {
-      // A missing or oversized frame is skipped; the ledger still drives the observation.
-    }
+    const image = reviewFrameImage(path.join(DATA, item.path));
+    if (!image) continue;
+    images.push(image.base64);
+    used.push(item.path);
   }
-  return { paths: paths.map((item) => item.path), images };
+  return { paths: used, images };
 }
 
 function observerHistory(mission, run) {

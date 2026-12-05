@@ -1,8 +1,26 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
+// A store of its own: reading the project's data/ would race the console that
+// is serving this machine, and a read that caught it mid-write would seed a
+// different tool list under the test.
+const root = process.cwd();
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-test-'));
+process.chdir(tempRoot);
 const planner = await import('../server/planner.js');
 const store = await import('../server/store.js');
+
+after(() => {
+  try {
+    store.flush();
+  } finally {
+    process.chdir(root);
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
 
 const context = {
   windows: [

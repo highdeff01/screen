@@ -810,3 +810,37 @@ details.code-wrap summary { cursor: pointer; font-size: 11px; color: var(--dim);
   .tray { width: calc(100vw - 16px); }
   .tray-title strong { max-width: 160px; }
 }
+
+/* Screen & operate: the live screen and the operator, as two boxes in the main
+   console. Kept here rather than in screen-ops.js so the panel inherits the
+   console's colours and spacing. */
+.sops-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 13px; }
+@media (max-width: 1000px) { .sops-grid { grid-template-columns: minmax(0, 1fr); } }
+.sops-shot { width: 100%; max-height: 46vh; object-fit: contain; border-radius: 9px; border: 1px solid var(--line); background: #06090d; display: block; }
+.sops-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 9px; font-size: 11.5px; color: var(--muted); }
+.sops-meta strong { color: var(--text); }
+.sops-meta span:last-child { color: var(--dim); font-family: var(--mono); font-size: 10.5px; }
+.sops-arm { display: flex; align-items: center; gap: 9px; padding: 9px 11px; margin-bottom: 10px; border: 1px dashed var(--line); border-radius: 9px; cursor: pointer; font-size: 12px; }
+.sops-arm:hover { border-color: #35445a; }
+.sops-arm.on { border-style: solid; border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.07); }
+.sops-arm input { accent-color: var(--warn); }
+.sops-arm em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--dim); }
+.sops-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.sops-step { display: grid; grid-template-columns: 44px 46px minmax(0, 1fr); gap: 9px; align-items: baseline; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; }
+.sops-step:last-child { border-bottom: 0; }
+.sops-step time { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sops-step .badge { justify-self: start; }
+.sops-step a { color: var(--accent); }
+/* The run tray is fixed over the bottom-left of the page, so anything laid out
+there can lose a press to it. This panel keeps its buttons in the page head and
+reserves the tray's height at the end, so its last rows scroll above it. */
+#screen-ops-root { padding-bottom: 210px; }
+/* A window title can be a whole sentence; keep it from crowding the box head. */
+#screen-ops-root [data-part="screen-app"] { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The strip of frames the reader worked through, newest on the left. */
+.sops-frames { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.sops-frame { flex: 0 0 150px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #06090d; color: var(--muted); text-decoration: none; }
+.sops-frame:hover { border-color: #35445a; }
+.sops-frame img { display: block; width: 100%; height: 84px; object-fit: cover; object-position: top left; }
+.sops-frame span { display: block; padding: 5px 7px 0; font-size: 11px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sops-frame time { display: block; padding: 1px 7px 6px; font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }

@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import test from 'node:test';
-import { createVisionEngine, referenceHash, sectionsOf, trackLabels, pruneElements, ELEMENT_MISSES } from '../server/vision-engine.js';
+import { createVisionEngine, referenceHash, sectionsOf, trackLabels, pruneElements, ELEMENT_MISSES, TIMING_KEEP } from '../server/vision-engine.js';
 
 const WIDTH = 64;
 const HEIGHT = 48;
@@ -370,6 +370,110 @@ test('a fresh step discards the prefetched capture instead of judging it', async
     const reused = await engine.step();
     assert.equal(captures, 5, 'the ordinary step used the capture already waiting');
     assert.ok(reused.seq > prefetched.seq);
+  } finally {
+    engine.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('the capture-time ring exposes percentiles and the share over the interval', async () => {
+  // The capture tells the clock how long it took; nothing else here costs time,
+  // so each capture time in the ring is exactly one of the costs below.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-timings-'));
+  const costs = [40, 80, 120, 400];
+  let clock = Date.parse('2026-11-28T11:00:00.000Z');
+  let next = 0;
+  const capture = async () => {
+    const file = `captures/cap_${++next}.png`;
+    fs.mkdirSync(path.join(dir, 'captures'), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), makePng(WIDTH, HEIGHT, flat(24, 26, 32)));
+    clock += costs[(next - 1) % costs.length];
+    return { path: file };
+  };
+  const engine = createVisionEngine({
+    dataDir: dir,
+    capture,
+    schedule: () => 0,
+    cancel: () => {},
+    now: () => clock,
+  });
+  try {
+    for (let index = 0; index < 8; index += 1) await engine.step();
+    const { timings } = engine.state();
+    assert.equal(timings.samples, 8, 'every capture is recorded, kept or not');
+    assert.equal(timings.intervalMs, 250, 'the default stream is 4 fps, so 250 ms a frame');
+    assert.equal(timings.captureMs.p50, 80, `p50 of 40,40,80,80,120,120,400,400 is 80 (got ${timings.captureMs.p50})`);
+    assert.equal(timings.captureMs.p90, 400);
+    assert.equal(timings.captureMs.p99, 400);
+    assert.equal(timings.overIntervalPct, 25, 'two of eight captures overran a 250 ms interval');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('the frame ring charges the visual work separately from the capture', async () => {
+  // The capture returns first; decoding the pixels and diffing them is the
+  // frame's own work and happens after it. The engine reads the shot's path at
+  // exactly that point, so the clock can charge that work there: frameMs then
+  // carries it and captureMs does not.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-frame-timings-'));
+  const captureCosts = [40, 80, 120, 400];
+  const workMs = 200;
+  let clock = Date.parse('2026-11-28T13:00:00.000Z');
+  let next = 0;
+  const capture = async () => {
+    const file = `captures/cap_${++next}.png`;
+    fs.mkdirSync(path.join(dir, 'captures'), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), makePng(WIDTH, HEIGHT, flat(24, 26, 32)));
+    clock += captureCosts[(next - 1) % captureCosts.length];
+    return {
+      get path() {
+        clock += workMs;
+        return file;
+      },
+    };
+  };
+  const engine = createVisionEngine({ dataDir: dir, capture, schedule: () => 0, cancel: () => {}, now: () => clock });
+  try {
+    for (let index = 0; index < 8; index += 1) await engine.step();
+    const { timings, stats } = engine.state();
+    assert.equal(timings.samples, 8, 'every capture is recorded, kept or not');
+    // Captures: 40,40,80,80,120,120,400,400 — the work they feed is not theirs.
+    assert.equal(timings.captureMs.p50, 80);
+    assert.equal(timings.captureMs.p90, 400);
+    assert.equal(timings.captureMs.p99, 400);
+    assert.equal(timings.overIntervalPct, 25, 'two captures overran the 250 ms interval');
+    // Frames: 240,240,280,280,320,320,600,600 — capture plus the visual work.
+    assert.deepEqual(timings.frameMs, { p50: 280, p90: 600, p99: 600, overIntervalPct: 75 });
+    assert.equal(timings.frameOverIntervalPct, 75, 'six whole frames overran the interval, not two captures');
+    assert.equal(timings.wholeFrameMs.p50, 280, 'the alias reports the frame, not the capture');
+    assert.equal(timings.totalMs.p90, 600);
+    assert.equal(stats.captureMs, 400, 'the last capture is the slowest one');
+    assert.equal(stats.workMs, workMs, 'the frame work is counted on its own');
+    assert.equal(stats.frameMs, 400 + workMs, 'the frame is the capture plus the work');
+  } finally {
+    engine.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('the capture-time ring stays bounded and a new run starts empty', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-timings-ring-'));
+  let next = 0;
+  let clock = Date.parse('2026-11-28T12:00:00.000Z');
+  const capture = async () => {
+    const file = `captures/cap_${++next}.png`;
+    fs.mkdirSync(path.join(dir, 'captures'), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), makePng(WIDTH, HEIGHT, flat(24, 26, 32)));
+    clock += 10;
+    return { path: file };
+  };
+  const engine = createVisionEngine({ dataDir: dir, capture, schedule: () => 0, cancel: () => {}, now: () => clock });
+  try {
+    for (let index = 0; index < TIMING_KEEP + 5; index += 1) await engine.step();
+    assert.equal(engine.state().timings.samples, TIMING_KEEP, 'the ring keeps only its bounded window');
+    engine.start({ fps: 4 });
+    assert.equal(engine.state().timings.samples, 0, 'a new run does not inherit the last one’s ring');
   } finally {
     engine.stop();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

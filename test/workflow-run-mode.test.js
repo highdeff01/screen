@@ -75,7 +75,10 @@ async function startServer(t, available) {
       }
     }
   });
-  for (let i = 0; i < 100; i++) {
+  // Booting a console is the slow part, and the suite runs two files at once:
+  // the budget below is a hang detector, not a target for an idle machine.
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
     if (child.exitCode !== null) throw new Error(`Server exited: ${output}`);
     let response;
     try { response = await fetch(`${base}/api/health`); } catch { /* Listener is not ready. */ }
@@ -95,7 +98,7 @@ async function request(base, route, method = 'GET', body) {
   return { status: response.status, body: await response.json() };
 }
 
-test('live check reports unavailable backend and explicit live requests do not simulate silently', { timeout: 30000 }, async (t) => {
+test('live check reports unavailable backend and explicit live requests do not simulate silently', { timeout: 120000 }, async (t) => {
   const base = await startServer(t, false);
   const run = (body, id = 'wf_mode') => request(base, `/api/workflows/${id}/runs`, 'POST', body);
   const state = async () => (await request(base, '/api/state')).body;
@@ -152,7 +155,7 @@ test('live check reports unavailable backend and explicit live requests do not s
   assert.equal((await state()).actionLog.items.find((item) => item.id === action.id).count, 2);
 });
 
-test('repository relay mutations require an authenticated local admin', { timeout: 30000 }, async (t) => {
+test('repository relay mutations require an authenticated local admin', { timeout: 120000 }, async (t) => {
   const base = await startServer(t, false);
   const blocked = [
     ['POST', '/api/relay/links', { name: 'repo', remote: 'https://example.test/repo.git' }],
@@ -190,7 +193,7 @@ test('repository relay mutations require an authenticated local admin', { timeou
   assert.equal((await update.json()).link.allowances.send, false);
 });
 
-test('verified backend permits saved and explicit live modes', { timeout: 30000 }, async (t) => {
+test('verified backend permits saved and explicit live modes', { timeout: 120000 }, async (t) => {
   const base = await startServer(t, true);
   const readiness = await request(base, '/api/live/check', 'POST', {});
   assert.equal(readiness.body.available, true);

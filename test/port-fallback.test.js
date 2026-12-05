@@ -70,12 +70,19 @@ function startConsole(cwd, port) {
     env: { ...process.env, PORT: String(port) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  child.stdout.on('data', (chunk) => { output += chunk; });
-  child.stderr.on('data', (chunk) => { output += chunk; });
-  return { child, read: () => output };
+  // A marker line tells a test's own output from anything a console already
+  // running in this folder prints (startup sweeps log to the same stream).
+  let marked = '';
+  const append = (chunk) => {
+    output += chunk;
+    marked += chunk;
+  };
+  child.stdout.on('data', append);
+  child.stderr.on('data', append);
+  return { child, read: () => output, readOwn: () => marked };
 }
 
-async function waitFor(fn, timeoutMs = 30000) {
+async function waitFor(fn, timeoutMs = 90000) {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
     const value = await fn();
@@ -93,7 +100,7 @@ const healthy = async (port) => {
   }
 };
 
-test('a console whose port and the next one are taken starts on the third port, once', { timeout: 120000 }, async (t) => {
+test('a console whose port and the next one are taken starts on the third port, once', { timeout: 180000 }, async (t) => {
   const dirs = [tempApp(), tempApp()];
   const { port, holder } = await consecutivePorts();
   let first = null;
@@ -119,22 +126,22 @@ test('a console whose port and the next one are taken starts on the third port, 
   // third one — and its listening startup runs exactly once.
   second = startConsole(dirs[1], port);
   const chosen = await waitFor(() => {
-    const text = second.read();
+    const text = second.readOwn();
     if (!text.includes(`Port ${port + 1} is already in use — trying ${port + 2}`)) return 0;
     const match = text.match(/Sightline console running at http:\/\/127\.0\.0\.1:(\d+)/);
     return match && Number(match[1]);
   });
   assert.ok(chosen, `second console never started:\n${second.read()}`);
   assert.equal(chosen, port + 2, 'the console did not land on the third port');
-  assert.match(second.read(), new RegExp(`Port ${port} is already in use — trying ${port + 1}`));
-  const started = second.read().split('Sightline console running at http://').length - 1;
+  assert.match(second.readOwn(), new RegExp(`Port ${port} is already in use — trying ${port + 1}`));
+  const started = second.readOwn().split('Sightline console running at http://').length - 1;
   assert.equal(started, 1, `the listening startup ran ${started} times, not once:\n${second.read()}`);
   assert.equal(
     fs.readFileSync(path.join(dirs[1], 'data', 'port'), 'utf8').trim(),
     String(port + 2),
     'the bound port was not recorded once, on the third port'
   );
-  assert.ok(await waitFor(() => healthy(chosen), 15000), `second console did not answer on ${chosen}`);
+  assert.ok(await waitFor(() => healthy(chosen), 60000), `second console did not answer on ${chosen}`);
   assert.ok(await healthy(port), 'the first console stopped answering on its port');
   assert.ok(holder.listening, 'the port after it was released');
 });

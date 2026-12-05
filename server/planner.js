@@ -1,5 +1,5 @@
 import { STEP_TYPES, normalizeShortcutKeys, discoverApps, inspectWindowState } from './automation.js';
-import { launchPrerequisite, withLaunchPrerequisite } from './app-launch-hints.js';
+import { APP_LAUNCH_HINTS, launchPrerequisite, withLaunchPrerequisite } from './app-launch-hints.js';
 import { uid, now, db, persist, logActivity, NOTES, writeFileDurable } from './store.js';
 import { chat, parseJsonLoose } from './llm.js';
 import fs from 'node:fs';
@@ -397,7 +397,7 @@ function escapeRegex(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function mentionsApp(goal, name) {
+export function mentionsApp(goal, name) {
   const needle = String(name || '').trim();
   if (!needle) return false;
   return new RegExp(`(^|[^a-z0-9])${escapeRegex(needle)}([^a-z0-9]|$)`, 'i').test(String(goal || ''));
@@ -1963,6 +1963,32 @@ export function planFindingsText(findings = null) {
   return brief || 'No live vision reading yet — name controls only as the app itself shows them.';
 }
 
+/** The apps the goal itself names, in the order the goal names them. */
+function appsNamedInGoal(goal) {
+  const text = String(goal || '');
+  const found = [];
+  for (const [pattern, hint] of APP_LAUNCH_HINTS) {
+    const hit = text.match(pattern);
+    if (!hit) continue;
+    if (found.some((entry) => entry.label.toLowerCase() === hint.label.toLowerCase())) continue;
+    found.push({ ...hint, at: hit.index ?? 0 });
+  }
+  return found.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * The app whose validated shortcuts a plan may list. A goal naming one app
+ * scopes the list to it; a goal naming several apps spans more than one, so no
+ * single app scopes the list and visible controls stay the default there.
+ */
+function shortcutAppForGoal(goal, appContext = {}) {
+  const named = appsNamedInGoal(goal);
+  if (named.length === 1) return { name: named[0].label, process: named[0].process || '' };
+  if (named.length > 1) return null;
+  const app = parseGoalIntent(goal, appContext)?.source || findGoalApp(goal, appContext);
+  return app ? { name: app.name, process: app.process || '' } : null;
+}
+
 /** The validated-shortcut section the plan prompt and its repair both read. */
 function validatedShortcutText(namedApp, limit = 8) {
   const scope = namedApp ? { app: namedApp.name, process: namedApp.process } : null;
@@ -1974,13 +2000,13 @@ async function repairPlan(goal, original, appContext, research = null) {
   // The repair rewrites the plan from scratch, so it needs its own copy of the
   // validated shortcuts; otherwise a corrected plan falls back to visible
   // controls and silently drops the shortcut the first draft was allowed to use.
-  const namedApp = parseGoalIntent(goal, appContext)?.source || findGoalApp(goal, appContext);
+  const shortcutApp = shortcutAppForGoal(goal, appContext);
   const reply = await chat(
     [
       { role: 'system', content: REPAIR_SYSTEM },
       {
         role: 'user',
-        content: `Goal: ${goal}\nThe first draft was incomplete (${planIssues(original, goal).join(', ') || 'too generic'}). Produce the complete corrected plan now.\n${platformContextText()}\nSTRATEGY BRIEF:\n${strategyBrief({ goal, longTermGoal: db().settings?.longTermGoal || '', platform: db().settings?.targetPlatform || 'win32' }).text}\nVALIDATED SHORTCUTS FROM PASSED LIVE REVIEWED RUNS (approved and replay-verified; use one for the phase it performs instead of a pixel/OCR click, but only in this app — otherwise use mouse/visible controls):\n${validatedShortcutText(namedApp)}\n${research?.promptText ? `Research evidence from prior attempts:\n${research.promptText}` : ''}\n${planFindingsText(currentFindings())}`,
+        content: `Goal: ${goal}\nThe first draft was incomplete (${planIssues(original, goal).join(', ') || 'too generic'}). Produce the complete corrected plan now.\n${platformContextText()}\nSTRATEGY BRIEF:\n${strategyBrief({ goal, longTermGoal: db().settings?.longTermGoal || '', platform: db().settings?.targetPlatform || 'win32' }).text}\nVALIDATED SHORTCUTS FROM PASSED LIVE REVIEWED RUNS (approved and replay-verified; use one for the phase it performs instead of a pixel/OCR click, but only in this app — otherwise use mouse/visible controls):\n${validatedShortcutText(shortcutApp)}\n${research?.promptText ? `Research evidence from prior attempts:\n${research.promptText}` : ''}\n${planFindingsText(currentFindings())}`,
       },
     ],
     { format: 'json', kind: 'plan-repair', timeoutMs: 90000, temperature: 0.1, maxTokens: 8000 }
@@ -2060,7 +2086,7 @@ async function buildPlan(goal, workflow, options = {}) {
   }
   const namedApp = parseGoalIntent(goal, appContext)?.source || findGoalApp(goal, appContext);
   const contextText = appContextText(appContext);
-  const shortcutText = validatedShortcutText(namedApp);
+  const shortcutText = validatedShortcutText(shortcutAppForGoal(goal, appContext));
   const memories = recallWorkflowMemory({ goal, workflow, app: namedApp, limit: 5 });
   const memoryText = formatWorkflowMemory(memories);
   const goalTokens = new Set(String(goal || '').toLowerCase().match(/[a-z0-9]{3,}/g) || []);

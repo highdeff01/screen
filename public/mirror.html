@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sightline — live mirror</title>
+<link rel="stylesheet" href="/mirror.css" />
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <span><strong>Live mirror</strong><small>element profiles · lanes · approvals</small></span>
+  </div>
+  <div class="bar-mid">
+    <span class="pill" id="mirror-state"><span class="dot"></span><span id="mirror-state-label">idle</span></span>
+    <span class="pill ghost" id="ocr-state" title="Windows OCR on this machine">ocr …</span>
+    <label class="field-inline" title="Which app or window you are mirroring — profiles are labelled with it">
+      <span>app</span>
+      <input id="app-label" value="desktop" spellcheck="false" aria-label="App label" />
+    </label>
+    <label class="field-inline" title="How often a frame is read">
+      <span>every</span>
+      <select id="interval" aria-label="Sample interval">
+        <option value="1500">1.5s</option>
+        <option value="3000" selected>3s</option>
+        <option value="6000">6s</option>
+        <option value="12000">12s</option>
+      </select>
+    </label>
+    <label class="field-inline" title="Which lane these observations belong to">
+      <span>lane</span>
+      <select id="lane-select" aria-label="Active lane"></select>
+    </label>
+    <label class="field-inline" title="Model label recorded with mirror observations">
+      <span>model</span>
+      <select id="model-select" aria-label="Model"></select>
+    </label>
+  </div>
+  <div class="bar-actions">
+    <a class="btn ghost" href="/workbench.html">Workbench</a>
+    <a class="btn ghost" href="/">← Console</a>
+    <button class="btn" id="start">Start mirror</button>
+    <button class="btn ghost" id="stop" disabled>Stop</button>
+  </div>
+</header>
+
+<main class="grid">
+  <!-- lanes ------------------------------------------------------------- -->
+  <section class="col lanes" aria-label="Project lanes">
+    <div class="col-head">
+      <h2>Lanes <span class="count" id="lane-count">5</span></h2>
+      <span class="hint">one per project</span>
+    </div>
+    <div id="lanes" class="lane-list"></div>
+    <div class="card quiet">
+      <h3>What a lane holds</h3>
+      <p class="small">Name, project, program, current step and progress. Frames read while a lane is
+        selected update its step and keep its own elements, notes and decisions.</p>
+    </div>
+  </section>
+
+  <!-- mirror ------------------------------------------------------------ -->
+  <section class="col mirror" aria-label="Mirror">
+    <div class="stage-wrap">
+      <div class="stage" id="stage">
+        <video id="video" playsinline muted></video>
+        <canvas id="overlay"></canvas>
+        <div class="stage-empty" id="stage-empty">
+          <strong>Nothing mirrored yet</strong>
+          <p>Start the mirror and pick this window, a screen or an app. The browser asks once;
+            the stream stays on this machine and frames are read by the desktop's own OCR.</p>
+        </div>
+        <div class="stage-stats" id="stage-stats"></div>
+      </div>
+      <div class="stage-tools">
+        <label class="check"><input type="checkbox" id="show-boxes" checked /> boxes</label>
+        <label class="check"><input type="checkbox" id="interactive-only" /> interactive only</label>
+        <button class="btn tiny ghost" id="read-once" disabled>Read a frame</button>
+        <span class="spacer"></span>
+        <button class="btn tiny" id="copy-all">Copy data</button>
+        <button class="btn tiny" id="save-extract">Save to project…</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Semantic elements</h2>
+        <span class="hint" id="element-hint">no frame read yet</span>
+      </div>
+      <div id="elements" class="elements"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Deck &amp; video</h2><span class="hint">built from what was read</span></div>
+      <div class="row wrap">
+        <button class="btn" id="build-deck">Build slideshow</button>
+        <button class="btn" id="create-video" disabled title="Deck plus the frames the mirror read, recorded to a WebM video">Create video</button>
+        <button class="btn ghost" id="record-video" disabled title="Record the current deck, without pictures">Record deck</button>
+        <a class="btn ghost" id="open-deck" target="_blank" rel="noopener" hidden>Open deck ↗</a>
+      </div>
+      <div id="deck-meta" class="small dim"></div>
+      <div class="deck-preview" id="deck-preview" hidden><iframe id="deck-frame" title="Deck preview"></iframe></div>
+      <div class="record-bar" id="record-bar" hidden><span id="record-label">recording…</span><progress id="record-progress" value="0" max="1"></progress></div>
+    </div>
+  </section>
+
+  <!-- side panel -------------------------------------------------------- -->
+  <aside class="col side" aria-label="Side panel">
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="approvals" role="tab">Approvals <em id="tab-approvals"></em></button>
+      <button class="tab" data-tab="notes" role="tab">Notes <em id="tab-notes"></em></button>
+      <button class="tab" data-tab="log" role="tab">Workflow <em id="tab-log"></em></button>
+    </nav>
+
+    <div class="tab-body" data-panel="approvals">
+      <p class="small dim">A lane waits on <span class="mono">/api/mirror/approvals/:id/wait</span>. Nothing advances until
+        you answer, and a timeout is reported as still waiting — never as a yes.</p>
+      <div id="approvals" class="approvals"></div>
+    </div>
+
+    <div class="tab-body" data-panel="notes" hidden>
+      <form id="note-form" class="composer">
+        <textarea id="note-text" rows="2" placeholder="Note to repeat — Enter to save, Shift+Enter for a new line"></textarea>
+        <button class="btn tiny" type="submit">Pin note</button>
+      </form>
+      <div id="notes" class="notes"></div>
+    </div>
+
+    <div class="tab-body" data-panel="log" hidden>
+      <form id="thought-form" class="composer">
+        <textarea id="thought-text" rows="2" placeholder="What the lane is doing or thinking now…"></textarea>
+        <button class="btn tiny" type="submit">Record</button>
+      </form>
+      <h3 class="small-head">Progress</h3>
+      <div id="thoughts" class="thoughts"></div>
+      <h3 class="small-head">Timeline</h3>
+      <div id="timeline" class="timeline"></div>
+    </div>
+  </aside>
+</main>
+
+<div class="ask-rail" id="ask-rail" hidden></div>
+<div class="toast" id="toast" hidden></div>
+
+<script type="module" src="/mirror.js"></script>
+</body>
+</html>

@@ -83,10 +83,10 @@ export function launchPrerequisite(steps) {
 /**
  * The plan with the launch-and-settle pair spliced in at that prerequisite.
  *
- * One implementation for the places that need it — planning decides it against
- * the desk at plan time, createRun repairs a saved plan without a probe, and a
- * run start checks again because the app can be closed since then — so they
- * cannot insert different steps at different places.
+ * One implementation for the two places that insert it — planning decides it
+ * against the desk at plan time, and a run start checks again because the app
+ * can be closed since then — so they cannot insert different steps at
+ * different places. Creating a run never edits the saved plan.
  *
  * `prepare(step, index)` stamps a caller's own step shape (ids, statuses); the
  * input is cloned unless `clone: false`.

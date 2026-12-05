@@ -92,7 +92,7 @@ import { presentationFromDeepFocus, deepFocusMarkdown } from './presentations-de
 import { addFirewallRule, firewallCheck, firewallStatus, firewallTest, removeFirewallRule, resetFirewallRules, setFirewallMode } from './firewall.js';
 import { factoringStatus, pinStepIntents, planRefactoring, pushRefactorToBuilder, similarSolutions } from './step-factoring.js';
 import { normalizeThinkSettings } from './step-think.js';
-import { appendCloseout, closeoutFor, recordCloseout } from './closeout.js';
+import { appendCloseout, closeoutFor, readCloseout } from './closeout.js';
 import { applyAnalysisSteps, configureAutoRepair, normalizeAutoRepair } from './auto-repair.js';
 import { monitorsStatus } from './monitors.js';
 
@@ -177,6 +177,7 @@ import { prepareRecovery, finalizeRecoveryPack, applyRecoveryPack, listRecoveryP
 import { activePresenter, listPositionMemory, presenterUserInput } from './foreground-presenter.js';
 import { latestMonitorSuggestions, monitorState, startLiveMonitor, stopLiveMonitor } from './live-monitor.js';
 import { observerState } from './app-observer.js';
+import { warmRunspace } from './runspace.js';
 import { livePreview } from './live-preview.js';
 import { vision } from './vision-engine.js';
 import { registerVisionRoutes } from './vision-api.js';
@@ -263,6 +264,7 @@ import {
   startAmbient,
   stopAmbient,
   detectRefreshRate,
+  ambientRefreshRate,
   markAmbientNotification,
   clearAmbientNotifications,
   addAmbientNote,
@@ -291,6 +293,7 @@ import {
   verifyRunSilently,
   recheckRun,
   recoverInterruptedRuns,
+  clearLegacySimulatedChecks,
 } from './engine.js';
 import { normalizeRecheckSettings } from './pending-recheck.js';
 
@@ -314,6 +317,93 @@ import {
   setupSummary,
 } from './setup-commands.js';
 import { portTaken, PORT_ATTEMPTS } from './port-range.js';
+import {
+  addNote as addMirrorNote,
+  addThought,
+  buildDeck,
+  createApproval,
+  decideApproval,
+  frameFile,
+  ingestFrame,
+  mirrorState,
+  readDeck,
+  removeNote,
+  saveExtract,
+  setLane,
+  setMirrorSettings,
+  waitApproval,
+} from './mirror.js';
+import {
+  addFeedback as addWorkbenchFeedback,
+  agentState as workbenchAgents,
+  analyzeDraft,
+  analyzeFile,
+  assembleTasks,
+  buildPipelinePlan,
+  closeTask,
+  compareFileVersions,
+  continueTasks,
+  fileVersions,
+  interpretRequest,
+  listBaselines,
+  listDir,
+  listTasks,
+  listBackups,
+  listJobs as listWorkbenchJobs,
+  listPipelines,
+  listProjects,
+  launchApp,
+  makeFilm,
+  filmCapability,
+  filmFile,
+  listFilms as listWorkbenchFilms,
+  previewApp,
+  projectCommands,
+  projectGraph,
+  readBackup,
+  readJob as readWorkbenchJob,
+  readWorkspaceFile,
+  renameWithReferenceUpdate,
+  restoreVersion,
+  runAgent,
+  runPipeline,
+  runProjectCommand,
+  runTest,
+  scanProject,
+  sendToChat,
+  setBaseline,
+  setConsoleOrigin,
+  startJob,
+  startWatch,
+  stopJob,
+  stopWatch,
+  subscribeJob,
+  workbenchState,
+  writeWorkspaceFile,
+} from './workbench.js';
+import { extractionBoard, recordFact, recordSource, resetExtraction } from './extraction.js';
+import { buildAndTest, listPacks, readPackFile, retryPack, testPackFile } from './program-pack.js';
+import { armOperate, fillAndTest, inspectWindow, operate, operateState, shot as operateShot, shotFile } from './operate.js';
+import {
+  addRoot,
+  createSource,
+  deleteSource,
+  githubProject,
+  listFixes,
+  listRoots,
+  machineStats,
+  openaiInfo,
+  projectInfo,
+  readDocument,
+  removeRoot,
+  research,
+  runFix,
+  searchDocs,
+  sourcesState,
+  testSource,
+  topProcesses,
+  updateSource,
+} from './sources.js';
 
 const START_PORT = Number(process.env.PORT) || 4317;
 // Mutable: when the requested port is taken the console listens on the next
@@ -571,7 +661,8 @@ function workflowView(w) {
 }
 
 function buildState() {
-  reconcileStuckReplans({ live: replanning });
+  // A read reports the store as it is; the stuck-replan sweep runs on its own
+  // timer (see onListening) instead of repairing state inside GET /api/state.
   const d = db();
   const proposalState = listProposals({ limit: 20 });
   const continuity = continuityState();
@@ -919,6 +1010,614 @@ route('GET', /^\/api\/live\/stream$/, async (req, res) => {
     clearInterval(ping);
     off();
   });
+});
+
+/* ---------------- Live mirror ----------------
+ * The mirror reads a frame the browser sends, profiles it into elements, and
+ * queues anything the screen is asking about. Approvals are the one blocking
+ * call: a lane waits on /wait and continues only when a human decides. */
+route('GET', /^\/api\/mirror$/, async (req, res) => sendJson(res, 200, mirrorState()));
+
+route('PATCH', /^\/api\/mirror$/, async (req, res) => {
+  const body = await readBody(req);
+  sendJson(res, 200, setMirrorSettings(body || {}));
+});
+
+route('POST', /^\/api\/mirror\/frames$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await ingestFrame(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('PATCH', /^\/api\/mirror\/lanes\/([1-5])$/, async (req, res, [id]) => {
+  const body = await readBody(req);
+  const out = setLane(Number(id), body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/mirror\/notes$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = addMirrorNote(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('DELETE', /^\/api\/mirror\/notes\/([^/]+)$/, async (req, res, [id]) => {
+  const out = removeNote(id);
+  sendJson(res, out.ok ? 200 : 404, out);
+});
+
+route('POST', /^\/api\/mirror\/thoughts$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = addThought(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/mirror\/approvals$/, async (req, res, match, url) => {
+  const status = url?.searchParams?.get('status') || '';
+  const state = mirrorState();
+  const approvals = status ? state.approvals.filter((item) => item.status === status) : state.approvals;
+  sendJson(res, 200, { ok: true, approvals, pending: state.pending });
+});
+
+route('POST', /^\/api\/mirror\/approvals$/, async (req, res) => {
+  const body = await readBody(req);
+  const approval = createApproval(body || {});
+  if (!approval) return fail(res, 400, 'An approval needs a question.');
+  sendJson(res, 200, { ok: true, approval });
+});
+
+route('POST', /^\/api\/mirror\/approvals\/([^/]+)\/decide$/, async (req, res, [id]) => {
+  const body = await readBody(req);
+  const out = decideApproval(id, body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+// Blocks until a human answers or the wait expires, so a caller never has to
+// poll and never mistakes silence for consent.
+route('GET', /^\/api\/mirror\/approvals\/([^/]+)\/wait$/, async (req, res, [id], url) => {
+  const timeoutMs = Number(url?.searchParams?.get('timeoutMs')) || 25000;
+  const out = await waitApproval(id, { timeoutMs });
+  sendJson(res, out.ok ? 200 : 404, out);
+});
+
+route('POST', /^\/api\/mirror\/files$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = saveExtract(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/mirror\/decks$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = buildDeck(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/mirror\/decks\/([^/]+)$/, async (req, res, [name]) => {
+  const html = readDeck(name);
+  if (!html) return fail(res, 404, 'No such deck.');
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(html);
+});
+
+/* ---------------- Workbench ----------------
+ * Files, runs, tests, pipelines and the two grouping slots. Every write keeps
+ * a backup, every run can be stopped, and a model is only ever consulted
+ * through an endpoint that is already configured. */
+route('GET', /^\/api\/workbench$/, async (req, res, match, url) => {
+  sendJson(res, 200, workbenchState(url?.searchParams?.get('project') || ''));
+});
+
+route('GET', /^\/api\/workbench\/projects$/, async (req, res) => sendJson(res, 200, listProjects()));
+
+route('GET', /^\/api\/workbench\/dir$/, async (req, res, match, url) => {
+  const out = listDir(url?.searchParams?.get('path') || '');
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/file$/, async (req, res, match, url) => {
+  const out = readWorkspaceFile(url?.searchParams?.get('path') || '');
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('PUT', /^\/api\/workbench\/file$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = writeWorkspaceFile(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/backups$/, async (req, res) => {
+  sendJson(res, 200, { ok: true, backups: listBackups(25) });
+});
+
+route('GET', /^\/api\/workbench\/backups\/([^/]+)$/, async (req, res, [name]) => {
+  const out = readBackup(name);
+  sendJson(res, out.ok ? 200 : 404, out);
+});
+
+route('POST', /^\/api\/workbench\/run$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = startJob(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/jobs$/, async (req, res) => {
+  sendJson(res, 200, { ok: true, jobs: listWorkbenchJobs(12) });
+});
+
+route('GET', /^\/api\/workbench\/jobs\/([^/]+)$/, async (req, res, [id]) => {
+  const out = readWorkbenchJob(id);
+  sendJson(res, out.ok ? 200 : 404, out);
+});
+
+route('POST', /^\/api\/workbench\/jobs\/([^/]+)\/stop$/, async (req, res, [id]) => {
+  const out = stopJob(id);
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+// Program output as it happens. A finished job is sent once and the stream ends.
+route('GET', /^\/api\/workbench\/jobs\/([^/]+)\/stream$/, async (req, res, [id]) => {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+  });
+  res.write(': connected\n\n');
+  let off = () => {};
+  off = subscribeJob(id, (event) => {
+    try {
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    } catch {
+      off();
+    }
+  }, () => {
+    try {
+      res.end();
+    } catch {
+      /* already closed */
+    }
+  });
+  const current = readWorkbenchJob(id);
+  if (!current.ok || current.job.status !== 'running') {
+    try {
+      res.write(`data: ${JSON.stringify({ type: 'end', job: current.job || null })}\n\n`);
+      res.end();
+    } catch {
+      /* already closed */
+    }
+    off();
+    return;
+  }
+  const ping = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(ping);
+    }
+  }, 20000);
+  ping.unref?.();
+  req.on('close', () => {
+    clearInterval(ping);
+    off();
+  });
+});
+
+route('POST', /^\/api\/workbench\/test$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await runTest(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/watch$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = startWatch(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('DELETE', /^\/api\/workbench\/watch$/, async (req, res, match, url) => {
+  const out = stopWatch(url?.searchParams?.get('project') || '');
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/project$/, async (req, res, match, url) => {
+  const out = scanProject(url?.searchParams?.get('project') || '');
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+// The test and preview commands a folder offers, and running one of them. The
+// browser sends a key, never a command: it can only start what was detected.
+route('GET', /^\/api\/workbench\/commands$/, async (req, res, match, url) => {
+  const out = projectCommands(url?.searchParams?.get('project') || '');
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/commands\/run$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = runProjectCommand(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/pipelines$/, async (req, res, match, url) => {
+  sendJson(res, 200, { ok: true, pipelines: listPipelines(url?.searchParams?.get('project') || '') });
+});
+
+route('POST', /^\/api\/workbench\/pipelines$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = buildPipelinePlan(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/pipelines\/([^/]+)\/run$/, async (req, res, [id]) => {
+  const out = await runPipeline(id);
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/interpret$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = interpretRequest(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/chat$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await sendToChat(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/feedback$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = addWorkbenchFeedback(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/agents$/, async (req, res) => {
+  sendJson(res, 200, { ok: true, agents: workbenchAgents() });
+});
+
+route('POST', /^\/api\/workbench\/agents\/([ab])\/run$/, async (req, res, [slot]) => {
+  const body = await readBody(req);
+  const out = await runAgent(slot, body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+/* ---------------- Analysis, versions, references, tasks ----------------
+ * The guard layer: what a file defines, what an edit removed, what versions
+ * exist, whether the imports still resolve, and what is left to do. */
+route('GET', /^\/api\/workbench\/analyze$/, async (req, res, match, url) => {
+  const out = analyzeFile({ file: url?.searchParams?.get('file') || '' });
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+// A draft is analysed without being saved: live typing never touches the file.
+route('POST', /^\/api\/workbench\/analyze$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await analyzeDraft(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/baseline$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = setBaseline(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/baselines$/, async (req, res) => {
+  sendJson(res, 200, { ok: true, baselines: listBaselines() });
+});
+
+route('GET', /^\/api\/workbench\/versions$/, async (req, res, match, url) => {
+  const out = fileVersions({ file: url?.searchParams?.get('file') || '' });
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/versions\/compare$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = compareFileVersions(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/recover$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = restoreVersion(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/graph$/, async (req, res, match, url) => {
+  const out = projectGraph({ project: url?.searchParams?.get('project') || '' });
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/rename$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = renameWithReferenceUpdate(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/tasks$/, async (req, res, match, url) => {
+  sendJson(res, 200, { ok: true, tasks: listTasks({ project: url?.searchParams?.get('project') || '' }) });
+});
+
+route('POST', /^\/api\/workbench\/tasks$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = assembleTasks(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/tasks\/continue$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await continueTasks(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/tasks\/([^/]+)\/close$/, async (req, res, [id]) => {
+  const body = await readBody(req);
+  const out = closeTask({ id, ...(body || {}) });
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/launch$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await launchApp(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/films$/, async (req, res) => {
+  const out = await filmCapability();
+  sendJson(res, 200, out);
+});
+
+route('POST', /^\/api\/workbench\/films$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await makeFilm(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+// A film this console wrote, played straight from the data folder.
+route('GET', /^\/api\/workbench\/films\/([^/]+)$/, async (req, res, [name]) => {
+  const found = filmFile(name);
+  if (!found) return fail(res, 404, 'No such film.');
+  let stat;
+  try {
+    stat = fs.statSync(found.file);
+  } catch (error) {
+    return fail(res, 500, error.message);
+  }
+  res.writeHead(200, {
+    'content-type': 'video/mp4',
+    'content-length': stat.size,
+    'cache-control': 'no-store',
+    'accept-ranges': 'bytes',
+  });
+  fs.createReadStream(found.file).pipe(res);
+});
+
+route('POST', /^\/api\/workbench\/preview$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await previewApp(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+/* ---------------- Sources: connections, this machine, reference paths ------------- */
+route('GET', /^\/api\/sources$/, async (req, res) => sendJson(res, 200, sourcesState()));
+
+route('POST', /^\/api\/sources$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = createSource(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+// Reserved words are separate endpoints below, not connection ids.
+route('POST', /^\/api\/sources\/(?!roots$|research$|project$|machine$|processes$|fixes$|docs$|github$|openai$)([^/]+)$/, async (req, res, [id]) => {
+  const body = await readBody(req);
+  const out = updateSource(id, body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('DELETE', /^\/api\/sources\/([^/]+)$/, async (req, res, [id]) => {
+  const out = deleteSource(id);
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+// A test that reached a refusal is still a finished test: the answer carries
+// ok:false and the reason, so this is 200 with a diagnosis, not a bad request.
+route('POST', /^\/api\/sources\/([^/]+)\/test$/, async (req, res, [id]) => {
+  const out = await testSource(id);
+  sendJson(res, 200, out);
+});
+
+route('GET', /^\/api\/sources\/machine$/, async (req, res, match, url) => {
+  const out = await machineStats({ force: url?.searchParams?.get('force') === '1' });
+  sendJson(res, out.ok ? 200 : 500, out);
+});
+
+route('GET', /^\/api\/sources\/processes$/, async (req, res, match, url) => {
+  const out = await topProcesses({ sort: url?.searchParams?.get('sort') || 'cpu', limit: url?.searchParams?.get('limit') || 15 });
+  sendJson(res, out.ok ? 200 : 500, out);
+});
+
+route('GET', /^\/api\/sources\/fixes$/, async (req, res, match, url) => {
+  sendJson(res, 200, { ok: true, fixes: listFixes({ problem: url?.searchParams?.get('problem') || '', query: url?.searchParams?.get('q') || '' }) });
+});
+
+route('POST', /^\/api\/sources\/fixes\/([^/]+)\/run$/, async (req, res, [id]) => {
+  const body = await readBody(req);
+  const out = await runFix({ id, confirm: Boolean(body?.confirm) });
+  sendJson(res, out.ok ? 200 : out.manual ? 409 : 400, out);
+});
+
+route('GET', /^\/api\/sources\/roots$/, async (req, res) => sendJson(res, 200, { ok: true, roots: listRoots() }));
+
+route('POST', /^\/api\/sources\/roots$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = addRoot(body || {});
+  sendJson(res, out.ok ? 200 : out.needsConfirm ? 409 : 400, out);
+});
+
+route('DELETE', /^\/api\/sources\/roots\/([^/]+)$/, async (req, res, [id]) => {
+  const out = removeRoot(id);
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/sources\/docs\/search$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = searchDocs(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/sources\/docs$/, async (req, res, match, url) => {
+  const out = await readDocument({ file: url?.searchParams?.get('file') || '' });
+  sendJson(res, out.ok ? 200 : out.needsRoot ? 403 : 400, out);
+});
+
+route('POST', /^\/api\/sources\/research$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = research(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/sources\/github$/, async (req, res, match, url) => {
+  const out = await githubProject({ repo: url?.searchParams?.get('repo') || '', sourceId: url?.searchParams?.get('source') || '' });
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/sources\/openai$/, async (req, res, match, url) => {
+  const out = await openaiInfo({ sourceId: url?.searchParams?.get('source') || '' });
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/sources\/project$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await projectInfo(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+/* ---------------- Extraction: the three boxes that fill in as work happens ---------- */
+route('GET', /^\/api\/extraction$/, async (req, res) => sendJson(res, 200, extractionBoard()));
+
+// The model pushes what it learned, and which page/file it learned it from.
+route('POST', /^\/api\/extraction$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = String(body?.kind || 'fact') === 'source' ? recordSource(body || {}) : recordFact(body || {});
+  sendJson(res, out.ok ? 200 : 400, { ...out, board: extractionBoard() });
+});
+
+// Clearing the board only forgets what was pushed; versions and screen labels
+// are derived and survive.
+route('DELETE', /^\/api\/extraction$/, async (req, res) => {
+  resetExtraction();
+  sendJson(res, 200, { ok: true, board: extractionBoard() });
+});
+
+/* ---------------- Program packs: a program becomes an application on disk -------- */
+
+route('GET', /^\/api\/packs$/, async (req, res) => sendJson(res, 200, { ok: true, packs: listPacks() }));
+
+// What can be packed right now: the programs in the Builder.
+route('GET', /^\/api\/packs\/programs$/, async (req, res) => {
+  const programs = (db().workflows || []).map((workflow) => ({
+    id: workflow.id,
+    name: workflow.name,
+    intent: workflow.description || '',
+    steps: (workflow.steps || []).length,
+    archived: workflow.status === 'archived',
+  }));
+  sendJson(res, 200, { ok: true, programs });
+});
+
+// Build, test, review, and retry once when the review names a safe fix.
+route('POST', /^\/api\/packs\/build$/, async (req, res) => {
+  const body = await readBody(req);
+  const workflow = (db().workflows || []).find((entry) => entry.id === String(body?.workflowId || ''));
+  if (!workflow) return fail(res, 404, 'Program not found');
+  try {
+    const pack = await buildAndTest({ workflow, board: extractionBoard() });
+    logActivity('pack', `Built ${pack.name}: ${pack.status}${pack.retried ? ' after one retry' : ''}`, { packId: pack.id });
+    sendJson(res, 200, { ok: true, pack });
+  } catch (err) {
+    fail(res, 500, `Could not build the pack: ${err.message}`);
+  }
+});
+
+route('POST', /^\/api\/packs\/([^/]+)\/test$/, async (req, res, [id]) => {
+  const pack = await testPackFile(id);
+  if (!pack) return fail(res, 404, 'Pack not found');
+  sendJson(res, 200, { ok: true, pack });
+});
+
+route('POST', /^\/api\/packs\/([^/]+)\/retry$/, async (req, res, [id]) => {
+  const pack = await retryPack(id, { board: extractionBoard() });
+  if (!pack) return fail(res, 404, 'Pack not found');
+  logActivity('pack', `Rebuilt ${pack.name}: ${pack.status}`, { packId: pack.id });
+  sendJson(res, 200, { ok: true, pack });
+});
+
+// A pack's own file, as text. Only the files the pack is made of.
+route('GET', /^\/api\/packs\/([^/]+)\/file\/([^/]+)$/, async (req, res, [id, name]) => {
+  const content = readPackFile(id, name);
+  if (content === null) return fail(res, 404, 'Pack file not found');
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(content);
+});
+
+// The picture a frame's labels were read from.
+route('GET', /^\/api\/mirror\/frames\/([^/]+)$/, async (req, res, [id]) => {
+  const found = frameFile(id);
+  if (!found) return sendJson(res, 404, { ok: false, error: 'No such frame.' });
+  try {
+    const body = fs.readFileSync(found.file);
+    res.writeHead(200, { 'content-type': found.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    res.end(body);
+  } catch (error) {
+    sendJson(res, 500, { ok: false, error: error.message });
+  }
+});
+
+/* ---------------- Operate: let the AI drive a program, armed and logged ---------- */
+route('GET', /^\/api\/operate$/, async (req, res) => sendJson(res, 200, operateState()));
+
+route('POST', /^\/api\/operate\/arm$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = armOperate({ allow: body?.allow !== false });
+  sendJson(res, 200, { ...out, state: operateState() });
+});
+
+route('POST', /^\/api\/operate\/inspect$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await inspectWindow(body || {});
+  sendJson(res, 200, out);
+});
+
+route('POST', /^\/api\/operate\/run$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await operate(body || {});
+  sendJson(res, out.blocked ? 409 : out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/operate\/fill$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await fillAndTest(body || {});
+  sendJson(res, out.blocked ? 409 : out.ok ? 200 : 400, out);
+});
+
+// A screenshot of the desktop, on request.
+route('POST', /^\/api\/operate\/shot$/, async (req, res) => {
+  const out = await operateShot();
+  sendJson(res, out.ok ? 200 : 500, out);
+});
+
+route('GET', /^\/api\/operate\/shots\/([^/]+)$/, async (req, res, [name]) => {
+  const file = shotFile(name);
+  if (!file) return sendJson(res, 404, { ok: false, error: 'No such screenshot.' });
+  try {
+    const body = fs.readFileSync(file);
+    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    res.end(body);
+  } catch (error) {
+    sendJson(res, 500, { ok: false, error: error.message });
+  }
 });
 
 /* ---------------- Stream bridge ---------------- */
@@ -1608,11 +2307,13 @@ route('POST', /^\/api\/factoring\/solutions$/, async (req, res) => {
 });
 
 /* ---------------- Closeout: predicted follow-up steps after a run ---------- */
+// A read never records: the run's closeout is written when the run ends, and
+// the append route below writes one on demand. A GET only reports what is there.
 route('GET', /^\/api\/closeout\/([^/]+)$/, async (req, res, [id]) => {
   try {
     const run = findRun(id);
     if (!run) throw new Error('Run not found');
-    sendJson(res, 200, { ok: true, closeout: closeoutFor(run) || recordCloseout(run) });
+    sendJson(res, 200, { ok: true, closeout: readCloseout(run) });
   } catch (err) {
     fail(res, err.message === 'Run not found' ? 404 : 400, err.message);
   }
@@ -2236,6 +2937,12 @@ route('POST', /^\/api\/shortcuts\/habits\/([^/]+)\/replay$/, async (req, res, [i
 route('GET', /^\/api\/ambient$/, async (req, res) => sendJson(res, 200, { ok: true, ambient: ambientState() }));
 
 route('GET', /^\/api\/ambient\/refresh$/, async (req, res) => {
+  // The read reports the last measurement; probing the display again writes
+  // the clock, so that lives on the POST below.
+  sendJson(res, 200, { ok: true, ...ambientRefreshRate(), ambient: ambientState() });
+});
+
+route('POST', /^\/api\/ambient\/refresh$/, async (req, res) => {
   const rate = await detectRefreshRate();
   sendJson(res, 200, { ok: true, ...rate, ambient: ambientState() });
 });
@@ -2632,7 +3339,13 @@ route('POST', /^\/api\/missions\/([^/]+)\/(start|pause|resume|cancel|check|repla
 });
 
 route('GET', /^\/api\/models$/, async (req, res, _params, url) => {
-  const result = await listModels(url.searchParams.get('refresh') === '1');
+  // A read may fetch the list, but it never fills the cache; the POST does.
+  const result = await listModels(url.searchParams.get('refresh') === '1', { store: false });
+  sendJson(res, result.ok ? 200 : 502, result);
+});
+
+route('POST', /^\/api\/models$/, async (req, res) => {
+  const result = await listModels(true);
   sendJson(res, result.ok ? 200 : 502, result);
 });
 
@@ -5206,7 +5919,20 @@ server.on('error', (err) => {
 
 server.listen(PORT, HOST, onListening);
 
-function onListening() {
+async function onListening() {
+  // The workbench needs this console's own address as soon as it answers, so a
+  // preview that would start a second copy can offer this one instead.
+  setConsoleOrigin(`http://${HOST}:${PORT}`);
+  // The host takes about two seconds to start and compile its classes. Starting
+  // it with the rest of boot means the first ambient sample does not pay that
+  // and miss a poll; the rest of startup runs while it warms in the background.
+  const warming = IS_WINDOWS
+    ? warmRunspace()
+        .then((warm) => {
+          if (!warm.ok) console.warn(`[runspace] Warm host failed after ${warm.ms} ms: ${warm.error}`);
+        })
+        .catch((err) => console.warn(`[runspace] Warm host failed: ${err.message}`))
+    : Promise.resolve();
   updateDataLock(DATA, PORT);
   ensureToolFiles();
   ensurePythonFiles();
@@ -5220,6 +5946,14 @@ function onListening() {
     recoverInterruptedRuns();
   } catch (err) {
     console.warn(`[engine] Interrupted-run recovery failed: ${err.message}`);
+  }
+  // A simulated run from before the queue-only rule still shows its silent
+  // checks and review attempts: drop them once so the loop has nothing to read.
+  try {
+    const cleared = clearLegacySimulatedChecks();
+    if (cleared.length) console.log(`[engine] Cleared legacy check state on ${cleared.join(', ')}`);
+  } catch (err) {
+    console.warn(`[engine] Legacy simulated-run cleanup failed: ${err.message}`);
   }
   try {
     backfillWorkflowMemory();
@@ -5279,10 +6013,22 @@ function onListening() {
   // reads the window in front through this reader and reorders the queue, so the
   // open tab is never the engine and no timer has to race the run.
   configureAutoRepair({ read: readMonitorLabels });
+  // Wait for the warm host before sampling starts, or the first sample still
+  // queues behind the start and compile it was meant to avoid.
+  await warming;
   startAmbient();
   // Front the model provider with the local Respan Gateway when it is enabled.
   if (db().settings.gatewayEnabled) ensureGateway().catch((err) => console.warn(`[gateway] ${err.message}`));
   setInterval(scanElementLinks, 5000).unref?.();
+  // Repair a replan left `planning` by a console that is gone, the same way the
+  // startup pass does, without waiting for a poll or a manual replan.
+  setInterval(() => {
+    try {
+      reconcileStuckReplans({ live: replanning });
+    } catch (err) {
+      console.warn(`[replan] Stuck-replan sweep failed: ${err.message}`);
+    }
+  }, 15000).unref?.();
   try {
     fs.writeFileSync(path.join(DATA, 'port'), String(PORT));
   } catch (err) {
