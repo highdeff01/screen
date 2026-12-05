@@ -27,6 +27,30 @@ export function slug(text, fallback = 'item') {
   );
 }
 
+const ADMIN_SALT = 'sightline-local-admin-v1';
+/**
+ * The documented default password's hash, computed once and kept as the
+ * constant it is.
+ *
+ * Seeding used to derive it with scrypt on every boot — and every test process
+ * seeds its own store. scrypt's working set is ~16 MB, so a loaded machine
+ * could fail the allocation and crash the console at listen time with
+ * "scrypt derivation failed". Nothing about a fixed default password needs to
+ * be derived again; an operator-set password still is, once per process.
+ */
+const DEFAULT_ADMIN_HASH =
+  '9d985a2a17b98e94807a22c5631a785191096cb1ed049bfea4661910da422feea29f085a3f8e7b3857b4ff3171a38662882b4a002e7f3863c2530c4aaf283c87';
+let envAdminHash = null;
+function seedAdminHash() {
+  if (!process.env.SIGHTLINE_ADMIN_PASSWORD) return DEFAULT_ADMIN_HASH;
+  if (!envAdminHash) {
+    envAdminHash = crypto
+      .scryptSync(process.env.SIGHTLINE_ADMIN_PASSWORD, ADMIN_SALT, 64)
+      .toString('hex');
+  }
+  return envAdminHash;
+}
+
 const WORKFLOW_ONE = 'wf_notepad_smoke';
 const WORKFLOW_TWO = 'wf_desktop_click_probe';
 const WORKFLOW_THREE = 'wf_desktop_browser_handoff';
@@ -132,10 +156,8 @@ function seed() {
     },
     admin: {
       username: 'admin',
-      salt: 'sightline-local-admin-v1',
-      hash: crypto
-        .scryptSync(process.env.SIGHTLINE_ADMIN_PASSWORD || 'sightline-admin', 'sightline-local-admin-v1', 64)
-        .toString('hex'),
+      salt: ADMIN_SALT,
+      hash: seedAdminHash(),
       mustChange: true,
       createdAt: ts,
     },

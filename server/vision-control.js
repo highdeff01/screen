@@ -37,9 +37,9 @@
  * the platform reports live control, and `stop()` ends the loop at the next
  * check between actions.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { chat, parseJsonLoose } from './llm.js';
+import { reviewFrameImage } from './review-image.js';
 import { executeStep, readPresence, runPowerShell } from './automation.js';
 import { vision } from './vision-engine.js';
 import { visionReview } from './vision-review.js';
@@ -623,8 +623,7 @@ export function createVisionController({
   function frameImage(entry) {
     if (!entry?.file) return null;
     try {
-      const bytes = fs.readFileSync(path.resolve(dataDir, String(entry.file)));
-      return bytes.length ? bytes.toString('base64') : null;
+      return reviewFrameImage(path.resolve(dataDir, String(entry.file)))?.base64 || null;
     } catch {
       return null;
     }

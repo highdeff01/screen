@@ -47,7 +47,10 @@ const state = {
   held: null,
 };
 
-function runGit(args, timeoutMs = 30000) {
+// A background sync command should never need a minute, but on a busy machine
+// with a scanner on the repo a 30 s budget turned load into a failed sync. The
+// budget is a stuck-process guard, not a performance target.
+function runGit(args, timeoutMs = 60000) {
   return new Promise((resolve) => {
     execFile(
       'git',

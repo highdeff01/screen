@@ -888,6 +888,11 @@ export async function detectRefreshRate() {
   return { hz: runtime.hz, source: runtime.hzSource };
 }
 
+/** The refresh rate measured last, read without probing the display again. */
+export function ambientRefreshRate() {
+  return { hz: Number(runtime.hz) || 60, source: runtime.hzSource || 'default' };
+}
+
 export function startAmbient() {
   const a = ensureAmbient();
   if (!a.enabled || runtime.frameTimer) return false;

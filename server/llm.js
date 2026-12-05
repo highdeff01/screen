@@ -429,7 +429,11 @@ export function tagsUrl() {
 
 let modelCache = { at: 0, models: [], url: '' };
 
-export async function listModels(force = false) {
+/**
+ * The configured server's models. `store:false` keeps a read from filling the
+ * cache: only a mutation route or the console's own work updates it.
+ */
+export async function listModels(force = false, { store = true } = {}) {
   const openAi = useOpenAi(db().settings);
   const url = tagsUrl();
   if (!force && modelCache.url === url && Date.now() - modelCache.at < 60000 && modelCache.models.length) {
@@ -463,7 +467,7 @@ export async function listModels(force = false) {
             }
       )
       .sort((a, b) => a.name.localeCompare(b.name));
-    modelCache = { at: Date.now(), models, url };
+    if (store) modelCache = { at: Date.now(), models, url };
     return { ok: true, models, url };
   } catch (err) {
     return {
