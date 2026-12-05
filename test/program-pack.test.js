@@ -101,6 +101,89 @@ test('a program with no steps is blocked with a reason, not a guessed fix', asyn
   assert.match(pack.review.why, /no steps/i);
 });
 
+test('a pack whose steps are local carries them out itself, with no console', async () => {
+  const workflow = program({
+    id: 'wf_offline_app',
+    name: 'Offline note builder',
+    description: 'write a note file and check it, without a desktop',
+    steps: [
+      { id: 'a', type: 'wait', name: 'Wait a moment', params: { ms: 5 } },
+      { id: 'b', type: 'note', name: 'Say hello', params: { text: 'hello from the pack' } },
+      { id: 'c', type: 'writeTextFile', name: 'Write the note', params: { path: 'note.txt', text: 'built without a console' } },
+      { id: 'd', type: 'expect', name: 'The note exists', params: { kind: 'file', value: 'out/note.txt' } },
+    ],
+  });
+  const pack = await packs.buildAndTest({ workflow, board });
+  assert.equal(pack.status, 'passed');
+  assert.equal(pack.manifest.counts.offline, 4);
+  assert.equal(pack.manifest.counts.live, 0);
+
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pack-run-'));
+  try {
+    const out = execFileSync(process.execPath, [path.join(pack.dir, 'app.mjs'), '--run'], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, SIGHTLINE_URL: 'http://127.0.0.1:1' },
+    });
+    assert.match(out, /ran 4 step\(s\) offline/);
+    assert.match(out, /skipped 0/);
+    assert.match(out, /hello from the pack/);
+    assert.match(out, /wrote out[\\/]note\.txt/);
+    assert.equal(fs.readFileSync(path.join(cwd, 'out', 'note.txt'), 'utf8'), 'built without a console');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('a desktop-only program runs nothing offline and says what it skipped', async () => {
+  const pack = await packs.buildAndTest({
+    workflow: program({
+      id: 'wf_live_only',
+      name: 'Desktop only',
+      steps: [
+        { id: 'a', type: 'launchApp', name: 'Open Notepad', params: { target: 'notepad.exe' } },
+        { id: 'b', type: 'expect', name: 'Window is present', params: { kind: 'window', value: 'Notepad' } },
+      ],
+    }),
+    board,
+  });
+  assert.equal(pack.status, 'passed');
+  assert.equal(pack.manifest.counts.offline, 0);
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pack-run-'));
+  try {
+    const out = execFileSync(process.execPath, [path.join(pack.dir, 'app.mjs'), '--run'], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, SIGHTLINE_URL: 'http://127.0.0.1:1' },
+    });
+    assert.match(out, /ran 0 step\(s\) offline/);
+    assert.match(out, /skipped 2/);
+    assert.match(out, /--console/);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('the app refuses a write that climbs out of its folder', () => {
+  const built = packs.buildPack({
+    workflow: program({
+      id: 'wf_escape',
+      name: 'Escape probe',
+      steps: [{ id: 'a', type: 'writeTextFile', name: 'Write outside', params: { path: '../escape.txt', text: 'nope' } }],
+    }),
+    board,
+  });
+  assert.throws(
+    () =>
+      execFileSync(process.execPath, [path.join(built.dir, 'app.mjs'), '--run'], {
+        cwd: fs.mkdtempSync(path.join(os.tmpdir(), 'pack-run-')),
+        encoding: 'utf8',
+        env: { ...process.env, SIGHTLINE_URL: 'http://127.0.0.1:1' },
+      }),
+    (error) => /refusing a path/.test(String(error.stdout || ''))
+  );
+});
+
 test('a pack only hands back its own files', async () => {
   const pack = packs.listPacks()[0];
   assert.ok(packs.readPackFile(pack.id, 'README.md'));

@@ -7,8 +7,9 @@
  * versions and facts around it — and writes a pack: a folder that stands alone.
  *
  *   pack.json     what the program is, what it needs, what it has learned
- *   app.mjs       the application: prints the plan, starts the program in the
- *                 console and follows it, prints the whole pack as JSON
+ *   app.mjs       the application: carries out the steps that need no desktop
+ *                 itself, hands the rest to the console, prints the plan or the
+ *                 pack as JSON
  *   README.md     the details: intent, apps and versions, steps, suggestions
  *   program.json  the replayable bundle: steps plus knowledge, no desktop code
  *   test.mjs      a real node:test suite for the pack
@@ -59,21 +60,53 @@ function stepLabel(step) {
 }
 
 /**
+ * Which steps the pack can carry out by itself.
+ *
+ * Only steps whose effect is local and deterministic qualify: a wait, a note, a
+ * text file written under the run folder, and file checks. Anything that touches
+ * the desktop, a window, the clipboard, the model or the console's own stores is
+ * reported as skipped rather than faked.
+ */
+export function offlineKind(step = {}) {
+  const type = String(step.type || '');
+  const params = step.params && typeof step.params === 'object' ? step.params : {};
+  if (type === 'wait') return 'wait';
+  if (type === 'note') return 'note';
+  if (type === 'writeTextFile') return 'write-file';
+  if (type === 'expect' && params.kind === 'file') return 'expect-file';
+  if (type === 'waitFor' && params.kind === 'file') return 'wait-file';
+  return null;
+}
+
+function skipReason(step = {}) {
+  if (!step.type) return 'has no action type, so nothing can carry it out';
+  return `${step.type} needs the desktop or the console`;
+}
+
+/**
  * Read a program and the board into a pack, without touching the disk.
  *
  * Nothing here invents a step: the manifest carries exactly the steps the
- * program has, and `issues` names what would make the pack unusable so the
- * review can say it before a test fails on it.
+ * program has, with the parameters the app needs to carry one out, and `issues`
+ * names what would make the pack unusable so the review can say it before a
+ * test fails on it.
  */
 export function planPack({ workflow = {}, board = {}, now = new Date().toISOString() } = {}) {
-  const steps = (Array.isArray(workflow.steps) ? workflow.steps : []).map((step, index) => ({
-    n: index + 1,
-    id: String(step.id || `step-${index + 1}`),
-    type: text(step.type, 40),
-    name: text(step.name, 120),
-    detail: paramSummary(step.params),
-    optional: Boolean(step.optional),
-  }));
+  const steps = (Array.isArray(workflow.steps) ? workflow.steps : []).map((step, index) => {
+    const params = step.params && typeof step.params === 'object' ? step.params : {};
+    const offline = offlineKind({ type: step.type, params });
+    return {
+      n: index + 1,
+      id: String(step.id || `step-${index + 1}`),
+      type: text(step.type, 40),
+      name: text(step.name, 120),
+      detail: paramSummary(params),
+      params,
+      optional: Boolean(step.optional),
+      offline: Boolean(offline),
+      why: offline ? '' : skipReason({ type: step.type }),
+    };
+  });
 
   const sources = items(board.boxes?.sources);
   const applications = sources
@@ -122,7 +155,7 @@ export function planPack({ workflow = {}, board = {}, now = new Date().toISOStri
 
   const manifest = {
     kind: 'program-pack',
-    version: 1,
+    version: 2,
     id: `pack_${slug(workflow.id || workflow.name)}`,
     name: text(workflow.name, 120) || 'Untitled program',
     intent: text(workflow.description, 400),
@@ -137,6 +170,11 @@ export function planPack({ workflow = {}, board = {}, now = new Date().toISOStri
     versions,
     knowledge,
     suggestions,
+    counts: {
+      steps: steps.length,
+      offline: steps.filter((step) => step.offline).length,
+      live: steps.filter((step) => !step.offline).length,
+    },
     files: PACK_FILES.slice(),
   };
   return { manifest, issues, suggestions, steps };
@@ -170,11 +208,14 @@ function renderApp(manifest) {
       '#!/usr/bin/env node',
       `// ${manifest.name} — built by Sightline from the program "${manifest.intent || manifest.name}".`,
       '//',
-      '//   node app.mjs --plan   print what the program does (no console needed)',
-      '//   node app.mjs --json   print the whole pack as JSON',
-      '//   node app.mjs --run    start the program in the console and follow it',
+      '//   node app.mjs             the plan (same as --plan)',
+      '//   node app.mjs --run       carry out the steps that need no desktop, no console',
+      '//   node app.mjs --console   hand the whole program to the console',
+      '//   node app.mjs --json      the pack as JSON',
       '//',
-      '// The console address is $SIGHTLINE_URL, default http://127.0.0.1:4317.',
+      '// $SIGHTLINE_URL is the console address for --console, default http://127.0.0.1:4317.',
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
       "import process from 'node:process';",
       '',
       `const PACK = ${pack};`,
@@ -184,10 +225,81 @@ function renderApp(manifest) {
       '  const lines = [PACK.name, `intent: ${PACK.intent || "(none recorded)"}`, ""];',
       '  for (const step of PACK.program.steps) {',
       '    const detail = step.detail ? ` — ${step.detail}` : "";',
-      '    lines.push(`${step.n}. ${step.name || step.type} [${step.type}]${detail}`);',
+      '    const mode = step.offline ? " (offline)" : " (needs the desktop)";',
+      '    lines.push(`${step.n}. ${step.name || step.type} [${step.type}]${mode}${detail}`);',
       '  }',
       '  if (PACK.applications.length) lines.push("", `apps: ${PACK.applications.map((app) => app.name).join(", ")}`);',
+      '  lines.push("", `${PACK.counts.offline} of ${PACK.counts.steps} step(s) run without the console.`);',
       '  return lines.join("\\n");',
+      '}',
+      '',
+      'function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }',
+      '',
+      '// Writes stay under out/ in the folder the app runs in; a path that climbs out is refused.',
+      'function localName(value) {',
+      '  const name = String(value || "").replace(/^[\\\\/]+/, "");',
+      '  if (!name || name.split(/[\\\\/]+/).includes("..")) throw new Error(`refusing a path outside the run folder: ${value}`);',
+      '  return name;',
+      '}',
+      '',
+      'async function runStep(step) {',
+      '  const p = step.params || {};',
+      '  if (step.type === "wait") {',
+      '    const ms = Math.max(0, Math.min(Number(p.ms === undefined ? 1000 : p.ms) || 0, 10000));',
+      '    await sleep(ms);',
+      '    return `waited ${ms} ms`;',
+      '  }',
+      '  if (step.type === "note") return `noted "${String(p.text || "")}"`;',
+      '  if (step.type === "writeTextFile") {',
+      '    const file = path.join(process.cwd(), "out", localName(p.path || p.filename || "text.txt"));',
+      '    fs.mkdirSync(path.dirname(file), { recursive: true });',
+      '    const body = p.text === undefined ? (p.content === undefined ? "" : p.content) : p.text;',
+      '    fs.writeFileSync(file, String(body));',
+      '    return `wrote ${path.relative(process.cwd(), file)}`;',
+      '  }',
+      '  if (step.type === "expect" && p.kind === "file") {',
+      '    const file = String(p.value || "");',
+      '    if (!file || !fs.existsSync(path.resolve(process.cwd(), file))) throw new Error(`expected file not found: ${file}`);',
+      '    return `found ${file}`;',
+      '  }',
+      '  if (step.type === "waitFor" && p.kind === "file") {',
+      '    const file = String(p.value || "");',
+      '    const timeout = Math.min(Math.max(Number(p.timeoutMs === undefined ? (step.timeoutMs || 30000) : p.timeoutMs) || 30000, 100), 60000);',
+      '    const until = Date.now() + timeout;',
+      '    while (Date.now() < until) {',
+      '      if (file && fs.existsSync(path.resolve(process.cwd(), file))) return `found ${file}`;',
+      '      await sleep(250);',
+      '    }',
+      '    throw new Error(`timed out waiting for ${file}`);',
+      '  }',
+      '  throw new Error(`no offline handler for ${step.type}`);',
+      '}',
+      '',
+      'async function runOffline() {',
+      '  console.log(`${PACK.name} — offline run (no console)`);',
+      '  let ran = 0;',
+      '  let skipped = 0;',
+      '  let failed = 0;',
+      '  for (const step of PACK.program.steps) {',
+      '    const label = `${step.n}. ${step.name || step.type} [${step.type}]`;',
+      '    if (!step.offline) {',
+      '      skipped += 1;',
+      '      console.log(`${label} skipped — ${step.why || "needs the desktop or the console"}`);',
+      '      continue;',
+      '    }',
+      '    try {',
+      '      const detail = await runStep(step);',
+      '      ran += 1;',
+      '      console.log(`${label} ok — ${detail}`);',
+      '    } catch (error) {',
+      '      failed += 1;',
+      '      console.log(`${label} FAILED — ${error.message}`);',
+      '    }',
+      '  }',
+      '  console.log("");',
+      '  console.log(`ran ${ran} step(s) offline · skipped ${skipped} that need the desktop or the console${failed ? ` · failed ${failed}` : ""}`);',
+      '  if (skipped) console.log("To run the rest on this desktop: node app.mjs --console");',
+      '  process.exitCode = failed ? 1 : 0;',
       '}',
       '',
       'async function run() {',
@@ -222,10 +334,11 @@ function renderApp(manifest) {
       '',
       "const mode = process.argv.slice(2).find((arg) => arg.startsWith('--')) || '--plan';",
       'if (mode === "--json") console.log(JSON.stringify(PACK, null, 2));',
-      'else if (mode === "--run") run();',
+      'else if (mode === "--run") runOffline();',
+      'else if (mode === "--console") run();',
       'else if (mode === "--plan") console.log(planText());',
       'else {',
-      '  console.error(`Unknown option ${mode}. Use --plan, --json or --run.`);',
+      '  console.error(`Unknown option ${mode}. Use --plan, --run, --console or --json.`);',
       '  process.exitCode = 2;',
       '}',
       '',
@@ -241,8 +354,29 @@ function renderReadme(manifest) {
   lines.push('## What it does', '');
   if (!manifest.program.steps.length) lines.push('_The program had no steps when this pack was built._');
   manifest.program.steps.forEach((step) => {
-    lines.push(`${step.n}. **${step.name || step.type}** \`${step.type}\`${step.detail ? ` — ${step.detail}` : ''}`);
+    const mode = step.offline ? 'offline' : 'needs the desktop';
+    lines.push(`${step.n}. **${step.name || step.type}** \`${step.type}\` — ${mode}${step.detail ? ` · ${step.detail}` : ''}`);
   });
+  const offlineSteps = manifest.program.steps.filter((step) => step.offline);
+  const liveSteps = manifest.program.steps.filter((step) => !step.offline);
+  lines.push('', '## What runs without the console', '');
+  if (offlineSteps.length) {
+    lines.push(
+      '`node app.mjs --run` carries these out itself, on any machine with Node — no console, no desktop, no model:',
+      ''
+    );
+    offlineSteps.forEach((step) => lines.push(`- ${step.n}. ${step.name || step.type}`));
+    lines.push(
+      '',
+      'Waits are real. `writeTextFile` writes under `out/` beside where you run it, and file `expect`/`waitFor` read paths relative to that folder; a path that climbs out is refused.'
+    );
+  } else {
+    lines.push('None of this program’s steps can run without the desktop, so `--run` carries out nothing and reports each step as skipped.');
+  }
+  if (liveSteps.length) {
+    lines.push('', 'These need the desktop or the console, so `--run` reports them as skipped and `node app.mjs --console` hands the whole program to the console:', '');
+    liveSteps.forEach((step) => lines.push(`- ${step.n}. ${step.name || step.type} \`${step.type}\``));
+  }
   lines.push('', '## Applications and versions', '');
   if (manifest.applications.length) manifest.applications.forEach((app) => lines.push(`- **${app.name}**${app.detail ? ` — ${app.detail}` : ''}`));
   else lines.push('- None observed on screen yet.');
@@ -266,12 +400,13 @@ function renderReadme(manifest) {
     '## Run it',
     '',
     '```',
-    'node app.mjs --plan    # the plan, without a console',
-    'node app.mjs --run     # start the program in the console and follow it',
-    'node --test test.mjs   # the pack test',
+    'node app.mjs            # the plan',
+    'node app.mjs --run      # carry out the offline steps, no console needed',
+    'node app.mjs --console  # hand the whole program to the console at $SIGHTLINE_URL',
+    'node --test test.mjs    # the pack test',
     '```',
     '',
-    'The console address comes from `SIGHTLINE_URL` (default `http://127.0.0.1:4317`).',
+    'The console address comes from `SIGHTLINE_URL` (default `http://127.0.0.1:4317`); `--run` never contacts it.',
     ''
   );
   return lines.join('\n');
@@ -283,6 +418,8 @@ function renderTest() {
       "import test from 'node:test';",
       "import assert from 'node:assert/strict';",
       "import fs from 'node:fs';",
+      "import os from 'node:os';",
+      "import path from 'node:path';",
       "import { execFileSync } from 'node:child_process';",
       "import { fileURLToPath } from 'node:url';",
       '',
@@ -307,6 +444,23 @@ function renderTest() {
       "  const out = execFileSync(process.execPath, [here('./app.mjs'), '--plan'], { encoding: 'utf8' });",
       "  const numbered = out.split('\\n').filter((line) => /^\\d+\\. /.test(line));",
       '  assert.equal(numbered.length, manifest.program.steps.length);',
+      '});',
+      '',
+      "test('the app carries out the offline steps with no console running', () => {",
+      '  const offline = manifest.program.steps.filter((step) => step.offline).length;',
+      '  const live = manifest.program.steps.length - offline;',
+      "  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pack-run-'));",
+      '  try {',
+      '    // A closed port: any attempt to reach a console would fail loudly.',
+      "    const env = { ...process.env, SIGHTLINE_URL: 'http://127.0.0.1:1' };",
+      "    const out = execFileSync(process.execPath, [here('./app.mjs'), '--run'], { cwd, encoding: 'utf8', env });",
+      '    assert.match(out, /offline run \\(no console\\)/);',
+      '    assert.ok(out.includes(`ran ${offline} step(s) offline`), `ran the ${offline} offline step(s)`);',
+      '    assert.ok(out.includes(`skipped ${live}`), `reported ${live} skipped step(s)`);',
+      "    assert.ok(!out.includes('Started run'), 'no console run was started');",
+      '  } finally {',
+      '    fs.rmSync(cwd, { recursive: true, force: true });',
+      '  }',
       '});',
       '',
       "test('the README carries the name, the intent and the apps', () => {",
