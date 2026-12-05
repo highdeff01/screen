@@ -68,7 +68,7 @@ import {
   shouldReadPage,
   capturePageFrame,
 } from './page-read.js';
-import { analyzeRun, writeRunNote, addSuggestion, suggestionsFor, planSteps, workflowGoal, appIsRunning } from './planner.js';
+import { analyzeRun, writeRunNote, addSuggestion, suggestionsFor, planSteps, workflowGoal, appIsRunning, normalizePlanSteps } from './planner.js';
 import { launchPrerequisite, withLaunchPrerequisite } from './app-launch-hints.js';
 import { checkRunStep, checkRunGoal } from './goal-check.js';
 import { canRetry, recordRetryOutcome } from './retry-budget.js';
@@ -4598,12 +4598,15 @@ export async function retryRun(id, { replan = true, planner = planSteps, carry =
       try {
         const plan = await planner(goal, { ...workflow, steps: [] });
         const rawSteps = Array.isArray(plan?.steps) ? plan.steps : [];
-        const planned = rawSteps.filter((step) => step?.type);
+        // A planner may answer in the loose shapes the editor accepts; the
+        // planner seam itself returns `{ name, type, params }` steps, so a
+        // permissive pass leaves it as it is and drops nothing usable.
+        const planned = normalizePlanSteps(rawSteps, goal, {}, { align: false });
         // A repair plan does not have to type anything (screenshots, waits,
-        // notes and window steps are valid). Only reject a plan that is
-        // shorter than the original or contains unusable entries.
-        const minimum = Math.min(6, workflow.steps?.length || 1);
-        if (planned.length >= minimum && planned.length === rawSteps.length) {
+        // notes and window steps are valid). Only reject a plan that is empty
+        // or contains unusable entries: an entry that is dropped is a step the
+        // planner meant to run, so the repair cannot be trusted.
+        if (planned.length && planned.length === rawSteps.length) {
           workflow.steps = planned.map((step, index) => ({
             ...step,
             id: step.id || uid('stp'),
