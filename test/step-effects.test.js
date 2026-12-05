@@ -36,9 +36,12 @@ test('copy and select-all are not expected to repaint the screen', () => {
   assert.equal(expectsScreenChange({ type: 'wait', params: { ms: 1000 } }), false);
 });
 
-test('launchApp only claims a process window when the target is an executable', () => {
+test('launchApp claims a process window, and its title for packaged apps', () => {
+  // A packaged app is an execution alias: the window can belong to another
+  // process, so its title is the second kind of proof.
   assert.deepEqual(windowChecksFor({ type: 'launchApp', params: { target: 'chrome.exe' } }), [
     { process: 'chrome', label: 'chrome' },
+    { title: 'chrome', label: 'chrome window' },
   ]);
   assert.deepEqual(windowChecksFor({ type: 'launchApp', params: { target: 'C:/Users/Dan/Desktop/a.txt' } }), []);
   assert.deepEqual(windowChecksFor({ type: 'launchApp', params: { target: 'Google Chrome' } }), [

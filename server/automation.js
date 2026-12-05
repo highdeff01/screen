@@ -952,6 +952,11 @@ Write-Output ('sent ${repeat}x ' + ${psQuote(shortcuts.join(', '))})`;
       const launchArgs = Array.isArray(p.args) ? p.args : p.args ? [p.args] : [];
       const argList = launchArgs.map((arg) => psQuote(arg)).join(', ');
       const argSuffix = launchArgs.length ? ` -ArgumentList @(${argList})` : '';
+      // The shell fallback below passes the same target and arguments as a
+      // command line, because an App Execution Alias is opened by the shell.
+      const shellLine = launchArgs.length
+        ? `$shellArgs = @(${argList})\n$shellLine = 'start "" "' + $target + '" ' + (($shellArgs | ForEach-Object { '"' + $_ + '"' }) -join ' ')`
+        : `$shellLine = 'start "" "' + $target + '"'`;
       // Everything below has to finish inside the step's timeout: PowerShell
       // start-up, a Get-StartApps lookup, Start-Process and the fronting poll.
       // A fixed 8 second poll overran a 15 second budget when the lookup was
@@ -1004,12 +1009,18 @@ function Show-SightlineFront($processLeaf, $preferPid) {
   $budget = [Math]::Max(0, [Math]::Min(8000, $left))
   $deadline = (Get-Date).AddMilliseconds($budget)
   $front = $null
+  # A packaged app's alias process (Windows 11 Notepad) often never owns the
+  # window: the tab hangs on another process. Give its Id a short look, then
+  # search by name with the rest of the budget instead of spending all of it on
+  # a process that will never show a window.
+  $pidDeadline = (Get-Date).AddMilliseconds([Math]::Min(1500, $budget))
   # Check once even with no budget left: the window may already be there, and
   # the front line is the evidence the following steps rely on.
   while ($true) {
     if ($preferPid) {
       $own = @(Get-Process -Id $preferPid -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
       if ($own.Count) { $front = $own[0]; break }
+      if ((Get-Date) -ge $pidDeadline) { break }
     } else {
       $hits = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -like ('*' + $processLeaf + '*') })
       $front = $hits | Where-Object { $_.MainWindowTitle -notmatch $setupPattern } | Sort-Object Id -Descending | Select-Object -First 1
@@ -1047,6 +1058,22 @@ if (-not $isPath -and ${launchArgs.length} -eq 0 -and $reuseExisting -eq 1) {
     Write-Output ('focused existing ' + $existing.ProcessName + ' :: ' + $existing.MainWindowTitle + ' [hwnd=' + $existing.MainWindowHandle.ToInt64() + ']')
     exit 0
   }
+}
+# A packaged app (Windows 11 Notepad) is opened through an executable alias the
+# shell understands. Trying the exe before the Start Menu scans keeps the launch
+# inside its budget; those scans stay for display names like “Google Chrome”.
+if ($target -match '(?i)\.exe$' -and $target -notmatch '[\\/]') {
+  $launched = $null
+  try { $launched = Start-Process -FilePath $target${argSuffix} -PassThru } catch { $launchError = $_.Exception.Message }
+  if (-not $launched) {
+    ${shellLine}
+    & cmd.exe /d /s /c $shellLine | Out-Null
+  }
+  $preferPid = 0
+  if ($launched) { $preferPid = $launched.Id }
+  Show-SightlineFront $frontLeaf $preferPid
+  Write-Output ('launched ' + $target)
+  exit 0
 }
 ${catalogueBlock}
 $windowMatch = if (-not $isPath -and $target -match '\\s') {
@@ -1094,7 +1121,19 @@ try {
   $launched = Start-Process -FilePath $target${argSuffix} -PassThru
   Show-SightlineFront $frontLeaf $launched.Id
 } catch {
-  throw ('Cannot launch "' + $target + '": it is not an executable, path or installed app. For a window title, use focusWindow. ' + $_.Exception.Message)
+  # Windows 11's Notepad is an App Execution Alias under WindowsApps: the alias
+  # opens, but Start-Process cannot read the process it would create and reports
+  # "cannot find all the information required". Hand the same target to the
+  # shell, then look for the window exactly as a normal launch would.
+  $launchError = $_.Exception.Message
+  ${shellLine}
+  & cmd.exe /d /s /c $shellLine | Out-Null
+  Show-SightlineFront $frontLeaf $null
+  $appeared = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -like ('*' + $frontLeaf + '*') })
+  if ($appeared.Count) { Write-Output ('opened through the shell: ' + $launchError) }
+  if (-not $appeared.Count) {
+    throw ('Cannot launch "' + $target + '": it is not an executable, path or installed app. For a window title, use focusWindow. ' + $launchError)
+  }
 }
 Write-Output ('launched ' + $target)`;
     }

@@ -43,7 +43,13 @@ export function windowChecksFor(step) {
     if (/\s/.test(target) && !/\.\w+$/.test(target)) return [{ title: target, label: target }];
     const leaf = target.replace(/\.exe$/i, '').trim();
     if (!leaf) return [];
-    return [{ process: leaf, label: leaf }];
+    // Windows 11 packaged apps (Notepad) are started through an App Execution
+    // Alias: the window can belong to another process than the one the alias
+    // names, so its title counts as proof the app this step started is up.
+    return [
+      { process: leaf, label: leaf },
+      { title: leaf, label: `${leaf} window` },
+    ];
   }
   if (step?.type === 'openUrl') {
     return ['chrome', 'msedge', 'firefox'].map((process) => ({ process, label: process }));
