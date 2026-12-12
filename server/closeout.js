@@ -142,6 +142,19 @@ export function closeoutFor(run) {
   return filled;
 }
 
+/**
+ * The read path: what a view may show, never a new prediction.
+ *
+ * A GET is not a place to record anything. A closeout exists because the run
+ * ended and the engine recorded one — or because an operator asked to append
+ * its steps — not because somebody looked at it. Reading a run that has none
+ * answers null; the run card already falls back to the run's own screen fields,
+ * and the append route records a prediction when the operator asks for it.
+ */
+export function readCloseout(run) {
+  return closeoutFor(run);
+}
+
 export function predictCloseout(run, options = {}) {
   const prediction = planCloseout(run, options);
   const screen = screenState(run);

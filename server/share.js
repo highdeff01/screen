@@ -55,7 +55,7 @@ const BLOCKED = [
 // local shortcut state. Shared review data itself remains trusted-link access.
 const SAFE_READS = [
   /^\/$/,
-  /^\/(index\.html|app\.js|styles\.css)$/,
+  /^\/(index\.html|app\.js|check-diff\.js|styles\.css)$/,
   /^\/api\/(state|auth\/status|examples|captures|companion|continuity)$/,
   /^\/api\/runs\/[^/]+(?:\/simulations)?$/,
   /^\/api\/missions(?:\/[^/]+(?:\/presentation)?)?$/,

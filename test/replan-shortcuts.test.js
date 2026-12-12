@@ -92,6 +92,29 @@ test('with no app in the goal the failed step scopes the revision shortcuts', ()
   d.shortcutHabits = [];
 });
 
+test('a multi-app goal scopes shortcuts to the failed step app, not the goal app', () => {
+  const d = store.db();
+  d.shortcutHabits = [
+    habit({ id: 'sh_vlc', app: 'VLC', keys: '^p', action: 'Play the clip', preconditions: { windowTitle: 'VLC media player' } }),
+    habit({ id: 'sh_chrome', app: 'Chrome', keys: '^t', action: 'Open a new tab' }),
+  ];
+  const { prompt } = replan.buildRevisionPrompt({
+    workflow: { name: 'Play and browse' },
+    goal: 'Open Chrome and play the clip in VLC',
+    steps: [
+      { id: 's1', type: 'launchApp', params: { target: 'chrome.exe' }, status: 'passed' },
+      { id: 's2', type: 'key', name: 'Toggle play', params: { keys: [' '], foreground: 'VLC media player' }, status: 'failed' },
+    ],
+    failedIndex: 1,
+    failure: { type: 'input_failed', error: 'the key did not register' },
+    desktop: { foreground: { title: 'VLC media player', process: 'vlc' } },
+  });
+  assert.match(prompt, /VALIDATED SHORTCUTS FOR VLC/);
+  assert.match(prompt, /Play the clip: \^p/);
+  assert.doesNotMatch(prompt, /Open a new tab/);
+  d.shortcutHabits = [];
+});
+
 test('a revision with no app keeps visible controls as the default', () => {
   const d = store.db();
   d.shortcutHabits = [habit()];

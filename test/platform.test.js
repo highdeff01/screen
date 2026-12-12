@@ -259,7 +259,10 @@ test('the Windows probe asks for the version and selects the mechanism before a 
 
 test('the real probe only claims a Windows mechanism it could select', async (t) => {
   if (process.platform !== 'win32') return t.skip('the Windows probe is exercised on Windows hosts');
-  const proof = await probeLiveBackend({ timeoutMs: 20000 });
+  // The probe shells out to PowerShell: under a loaded machine its startup can
+  // take longer than the 20 s this test used to allow, which reported a slow
+  // box as an unavailable backend. A real hang still fails, just later.
+  const proof = await probeLiveBackend({ timeoutMs: 60000 });
   assert.equal(proof.ok, true, proof.detail);
   assert.equal(proof.mechanism, 'powershell+sendinput');
   assert.ok(proof.os.build >= 10240, `reported build ${proof.os.build}`);

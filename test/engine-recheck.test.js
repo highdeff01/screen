@@ -11,6 +11,7 @@ const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
 const engine = await load('server/engine.js');
 const goalCheck = await load('server/goal-check.js');
+const loop = await load('server/verification-loop.js');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -253,6 +254,79 @@ test('a failed absent wait is not passed by finding the window still open', asyn
   assert.equal(closed.recheck.status, 'resolved');
 });
 
+test('a silent check of an absent wait keeps a window that is still open', async () => {
+  const d = resetDb();
+  const reads = [];
+  let open = true;
+  const probe = {
+    silentCheck: async (kind, options) => {
+      reads.push({ kind, options });
+      return open
+        ? { ok: true, known: true, detail: 'window foreground: notepad :: Save As' }
+        : { ok: false, known: true, detail: 'window closed' };
+    },
+  };
+  const step = {
+    id: 'stp_absent',
+    type: 'waitFor',
+    name: 'Wait for the dialog to close',
+    params: { kind: 'window', value: 'Save As', mode: 'absent' },
+    status: 'passed',
+  };
+  const run = {
+    id: 'run_silent_absent',
+    workflowId: 'wf_silent_absent',
+    workflowName: 'Recheck a closed dialog',
+    status: 'passed',
+    createdAt: '2026-12-03T10:00:00.000Z',
+    endedAt: '2026-12-03T10:00:05.000Z',
+    steps: [step],
+    pendingVerification: [
+      {
+        stepId: step.id,
+        stepName: step.name,
+        type: step.type,
+        checks: ['window'],
+        target: 'Save As',
+        mode: 'absent',
+        at: '2026-12-03T10:00:05.000Z',
+      },
+    ],
+    verificationState: 'checking',
+    evidence: [],
+    log: [],
+  };
+  d.runs = [run];
+  store.persist();
+
+  const stillOpen = await engine.verifyRunSilently(run.id, { probe });
+  assert.equal(stillOpen.ok, true);
+  assert.equal(stillOpen.remaining, 1, 'finding the window open is not proof it closed');
+  assert.deepEqual(
+    reads.map((read) => read.kind),
+    ['window'],
+    'the declared window check is the one read'
+  );
+  assert.equal(reads[0].options.title, 'Save As', 'the dialog the step named is the one checked');
+  assert.equal(run.pendingVerification.length, 1, 'the entry it cannot settle stays queued');
+  assert.equal(run.pendingVerification[0].mode, 'absent', 'the absent mode survives the read');
+  assert.equal(run.silentVerification.results[0].mode, 'absent');
+  assert.equal(run.silentVerification.results[0].ok, true, 'the read itself reports presence');
+  assert.equal(run.verificationState, 'checking', 'the run still owes the check');
+  assert.match(JSON.stringify(run.log || []), /still open/);
+  assert.doesNotMatch(JSON.stringify(run.log || []), /verification passed/, 'a window still there is not a pass');
+
+  open = false;
+  const closed = await engine.verifyRunSilently(run.id, { probe });
+  assert.equal(closed.remaining, 0, 'a definite absence resolves the wait');
+  assert.deepEqual(run.pendingVerification, []);
+  assert.equal(run.silentVerification.results.length, 1, 'the latest read is the one recorded');
+  assert.equal(run.silentVerification.results[0].ok, false);
+  assert.equal(run.silentVerification.results[0].mode, 'absent');
+  assert.equal(run.verificationState, 'complete', 'the passed run is complete once its check answers');
+  assert.match(JSON.stringify(run.log || []), /verification passed/);
+});
+
 test('continue-after passes completed steps through and runs only the remainder', async () => {
   const d = resetDb({ continueAfter: true });
   const wf = workflow('wf_recheck_continue');
@@ -358,4 +432,66 @@ test('a simulated run is never rechecked against the real desktop', async () => 
   assert.deepEqual(first.pendingVerification || [], [], 'the refusal queued no checks');
   assert.deepEqual(probe.executed, desktopReads, 'the refusal captured no screenshot and read nothing');
   assert.equal(first.steps[1].status, stepStatus, 'the refusal left the step exactly as it was');
+});
+
+function legacySimulatedRun(id = 'run_legacy_sim') {
+  return {
+    id,
+    workflowId: 'wf_legacy_sim',
+    workflowName: 'Notepad quick capture',
+    status: 'needs_review',
+    dryRun: true,
+    trigger: 'recovery',
+    createdAt: '2026-12-03T02:33:27.152Z',
+    endedAt: '2026-12-03T02:33:48.074Z',
+    steps: [{ id: 'stp_one', type: 'launchApp', name: 'Open Notepad', status: 'passed', params: { app: 'Notepad' } }],
+    pendingVerification: [{ stepId: 'stp_one', stepName: 'Open Notepad', checks: ['window'], target: 'Notepad' }],
+    verificationState: 'checking',
+    verificationAttempts: 6,
+    verificationStalled: true,
+    verificationNextAt: '2026-12-03T02:40:00.000Z',
+    verificationReview: [{ kind: 'stalled', attempt: 6, detail: 'Review 6: 2 check(s) still open.' }],
+    evidence: [],
+    log: [],
+  };
+}
+
+test('a leftover simulated run drops its legacy checks and checking state', async () => {
+  const d = resetDb();
+  d.runs = [legacySimulatedRun()];
+  store.persist();
+
+  const cleared = engine.clearLegacySimulatedChecks();
+
+  assert.deepEqual(cleared, ['run_legacy_sim']);
+  const run = d.runs[0];
+  assert.deepEqual(run.pendingVerification, [], 'the queued desktop checks are dropped');
+  assert.equal(run.verificationAttempts, 0, 'the legacy review attempts are cleared');
+  assert.deepEqual(run.verificationReview, [], 'the legacy review entries are cleared');
+  assert.equal(run.verificationState, 'unverified', 'the stored "checking" state is gone');
+  assert.equal(run.verificationStalled, false);
+  assert.equal(run.verificationNextAt, null);
+  assert.equal(engine.summary(run).verificationState, 'unverified', 'the run detail no longer reads as checking');
+  assert.equal(engine.summary(run).awaitingChecks, 0);
+  assert.match(JSON.stringify(run.log || []), /Cleared/);
+});
+
+test('the verification loop never reads a simulated run, even before cleanup', async () => {
+  const d = resetDb();
+  d.runs = [legacySimulatedRun()];
+  let verified = 0;
+  const summaryResult = await loop.reviewPendingVerifications(
+    {
+      verify: async () => {
+        verified += 1;
+        return { remaining: 1 };
+      },
+      presence: async () => ({ idleMs: 99999 }),
+      detectBlocked: false,
+    },
+    { onlyRunIds: ['run_legacy_sim'] }
+  );
+  assert.equal(verified, 0, 'no desktop read was attempted');
+  assert.equal(summaryResult.reviewed, 0);
+  assert.deepEqual(summaryResult.entries, []);
 });

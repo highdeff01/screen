@@ -23,6 +23,8 @@
  *   digest        the last hundred frames read back as one timeline: what
  *                 appeared, what left, what is on screen now — the material an
  *                 agent needs to say what it did, is doing and should do next.
+ *   timings       the recent captures as a distribution, not one rolling
+ *                 average: percentiles and the share that overran the interval.
  *
  * It also carries the two triggers a live loop needs: stop when the goal is
  * marked reached, or when a caller's own condition says the screen is finished.
@@ -66,6 +68,8 @@ export const CAPTURE_FAILURES = 3;
 export const ELEMENT_MISSES = 3;
 /** Two labels with the same text this close together are the same element. */
 export const MATCH_RADIUS = 0.15;
+/** How many recent per-frame capture times the distribution keeps. */
+export const TIMING_KEEP = 120;
 
 const clamp01 = (value) => Math.max(0, Math.min(1, Number(value) || 0));
 const centre = (box) => ({ x: (Number(box.x) || 0) + (Number(box.w) || 0) / 2, y: (Number(box.y) || 0) + (Number(box.h) || 0) / 2 });
@@ -78,6 +82,40 @@ export function referenceHash(buffer) {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/** The percentile of an ascending list (nearest rank), or null when it is empty. */
+export function percentile(ascending, p) {
+  if (!ascending.length) return null;
+  const rank = Math.ceil((Math.max(0, Math.min(100, Number(p) || 0)) / 100) * ascending.length);
+  return ascending[Math.max(0, Math.min(ascending.length - 1, rank - 1))];
+}
+
+/**
+ * Summarise a ring of capture times for the state: the percentiles a mean
+ * hides, and the share of captures that alone outran the frame's interval —
+ * a stream whose capture takes longer than the interval cannot keep its rate
+ * however even the average looks. The interval is the nominal frame budget.
+ */
+export function timingStats(times, intervalMs = 0) {
+  const ascending = (Array.isArray(times) ? times : [])
+    .map(Number)
+    .filter((value) => Number.isFinite(value))
+    .sort((a, b) => a - b);
+  const interval = Math.max(0, Number(intervalMs) || 0);
+  const over = interval > 0 ? ascending.filter((value) => value > interval).length : 0;
+  const overIntervalPct = ascending.length && interval > 0 ? Math.round((over / ascending.length) * 100) : null;
+  return {
+    samples: ascending.length,
+    intervalMs: interval,
+    captureMs: {
+      p50: percentile(ascending, 50),
+      p90: percentile(ascending, 90),
+      p99: percentile(ascending, 99),
+      overIntervalPct,
+    },
+    overIntervalPct,
+  };
 }
 
 /**
@@ -223,6 +261,13 @@ export function createVisionEngine({
   // without the loop waiting for it: a model call is slower than the stream.
   const listeners = new Set();
   const stats = { captures: 0, skipped: 0, quiet: 0, changed: 0, undecodable: 0, errors: 0, lastError: '' };
+  // Every completed capture's time, oldest first and trimmed to TIMING_KEEP.
+  // The average hides a stream that is mostly fast and occasionally stalls.
+  const captureTimes = [];
+  // The whole frame's time — capture plus the visual work that follows it — so
+  // the card can report how often a frame overran its interval overall, not only
+  // the capture half.
+  const frameTimes = [];
   // The next capture, already asked for while this frame is being judged.
   // Reading the desktop is the slow half of a frame and the judging is the
   // other; running them one after the other pays for both, every frame.
@@ -274,6 +319,8 @@ export function createVisionEngine({
     fs.rmSync(path.join(dataDir, RAW_DIR), { recursive: true, force: true });
     frames = [];
     tracked = [];
+    captureTimes.length = 0;
+    frameTimes.length = 0;
     previous = null;
     previousSections = null;
     lastSize = null;
@@ -505,6 +552,12 @@ export function createVisionEngine({
         // A rolling average, so one slow frame does not read as the new rate.
         stats.avgCaptureMs = stats.avgCaptureMs == null ? Math.round(captureMs) : Math.round(stats.avgCaptureMs * 0.8 + captureMs * 0.2);
         stats.avgWorkMs = stats.avgWorkMs == null ? Math.round(workMs) : Math.round(stats.avgWorkMs * 0.8 + workMs * 0.2);
+        // Every capture counts here, including the ones dropped as unchanged:
+        // the time the worker spent is paid whether or not the frame is kept.
+        captureTimes.push(Math.round(captureMs));
+        if (captureTimes.length > TIMING_KEEP) captureTimes.splice(0, captureTimes.length - TIMING_KEEP);
+        frameTimes.push(Math.round(totalMs));
+        if (frameTimes.length > TIMING_KEEP) frameTimes.splice(0, frameTimes.length - TIMING_KEEP);
       }
       inFlight = false;
     }
@@ -667,6 +720,9 @@ export function createVisionEngine({
   }
 
   function state() {
+    const captureTiming = timingStats(captureTimes, intervalMs());
+    const frameTiming = timingStats(frameTimes, intervalMs());
+    const frameDistribution = { p50: frameTiming.captureMs.p50, p90: frameTiming.captureMs.p90, p99: frameTiming.captureMs.p99, overIntervalPct: frameTiming.overIntervalPct };
     return {
       running,
       fps,
@@ -685,6 +741,22 @@ export function createVisionEngine({
       // identical one, so the card's “% unchanged” counts both; counting only
       // the identical ones showed 0% on a desktop that had mostly sat still.
       stats: { ...stats, skipRate: stats.captures ? Math.round(((stats.skipped + stats.quiet) / stats.captures) * 100) : null },
+      // The rolling average describes the run; this ring describes its frames.
+      // The capture distribution is the worker's share; the frame distribution
+      // is capture plus visual work, i.e. how often a frame overran overall.
+      timings: {
+        window: TIMING_KEEP,
+        samples: captureTiming.samples,
+        intervalMs: captureTiming.intervalMs,
+        captureMs: captureTiming.captureMs,
+        captureOverIntervalPct: captureTiming.overIntervalPct,
+        overIntervalPct: captureTiming.overIntervalPct,
+        frameMs: frameDistribution,
+        frameOverIntervalPct: frameTiming.overIntervalPct,
+        wholeFrameMs: frameDistribution,
+        wholeMs: frameDistribution,
+        totalMs: frameDistribution,
+      },
       current: frames[0] || null,
       frames: frames.slice(0, 12).map((frame) => ({
         seq: frame.seq,

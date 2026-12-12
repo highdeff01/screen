@@ -184,6 +184,12 @@ export function recheckCandidates(run, settings = {}, { nowMs = Date.now() } = {
 
   for (const entry of run?.pendingVerification || []) {
     const checks = Array.isArray(entry.checks) && entry.checks.length ? entry.checks : ['window'];
+    const step = (run.steps || []).find((candidate) => candidate.id === entry.stepId) || null;
+    const mode = String(entry.mode || '').toLowerCase() === 'absent'
+      ? 'absent'
+      : step
+        ? declaredMode(step)
+        : 'present';
     add({
       stepId: entry.stepId,
       name: entry.stepName || 'Pending check',
@@ -191,7 +197,7 @@ export function recheckCandidates(run, settings = {}, { nowMs = Date.now() } = {
       reason: `still waiting on ${checks.join(', ')}`,
       passable: true,
       checks,
-      mode: String(entry.mode || '').toLowerCase() === 'absent' ? 'absent' : 'present',
+      mode,
       target: String(entry.target || ''),
     });
   }
@@ -330,7 +336,14 @@ export async function runPendingRecheck(run, settings = {}, deps = {}) {
     }
 
     const step = (run.steps || []).find((entry) => entry.id === candidate.stepId) || null;
-    if (verdict?.ok) {
+    const absent = candidate.mode === 'absent';
+    // A check reports presence. An absent wait is resolved only by a definite
+    // "it is gone" (ok false, known true); finding it still there is the
+    // failure it already reported, not a pass.
+    const resolved = absent
+      ? verdict?.ok === false && verdict?.known !== false
+      : verdict?.ok === true;
+    if (resolved) {
       if (step) {
         step.status = 'passed';
         step.error = null;
@@ -357,7 +370,9 @@ export async function runPendingRecheck(run, settings = {}, deps = {}) {
         stepId: candidate.stepId,
         name: candidate.name,
         type: candidate.type,
-        reason: String(verdict?.detail || candidate.reason),
+        reason: absent && verdict?.ok === true
+          ? `${candidate.target || 'the window'} is still there: ${verdict?.detail || 'present'}`
+          : String(verdict?.detail || candidate.reason),
         status: 'open',
         assignedTo: 'operator',
         createdAt: nowFn(),

@@ -8,6 +8,7 @@ import { chat, parseJsonLoose } from './llm.js';
 import { findSetupCommand, runSetupCommand, setupSummary } from './setup-commands.js';
 import { executePortableStep, portableLiveScreenshot } from './portable.js';
 import { mapVisionPoint } from './vision-map.js';
+import { runInRunspace, setRunspacePrelude } from './runspace.js';
 import { caretNote, placeCaret } from './caret.js';
 import { anchorWindowFor, hasWindowPoint, isWindowRelative, resolveWindowRelative } from './window-relative.js';
 import { lineInk, matchOcrLine, ocrLineAnchor, ocrLines, ocrScreenPoint } from './ocr-locate.js';
@@ -75,6 +76,15 @@ public class SightlineInput {
 # 150,250 landed at 187,312 and missed the control the run had just found.
 [void][SightlineInput]::SetProcessDPIAware()
 `;
+
+// Samples run in one long-lived PowerShell host (see runspace.js): the classes
+// above compile once instead of on every poll, and a sample pays only for the
+// work it does. UI Automation is loaded there too, before the first sample.
+const RUNSPACE_PRELUDE = `${BASE_PRELUDE}
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+`;
+setRunspacePrelude(RUNSPACE_PRELUDE);
 
 const MOUSE = { left: [2, 4], right: [8, 16], middle: [32, 64] };
 
@@ -1651,9 +1661,75 @@ foreach ($e in $all) {
     if ($list.Count -ge ${cap}) { break }
   } catch { }
 }
+# Some hosts — a PowerShell-hosted WinForms window, an older MSAA app — expose
+# every child as a bare Pane with no keyboard-focusable flag. The strict pass
+# then finds nothing, and the operator is told a form has no fields. A named,
+# on-screen, sensibly sized child is still somewhere a caret can go, so it is
+# offered marked loose, and the caller can say the match was coarse.
+$loose = $false
+if (-not $list.Count) {
+  $i = 0
+  while ($i -lt $all.Count) {
+    $e = $all[$i]
+    $i++
+    try {
+      $ct = ([string]$e.Current.ControlType.ProgrammaticName) -replace '^ControlType\.',''
+      if ($ct -notmatch '^(Pane|Custom|Text|Edit|Document|ComboBox)$') { continue }
+      $n = [string]$e.Current.Name
+      if (-not $n -or $n.Length -gt 240) { continue }
+      if ($e.Current.IsOffscreen) { continue }
+      $r = $e.Current.BoundingRectangle
+      if ([double]::IsNaN($r.Width) -or [double]::IsNaN($r.Height)) { continue }
+      if ($r.Width -lt 60 -or $r.Height -lt 14) { continue }
+      # A label is not a field. Its input is normally the unnamed sibling right
+      # after it, on the same line and at least as wide, so that box is what the
+      # click has to land in — clicking the label leaves focus where it was and
+      # the text lands in whatever was focused before.
+      $px = $r.X + ($r.Width / 2)
+      $py = $r.Y + ($r.Height / 2)
+      $pw = $r.Width
+      $ph = $r.Height
+      $paired = $false
+      # Do not require the sibling to be unnamed: once a box has text, this
+      # proxy reports the text as its name, and pairing stopped working exactly
+      # when the form had been filled in. Size and line-up are what identify
+      # the field, so those are what is matched.
+      for ($j = $i; $j -lt [Math]::Min($i + 2, $all.Count); $j++) {
+        $sib = $all[$j]
+        $sr = $sib.Current.BoundingRectangle
+        if ([double]::IsNaN($sr.Width) -or [double]::IsNaN($sr.Height)) { continue }
+        if ($sr.Width -lt ($r.Width * 1.4) -or $sr.Height -lt 12) { continue }
+        $overlap = [Math]::Min($sr.Y + $sr.Height, $r.Y + $r.Height) - [Math]::Max($sr.Y, $r.Y)
+        if ($overlap -lt ([Math]::Min($sr.Height, $r.Height) * 0.5)) { continue }
+        $px = $sr.X + ($sr.Width / 2)
+        $py = $sr.Y + ($sr.Height / 2)
+        $pw = $sr.Width
+        $ph = $sr.Height
+        $paired = $true
+        break
+      }
+      $list += [pscustomobject]@{
+        name = $n
+        controlType = $ct
+        x = [math]::Round($px)
+        y = [math]::Round($py)
+        width = [math]::Round($pw)
+        height = [math]::Round($ph)
+        keyboardFocusable = $true
+        readonly = $false
+        loose = $true
+        paired = $paired
+        window = [string]$target.MainWindowTitle
+      }
+      if ($list.Count -ge ${cap}) { break }
+    } catch { }
+  }
+  if ($list.Count) { $loose = $true }
+}
 if (-not $list.Count) { Write-Output '{"found":false,"controls":[],"reason":"no editable control in the window"}'; exit 0 }
 [pscustomobject]@{
   found = $true
+  loose = $loose
   window = [string]$target.MainWindowTitle
   windowTop = [math]::Round($wr.Y)
   windowHeight = [math]::Round($wr.Height)
@@ -1678,10 +1754,13 @@ if (-not $list.Count) { Write-Output '{"found":false,"controls":[],"reason":"no 
     height: Number(item.height) || 0,
     keyboardFocusable: item.keyboardFocusable !== false,
     readonly: item.readonly === true,
+    loose: item.loose === true,
+    paired: item.paired === true,
     window: str(item.window),
   }));
   return {
     found: true,
+    loose: parsed.loose === true || controls.some((control) => control.loose),
     window: str(parsed.window),
     windowTop: Number(parsed.windowTop) || 0,
     windowHeight: Number(parsed.windowHeight) || 0,
@@ -2081,7 +2160,7 @@ $processes = @($windows | ForEach-Object { $_.process } | Sort-Object -Unique)
 
 export async function readForegroundWindow() {
   if (!IS_WINDOWS) return { title: '', process: '', id: null, hwnd: 0, className: '', path: '', version: '' };
-  const script = `${BASE_PRELUDE}
+  const script = `
 $fg = [SightlineInput]::GetForegroundWindow()
 # Read the title and process from the handle itself: a process can own several
 # windows, and a dialog is nobody's MainWindow.
@@ -2128,7 +2207,9 @@ if ($path) {
   path = $path
   version = $version
 } | ConvertTo-Json -Compress`;
-  const res = await runPowerShell(script, 10000);
+  // The ambient sample loop reads this every few hundred milliseconds, which a
+  // fresh process per read cannot afford: the warm host answers it instead.
+  const res = await runInRunspace(script, 12000);
   if (!res.ok) return { title: '', process: '', id: null, className: '', path: '', version: '', error: res.stderr || res.stdout };
   const line = res.stdout.split(/\r?\n/).filter(Boolean).pop();
   try {
@@ -2961,9 +3042,7 @@ export async function readScreenContext({ review = null, frameSeq = null, maxLag
 async function probeScreen() {
   const empty = { foreground: { title: '', process: '', className: '', handle: 0 }, windows: [], app: null };
   if (!IS_WINDOWS) return empty;
-  const script = `${BASE_PRELUDE}
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
+  const script = `
 $fgHandle = [SightlineInput]::GetForegroundWindow()
 $fgTitle = New-Object System.Text.StringBuilder 512
 $fgClass = New-Object System.Text.StringBuilder 256
@@ -2995,7 +3074,8 @@ try {
   foreground = [pscustomobject]@{ title = [string]$fgTitle; process = $fgProc; className = [string]$fgClass; handle = $(if ($fgHandle -ne [IntPtr]::Zero) { $fgHandle.ToInt64() } else { 0 }) }
   windows = @($windows)
 } | ConvertTo-Json -Compress -Depth 4`;
-  const res = await runPowerShell(script, 20000);
+  // The combined sample shares the warm host: no process start, no compile.
+  const res = await runInRunspace(script, 15000);
   if (!res.ok) return { ...empty, error: res.stderr || res.stdout };
   const line = res.stdout.split(/\r?\n/).filter(Boolean).pop();
   try {

@@ -305,3 +305,61 @@ test('an interrupted run keeps its completed steps and reopens the step in fligh
   assert.equal(run.steps[2].status, 'pending');
   assert.equal(markRunInterrupted(run, { at: '2026-01-01T00:01:00.000Z' }), false);
 });
+
+test('an absent candidate is not resolved when the check reports it is still present', async () => {
+  const run = {
+    steps: [
+      {
+        id: 's1',
+        type: 'waitFor',
+        status: 'failed',
+        error: 'Timed out after 5000ms waiting for window to be absent: Save As',
+        params: { kind: 'window', value: 'Save As', mode: 'absent' },
+      },
+    ],
+    evidence: [],
+    pendingVerification: [],
+  };
+  const summary = await runPendingRecheck(
+    run,
+    { prepMs: 0, intervalMs: 250, maxAttempts: 2 },
+    {
+      sleep: async () => {},
+      now: () => '2026-01-01T00:00:00.000Z',
+      uid: (prefix) => `${prefix}_1`,
+      capture: async () => null,
+      verify: async () => ({ ok: true, known: true, detail: 'window foreground: notepad :: Save As' }),
+    }
+  );
+  assert.equal(run.steps[0].status, 'failed', 'a window still open is not proof it closed');
+  assert.equal(summary.resolved.length, 0);
+  assert.equal(summary.unresolved.length, 1);
+  assert.match(JSON.stringify(summary.unresolved), /still there/);
+
+  const gone = {
+    steps: [
+      {
+        id: 's1',
+        type: 'waitFor',
+        status: 'failed',
+        error: 'Timed out after 5000ms waiting for window to be absent: Save As',
+        params: { kind: 'window', value: 'Save As', mode: 'absent' },
+      },
+    ],
+    evidence: [],
+    pendingVerification: [],
+  };
+  const closed = await runPendingRecheck(
+    gone,
+    { prepMs: 0, intervalMs: 250, maxAttempts: 1 },
+    {
+      sleep: async () => {},
+      now: () => '2026-01-01T00:00:00.000Z',
+      uid: (prefix) => `${prefix}_1`,
+      capture: async () => null,
+      verify: async () => ({ ok: false, known: true, detail: 'window closed' }),
+    }
+  );
+  assert.equal(gone.steps[0].status, 'passed', 'a definite absence resolves the wait');
+  assert.equal(closed.resolved.length, 1);
+});

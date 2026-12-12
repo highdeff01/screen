@@ -12,7 +12,7 @@
 
 import { chat, parseJsonLoose } from './llm.js';
 import { db } from './store.js';
-import { normalizePlanSteps, workflowGoal } from './planner.js';
+import { normalizePlanSteps, workflowGoal, mentionsApp } from './planner.js';
 import { windowChecksFor } from './step-effects.js';
 import { appFromGoal } from './repair.js';
 import { catalogEntry } from './app-install.js';
@@ -188,8 +188,9 @@ function defaultGuard(run, step, workflow) {
 
 /**
  * The approved, replay-verified shortcut habits this repair may reuse. Scoped
- * to the app the goal names, or to the failed step's own window guard when the
- * goal names none; with neither there is no safe scope, so nothing is offered.
+ * to the app the failed step acts in when the goal names that app too, to the
+ * goal's app when the step names none, and to the failed step's window guard
+ * when the goal names no app at all; with no safe scope nothing is offered.
  */
 export function validatedShortcuts({ app = '', process = '', guard = '', limit = MAX_SHORTCUTS } = {}) {
   const name = String(app || guard || '').trim();
@@ -364,11 +365,24 @@ export async function agentReplan({
   const failedIndex = index >= 0 ? index : run.steps.indexOf(step);
   const guard = defaultGuard(run, step, workflow);
   const fallbackApp = appFromGoal(goal);
-  const stepApp = String(step?.params?.process || step?.params?.foreground || step?.params?.window || guard || '').trim();
-  const shortcuts = fallbackApp
-    ? validatedShortcuts({ app: fallbackApp.name, process: fallbackApp.process })
-    : validatedShortcuts({ guard: stepApp });
-  const shortcutLabel = fallbackApp ? fallbackApp.name : stepApp;
+  // The shortcut store is keyed by app, so the list is scoped to the app the
+  // failed step acts in. A goal naming several apps must not list the goal's
+  // first app's shortcuts for a failed step in another one; a goal naming one
+  // app retargets the repair to that app, so a step from another app falls
+  // back to the goal's.
+  const stepAppRaw = String(
+    step?.params?.process || step?.params?.foreground || step?.params?.window || step?.params?.title || ''
+  ).trim();
+  const stepAppHint = matchAppHint([stepAppRaw]);
+  const stepAppName = String(stepAppHint?.label || stepAppRaw).trim();
+  const stepAppInGoal = Boolean(stepAppName) && (!fallbackApp || mentionsApp(goal, stepAppName));
+  const shortcutScope = stepAppInGoal
+    ? { app: stepAppName, process: String(stepAppHint?.process || '').trim() }
+    : fallbackApp
+    ? { app: fallbackApp.name, process: fallbackApp.process }
+    : { guard: String(guard || '').trim() };
+  const shortcuts = validatedShortcuts(shortcutScope);
+  const shortcutLabel = shortcutScope.app || String(shortcutScope.guard || '').replace(/\.exe$/i, '');
   const notes = relevantNotes(database, { goal, step, limit: 3 });
   const methods = relevantMethods(database, { step, limit: 4 });
   const lessons = relevantLessons(database, { goal, limit: 4 });

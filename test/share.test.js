@@ -107,7 +107,7 @@ test('share proxy only forwards safe reads and dry executions', async (t) => {
 
   // Review views and the exact static assets used by index.html remain available.
   for (const path of [
-    '/index.html', '/app.js', '/styles.css', '/api/auth/status', '/api/examples',
+    '/index.html', '/app.js', '/check-diff.js', '/styles.css', '/api/auth/status', '/api/examples',
     '/api/captures', '/api/companion', '/api/continuity',
     '/api/runs/run_1', '/api/runs/run_1/simulations',
     '/api/missions', '/api/missions/msn_1', '/api/missions/msn_1/presentation',

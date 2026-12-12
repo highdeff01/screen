@@ -1,5 +1,7 @@
 'use strict';
 
+import { goalCheckDiff } from './check-diff.js';
+
 /* ------------------------------------------------------------------ state */
 const ui = {
   data: null,
@@ -885,6 +887,7 @@ function render() {
     sync: renderSync,
     sentinel: renderSentinel,
     relay: renderRelay,
+    screen: renderScreenOps,
   };
   const html = (map[ui.view] || renderBuilder)();
   // A poll that produces the same markup must not touch the DOM: replacing it
@@ -938,7 +941,10 @@ function render() {
         }
       }
     }
-    presenterRoot.style.display = ui.data.presenter ? '' : 'none';
+    // The dock floats over the page. While Screen & operate is open it would sit
+    // on top of that panel's form and take its presses; the compact run tray
+    // still carries the run status there.
+    presenterRoot.style.display = ui.data.presenter && ui.view !== 'screen' ? '' : 'none';
   }
   const trayRoot = $('#tray-root');
   if (trayRoot) {
@@ -2060,6 +2066,14 @@ function renderVisionEngine() {
   const control = ui.visionControl || {};
   const running = Boolean(engine.running);
   const stats = engine.stats || {};
+  // The rolling average says how fast the stream was; the ring says how uneven
+  // it was, and how often a capture alone outran the frame's interval.
+  const timings = engine.timings || {};
+  const captureTiming = timings.samples ? timings.captureMs || {} : null;
+  const frameTiming = timings.samples ? timings.frameMs || {} : null;
+  const timingLine = captureTiming
+    ? `capture p50 ${captureTiming.p50} ms · p90 ${captureTiming.p90} ms · p99 ${captureTiming.p99} ms · frame p50 ${frameTiming?.p50 ?? '—'} ms · ${timings.frameOverIntervalPct ?? 0}% of frames over the ${timings.intervalMs} ms interval (${timings.samples} frame(s))`
+    : '';
   const goal = engine.goal || {};
   const current = engine.current || null;
   const elements = (engine.elements || []).slice(0, 6);
@@ -2075,6 +2089,7 @@ function renderVisionEngine() {
         <button class="btn btn-sm" data-act="vision-digest">Review digest</button>
         <span class="dim small">${engine.frameCount ? `${engine.frameCount} kept · ${stats.changed || 0} change(s) · ${stats.skipRate ?? 0}% unchanged · ${engine.measuredFps ?? '—'} fps` : 'no frames yet'}</span>
       </div>
+      ${timingLine ? `<div class="dim small" style="margin-top:4px">${timingLine}</div>` : ''}
       <div class="row wrap section-gap" style="gap:6px;align-items:center">
         <input class="input" id="vision-goal" placeholder="Goal to watch for" value="${esc(goal.text || '')}" style="flex:1;min-width:140px">
         <button class="btn btn-sm" data-act="vision-goal">Set goal</button>
@@ -2783,6 +2798,12 @@ async function loadLiveMap() {
     ui.liveMapBusy = false;
   }
   if (ui.view === 'liveMap') render();
+}
+
+// The panel itself lives in screen-ops.js: the markup here is one empty div so
+// this console's polling never replaces a form the operator is typing in.
+function renderScreenOps() {
+  return '<div id="screen-ops-root"></div>';
 }
 
 function renderLiveMap() {
@@ -6313,81 +6334,12 @@ function renderRunGoalCheck(check) {
   </div>`;
 }
 
-function goalCheckDelta(current, previous) {
-  if (!current || !previous) return null;
-  const wasCovered = new Set(
-    (Array.isArray(previous.requirements) ? previous.requirements : [])
-      .filter((requirement) => requirement?.covered)
-      .map((requirement) => String(requirement.id))
-  );
-  const closed = (Array.isArray(current.requirements) ? current.requirements : []).filter(
-    (requirement) => requirement?.covered && !wasCovered.has(String(requirement.id))
-  );
-  const wrongKey = (item) => `${String(item?.what || '').trim()}\u0000${String(item?.detail || '').trim()}`;
-  const wasWrong = new Set(
-    (Array.isArray(previous.wentWrong) ? previous.wentWrong : []).map(wrongKey)
-  );
-  const seenWrong = new Set();
-  const newlyWrong = (Array.isArray(current.wentWrong) ? current.wentWrong : []).filter((item) => {
-    const key = wrongKey(item);
-    if (wasWrong.has(key) || seenWrong.has(key)) return false;
-    seenWrong.add(key);
-    return true;
-  });
-  const stepOf = (item) => {
-    const match = String(item?.text || '').match(/^Step “(.+)” (\w+)$/);
-    return match ? { name: match[1], status: match[2] } : null;
-  };
-  const beforeSteps = new Set(
-    (Array.isArray(previous.remaining) ? previous.remaining : [])
-      .map(stepOf)
-      .filter(Boolean)
-      .map((step) => step.name)
-  );
-  const newPending = [];
-  const seenStep = new Set();
-  for (const item of Array.isArray(current.remaining) ? current.remaining : []) {
-    const step = stepOf(item);
-    if (!step || step.status !== 'pending' || beforeSteps.has(step.name) || seenStep.has(step.name)) continue;
-    seenStep.add(step.name);
-    newPending.push(step);
-  }
-  return { closed, newlyWrong, newPending };
-}
-
-function goalCheckDeltas(checks) {
-  const pairs = [];
-  for (let index = 0; index < checks.length - 1; index += 1) {
-    const delta = goalCheckDelta(checks[index], checks[index + 1]);
-    if (!delta) continue;
-    pairs.push({
-      current: checks[index],
-      previous: checks[index + 1],
-      delta,
-      latest: index === 0,
-      changed: Boolean(delta.closed.length || delta.newlyWrong.length || delta.newPending.length),
-    });
-  }
-  return pairs;
-}
-
 function renderGoalCheckDelta(checks) {
   if (!Array.isArray(checks) || checks.length < 2) return '';
-  // A long run records many checks, and every consecutive pair that changed is
-  // one step of its progress. List all of them newest first, not just the most
-  // recent; when none changed, the latest pair is still shown as before.
-  const pairs = goalCheckDeltas(checks);
-  const changed = pairs.filter((pair) => pair.changed);
-  const shown = changed.length ? changed : pairs.slice(0, 1);
+  // Which pairs count and what the list is called lives in check-diff.js, which
+  // this module imports; the renderer only draws what it chose.
+  const { title, many, shown } = goalCheckDiff(checks);
   if (!shown.length) return '';
-  const many = shown.length > 1;
-  const title = many
-    ? `Check changes · ${shown.length} changes, newest first`
-    : shown[0].changed
-      ? shown[0].latest
-        ? 'Since previous check'
-        : 'Last change between checks'
-      : 'Since previous check';
   const list = (items) => `<ul class="small" style="margin:2px 0 0 16px">${items.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`;
   const whereFor = (current, previous) => {
     const from = previous.stepName ? `after “${previous.stepName}”` : 'previous verdict';
@@ -7531,7 +7483,9 @@ async function loadPython(force) {
 async function loadModels(force) {
   if (!force && ui.models?.length) return { ok: true, models: ui.models };
   ui.modelsBusy = true;
-  const res = await api(`/api/models${force ? '?refresh=1' : ''}`);
+  // A refresh fills the model cache, so it goes through the POST; the GET only
+  // reads.
+  const res = await api('/api/models', force ? { method: 'POST' } : undefined);
   ui.modelsBusy = false;
   if (res.ok && Array.isArray(res.models)) {
     ui.models = res.models;
@@ -10082,7 +10036,7 @@ async function runAction(name, ds, el) {
     case 'ambient-refresh-rate': {
       ui.ambientBusy = 'rate';
       render();
-      const res = await api('/api/ambient/refresh');
+      const res = await api('/api/ambient/refresh', { method: 'POST' });
       ui.ambientBusy = '';
       if (!res.ok) return toast(res.error || 'Could not read the refresh rate', 'error');
       ui.data.ambient = res.ambient;

@@ -12,7 +12,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import test from 'node:test';
 import { createVisionEngine } from '../server/vision-engine.js';
-import { createVisionReviewer, cleanLabels, reviewPrompt, MAX_LABELS } from '../server/vision-review.js';
+import { createVisionReviewer, cleanLabels, cleanNext, reviewPrompt, MAX_LABELS } from '../server/vision-review.js';
 
 const WIDTH = 64;
 const HEIGHT = 48;
@@ -347,4 +347,28 @@ test('the review prompt carries the last readings without repeating the frame be
   );
   assert.doesNotMatch(user.content, /the same frame again/, 'the frame being read is not repeated as history');
   assert.doesNotMatch(user.content, /an older screen/, 'the last three readings are the recent few');
+});
+
+test('cleanNext rejects placeholder and instruction-like next actions', () => {
+  assert.equal(cleanNext('Click Save'), 'Click Save');
+  assert.equal(cleanNext(''), '');
+  assert.equal(cleanNext('the single next action the goal implies, or an empty string'), '');
+  assert.equal(cleanNext('The single next action the goal implies'), '');
+  assert.equal(cleanNext('reply with JSON only'), '');
+});
+
+test('a reviewed frame drops a placeholder next action', async () => {
+  const ask = async () => ({
+    ok: true,
+    ms: 10,
+    content: '{"labels":[],"summary":"ok","next":"the single next action the goal implies, or an empty string"}',
+  });
+  const h = harness(ask);
+  try {
+    await h.feed(makePng(WIDTH, HEIGHT, flat(20, 22, 28)));
+    const entry = await h.reviewer.reviewNow();
+    assert.equal(entry.next, '', 'a placeholder next action is not forwarded');
+  } finally {
+    h.cleanup();
+  }
 });

@@ -68,13 +68,12 @@ import {
   shouldReadPage,
   capturePageFrame,
 } from './page-read.js';
-import { analyzeRun, writeRunNote, addSuggestion, suggestionsFor, planSteps, workflowGoal, appIsRunning } from './planner.js';
+import { analyzeRun, writeRunNote, addSuggestion, suggestionsFor, planSteps, workflowGoal, appIsRunning, normalizePlanSteps } from './planner.js';
 import { launchPrerequisite, withLaunchPrerequisite } from './app-launch-hints.js';
 import { checkRunStep, checkRunGoal } from './goal-check.js';
 import { canRetry, recordRetryOutcome } from './retry-budget.js';
 import { catalogEntry, isInstalledAppWindow } from './app-install.js';
 import { presenterStart, presenterBeginStep, presenterAfterStep, presenterFailStep, presenterFinish, presenterAdoptApp } from './foreground-presenter.js';
-import { ensureLeadingFocusLaunch } from './run-recovery.js';
 import { agentReplan, rememberAgentLesson } from './agent-replan.js';
 import {
   repairCandidates,
@@ -310,6 +309,9 @@ export function summary(run) {
     // about whether the desk ever came back to that screen.
     startMarkerStatus: run.startMarkerStatus || null,
     shadow: Boolean(run.shadow),
+    // Whether the supervisor has taken this failure out of its queue. Without the
+    // flag on the served runs, a poller cannot watch the queue drain.
+    supervised: Boolean(run.supervised),
     trigger: run.trigger,
     createdAt: run.createdAt,
     startedAt: run.startedAt,
@@ -440,16 +442,11 @@ export function createRun(workflow, { trigger = 'manual', dryRun = null, agentRo
   if (!workflow || !workflow.steps?.length) {
     throw new Error('Workflow has no steps to run.');
   }
-  // A probe simulates the whole desktop: every stub answers instantly, so a
-  // real launch prerequisite would only add steps and real-timer waits the
-  // simulation cannot use. Injection stays for live runs, which never pass one.
-  const preparedSteps = probe ? workflow.steps : ensureLeadingFocusLaunch(workflow.steps);
-  if (preparedSteps.length !== workflow.steps.length) {
-    workflow.steps = preparedSteps;
-    workflow.updatedAt = now();
-    persist();
-    logActivity('workflow', `Added a launch prerequisite before the first focus in "${workflow.name}"`, { workflowId: workflow.id });
-  }
+  // The saved plan is taken as it is written. Planning already probed the desk
+  // and wrote the launch when it found the app closed, and the run start asks
+  // again because the app can be gone by then: that probe is the only place a
+  // live run adds the launch, so creating a run never rewrites the workflow
+  // behind the operator's back.
   const run = {
     id: uid('run'),
     workflowId: workflow.id,
@@ -4030,6 +4027,7 @@ async function executeRun(runId) {
             type: step.type,
             checks: step.completion.pending,
             target: String(step.params?.title || step.params?.target || step.params?.path || step.params?.filename || ''),
+            mode: String(step.params?.mode || 'present').toLowerCase() === 'absent' ? 'absent' : 'present',
             at: now(),
           },
         ];
@@ -4600,12 +4598,15 @@ export async function retryRun(id, { replan = true, planner = planSteps, carry =
       try {
         const plan = await planner(goal, { ...workflow, steps: [] });
         const rawSteps = Array.isArray(plan?.steps) ? plan.steps : [];
-        const planned = rawSteps.filter((step) => step?.type);
+        // A planner may answer in the loose shapes the editor accepts; the
+        // planner seam itself returns `{ name, type, params }` steps, so a
+        // permissive pass leaves it as it is and drops nothing usable.
+        const planned = normalizePlanSteps(rawSteps, goal, {}, { align: false });
         // A repair plan does not have to type anything (screenshots, waits,
-        // notes and window steps are valid). Only reject a plan that is
-        // shorter than the original or contains unusable entries.
-        const minimum = Math.min(6, workflow.steps?.length || 1);
-        if (planned.length >= minimum && planned.length === rawSteps.length) {
+        // notes and window steps are valid). Only reject a plan that is empty
+        // or contains unusable entries: an entry that is dropped is a step the
+        // planner meant to run, so the repair cannot be trusted.
+        if (planned.length && planned.length === rawSteps.length) {
           workflow.steps = planned.map((step, index) => ({
             ...step,
             id: step.id || uid('stp'),
@@ -4679,9 +4680,6 @@ async function verifyRecheckCandidate(candidate, run, probe = null) {
     candidate.target || params.value || params.title || params.foreground || params.windowName || params.process || ''
   ).trim();
   const checks = (candidate.checks || []).filter(Boolean);
-  // A wait that asked for the state to be gone is only settled by a definite
-  // "it is gone"; finding the window open is the failure it already reported.
-  const absent = candidate.mode === 'absent';
   const details = [];
   for (const check of checks) {
     const options = {
@@ -4692,33 +4690,19 @@ async function verifyRecheckCandidate(candidate, run, probe = null) {
       path: params.path || params.filename || (check === 'file' || check === 'exe' ? target : ''),
     };
     const result = probe?.silentCheck ? await probe.silentCheck(check, options) : await silentCheck(check, options);
-    if (absent) {
-      // The reader answers "is it there?". Only a readable, negative answer
-      // proves absence; an unreadable check leaves the wait unresolved.
-      if (result?.ok === false && result?.known !== false) {
-        details.push(`${check} absent: ${result.detail || 'gone'}`);
-        continue;
-      }
-      return {
-        ok: false,
-        detail: result?.ok === true
-          ? `${check} is still there: ${result.detail || 'present'}`
-          : `${check} could not be read as absent: ${result?.detail || 'no answer'}`,
-      };
-    }
-    if (result?.ok !== true) return { ok: false, detail: result?.detail || `${check} is not satisfied yet` };
+    // The check reports presence (ok true = there). Mode is honoured by the
+    // caller, so this reader stays a plain presence answer.
+    if (result?.ok !== true) return { ok: false, known: result?.known !== false ? result?.known : false, detail: result?.detail || `${check} is not satisfied yet` };
     details.push(`${check}: ${result.detail || 'ok'}`);
   }
-  if (checks.length) return { ok: true, detail: details.join('; ') };
+  if (checks.length) return { ok: true, known: true, detail: details.join('; ') };
   if (target) {
     const state = probe?.inspectWindowState
       ? await probe.inspectWindowState({ title: target, process: params.process || '' })
       : await inspectWindowState({ title: target, process: params.process || '' });
     const present = ['foreground', 'background', 'minimized', 'visible'].includes(state?.state);
     const known = Boolean(state?.state) && state.state !== 'unknown';
-    return absent
-      ? { ok: known && !present, detail: `${target}: window ${state?.state || 'unknown'}` }
-      : { ok: present, detail: `${target}: window ${state?.state || 'unknown'}` };
+    return { ok: present, known, detail: `${target}: window ${state?.state || 'unknown'}` };
   }
   return { ok: false, detail: 'nothing read-only to confirm; this step has to run again' };
 }
@@ -4862,6 +4846,45 @@ export function recoverInterruptedRuns({ probe = null } = {}) {
     }
   }
   return touched.map((run) => run.id);
+}
+
+/**
+ * Boot-time cleanup for drills from before a simulated run queued no checks:
+ * they still carry silent desktop checks, review attempts and a stored
+ * "checking" state, so the console keeps showing recheck history for a run
+ * the loop can never settle. Their queue and attempts are dropped and they read
+ * as unverified, the same way a new simulated run does; a live run is left
+ * exactly as it is.
+ */
+export function clearLegacySimulatedChecks() {
+  const cleared = [];
+  for (const run of db().runs || []) {
+    if (!run || (!run.dryRun && !run.shadow)) continue;
+    const queued = (run.pendingVerification || []).length;
+    const attempts = Number(run.verificationAttempts || 0);
+    const reviews = (run.verificationReview || []).length;
+    const state = String(run.verificationState || '');
+    if (!queued && !attempts && !reviews && (!state || state === 'unverified')) continue;
+    run.pendingVerification = [];
+    run.verificationAttempts = 0;
+    run.verificationReview = [];
+    run.verificationNextAt = null;
+    run.verificationStalled = false;
+    run.verificationSignature = null;
+    run.verificationSignatureAt = null;
+    run.verificationLastAttemptAt = null;
+    run.verificationState = 'unverified';
+    pushLog(
+      run,
+      'info',
+      `Cleared ${queued} queued check(s) and ${attempts} review attempt(s) left over from before simulated runs stopped queueing checks.`
+    );
+    cleared.push(run.id);
+  }
+  if (!cleared.length) return [];
+  persist();
+  logActivity('run', `Cleared legacy check state on ${cleared.length} simulated run(s).`);
+  return cleared;
 }
 
 export function addEvidence(run, evidence) {
@@ -5297,7 +5320,7 @@ function recordedOutputPath(run, step) {
  * read-only checks (window/process/file/clipboard) run here, so this is safe
  * while the user is working. Interactive checks stay on `pendingVerification`.
  */
-export async function verifyRunSilently(runId) {
+export async function verifyRunSilently(runId, { probe = null } = {}) {
   const run = (db().runs || []).find((entry) => entry.id === runId);
   if (!run) return { ok: false, error: 'Run not found.' };
   const entries = [...(run.pendingVerification || [])];
@@ -5318,34 +5341,58 @@ export async function verifyRunSilently(runId) {
   for (const entry of entries) {
     const step = (run.steps || []).find((candidate) => candidate.id === entry.stepId) || {};
     const target = entry.target || String(step.params?.title || step.params?.target || '');
+    const mode = String(entry.mode || '').toLowerCase() === 'absent'
+      ? 'absent'
+      : String(step.params?.mode || 'present').toLowerCase() === 'absent'
+        ? 'absent'
+        : 'present';
     for (const check of entry.checks || []) {
+      const options = {
+        title: target,
+        process: String(step.params?.process || step.params?.target || ''),
+        path: recordedOutputPath(run, step),
+      };
       let result;
       try {
-        result = await silentCheck(check, {
-          title: target,
-          process: String(step.params?.process || step.params?.target || ''),
-          path: recordedOutputPath(run, step),
-        });
+        // The recheck path takes the same reader, so a test can answer these
+        // checks without this module reaching the real desktop.
+        result = probe?.silentCheck ? await probe.silentCheck(check, options) : await silentCheck(check, options);
       } catch (err) {
-        result = { ok: false, detail: err.message };
+        result = { ok: false, known: false, detail: err.message };
       }
-      results.push({ stepId: entry.stepId, check, ok: result.ok, detail: result.detail, at: now() });
+      results.push({ stepId: entry.stepId, check, ok: result.ok, known: result.known, mode, detail: result.detail, at: now() });
       if (result.ok !== null) {
+        // A presence answer is not a pass for an absent wait: finding the state
+        // there leaves the entry open, and the log says so instead of "passed".
+        const gone = result.ok === false && result.known !== false;
+        const settled = mode === 'absent' ? gone : result.ok === true;
+        const detail = String(result.detail || (settled ? 'state confirmed' : 'not confirmed yet'));
         pushLog(
           run,
-          result.ok ? 'info' : 'warn',
-          `Silent verification ${result.ok ? 'passed' : 'still open'} for “${entry.stepName}”: ${result.detail}.`,
+          settled ? 'info' : 'warn',
+          settled
+            ? `Silent verification passed for “${entry.stepName}”: ${detail}.`
+            : `Silent verification still open for “${entry.stepName}”: ${
+                mode === 'absent' && result.ok === true ? 'the state it waits for is still present — ' : ''
+              }${detail}.`,
           entry.stepId
         );
       }
     }
   }
-  const stillOpen = entries.filter((entry) =>
-    (entry.checks || []).some((check) => {
+  const stillOpen = entries.filter((entry) => {
+    const step = (run.steps || []).find((candidate) => candidate.id === entry.stepId) || {};
+    const mode = String(entry.mode || step.params?.mode || 'present').toLowerCase() === 'absent' ? 'absent' : 'present';
+    return (entry.checks || []).some((check) => {
       const hit = results.filter((result) => result.stepId === entry.stepId && result.check === check).pop();
-      return !hit || hit.ok !== true;
-    })
-  );
+      if (!hit) return true;
+      if (mode === 'absent') {
+        // Resolved only by a definite "it is gone".
+        return !(hit.ok === false && hit.known !== false);
+      }
+      return hit.ok !== true;
+    });
+  });
   run.pendingVerification = stillOpen;
   run.silentVerification = { at: now(), results };
   if (run.status === 'passed' && !stillOpen.length) run.verificationState = 'complete';
