@@ -5902,6 +5902,11 @@ setRunFinishedHook(async (run) => {
 // A taken port is normal — another console instance or another app is bound to
 // it — so move up to the next free one instead of ending the process. Only when
 // every port in the range is taken does this stop with a message.
+// A failed bind also emits the listen callback on some Node builds (the
+// callback is the once-listener for 'listening'/'error'), so startup is
+// guarded: it runs once, for the port that actually bound.
+let started = false;
+
 server.on('error', (err) => {
   if (err?.code !== 'EADDRINUSE') return;
   const plan = portTaken({ port: PORT, startPort: START_PORT, attempts: PORT_ATTEMPTS });
@@ -5914,10 +5919,18 @@ server.on('error', (err) => {
   PORT = plan.next;
   // The failed handle is closed, so the same server can listen again; startup
   // work still runs once, on whichever port actually binds.
-  server.listen(PORT, HOST, onListening);
+  server.listen(PORT, HOST, () => {
+    if (started) return;
+    started = true;
+    onListening();
+  });
 });
 
-server.listen(PORT, HOST, onListening);
+server.listen(PORT, HOST, () => {
+  if (started) return;
+  started = true;
+  onListening();
+});
 
 async function onListening() {
   // The workbench needs this console's own address as soon as it answers, so a
