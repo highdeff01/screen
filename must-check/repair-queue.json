@@ -1,460 +1,1313 @@
 {
   "version": 1,
   "by": "sentinel",
-  "updatedAt": "2026-12-03T18:36:34.360Z",
-  "head": "a47d44b632ac",
+  "updatedAt": "2026-12-21T23:24:17.109Z",
+  "head": "03fc1732f5f0",
   "lastRun": {
-    "at": "2026-12-03T18:36:34.310Z",
+    "at": "2026-12-21T23:24:17.084Z",
     "ok": false,
-    "tests": 1126,
-    "pass": 1118,
-    "fail": 1,
+    "tests": null,
+    "pass": null,
+    "fail": 7,
     "isolated": true,
     "failingTests": [
-      "a lost console server warns once instead of on every poll (10.2351ms)"
+      "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797895128792-25844\\test\\foreground-presenter.test.js (155.29ms)",
+      "test\\live-fallback.test.js (1647.6397ms)",
+      "a console whose port and the next one are taken starts on the third port, once (8294.0825ms)",
+      "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797895128792-25844\\test\\repair.test.js (251.5103ms)",
+      "retryRun accepts a valid plan that has no type step (30.3616ms)",
+      "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797895128792-25844\\test\\run-retry.test.js (23348.2568ms)",
+      "PATCH /api/settings stores parallelRuns through the engine clamp (8084.4725ms)"
     ]
   },
   "open": 20,
   "items": [
     {
-      "id": "sent_mx7wbx52d36de5",
-      "at": "2026-12-03T18:36:34.310Z",
+      "id": "sent_mxxwj96k053a58",
+      "at": "2026-12-21T23:24:17.084Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1118,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (10.2351ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797895128792-25844\\test\\foreground-presenter.test.js (155.29ms)",
+        "test\\live-fallback.test.js (1647.6397ms)",
+        "a console whose port and the next one are taken starts on the third port, once (8294.0825ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797895128792-25844\\test\\repair.test.js (251.5103ms)",
+        "retryRun accepts a valid plan that has no type step (30.3616ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797895128792-25844\\test\\run-retry.test.js (23348.2568ms)",
+        "PATCH /api/settings stores parallelRuns through the engine clamp (8084.4725ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797895128792-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797895128792-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797895128792-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797895128792-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797895128792-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797895128792-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797895128792-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797895128792-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "PATCH /api/settings stores parallelRuns through the engine clamp",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797895128792-25844/test/settings-parallel-runs.test.js",
+          "line": 49,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T18-36-34-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T23-24-17-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx7nq1ge4fa2c4",
-      "at": "2026-12-03T14:35:36.542Z",
+      "id": "sent_mxxwa51c5ab9ad",
+      "at": "2026-12-21T23:17:11.809Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 8,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (2.9396ms)"
+        "the goal is saved on the agent and the check is recorded and served (8956.4939ms)",
+        "test\\live-fallback.test.js (1280.9371ms)",
+        "a console whose port and the next one are taken starts on the third port, once (12205.285ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797894652411-25844\\test\\repair.test.js (323.9784ms)",
+        "retryRun accepts a valid plan that has no type step (21.325ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797894652411-25844\\test\\run-retry.test.js (23341.4986ms)",
+        "machine stats are real numbers from this computer (20114.9197ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797894652411-25844\\test\\step-effects.test.js (23508.3996ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "the goal is saved on the agent and the check is recorded and served",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797894652411-25844/test/goal-check.test.js",
+          "line": 297,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797894652411-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 2 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797894652411-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797894652411-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797894652411-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797894652411-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797894652411-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "machine stats are real numbers from this computer",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797894652411-25844/test/sources.test.js",
+          "line": 144,
+          "message": "AssertionError [ERR_ASSERTION]: no processes: PowerShell did not return machine stats."
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797894652411-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797894652411-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T14-35-36-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T23-17-11-the-goal-is-saved-on-the-agent-and-the-c.md"
     },
     {
-      "id": "sent_mx7lrpni7454b5",
-      "at": "2026-12-03T13:40:55.326Z",
+      "id": "sent_mxxubws99a0588",
+      "at": "2026-12-21T22:22:35.193Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (4.1163ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891526629-25844\\test\\foreground-presenter.test.js (173.5155ms)",
+        "test\\live-fallback.test.js (1309.3646ms)",
+        "a console whose port and the next one are taken starts on the third port, once (6510.8002ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891526629-25844\\test\\repair.test.js (168.9532ms)",
+        "retryRun accepts a valid plan that has no type step (30.5932ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891526629-25844\\test\\run-retry.test.js (23314.4853ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891526629-25844\\test\\step-effects.test.js (23472.3822ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891526629-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891526629-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891526629-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891526629-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891526629-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891526629-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891526629-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891526629-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891526629-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891526629-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T13-40-55-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T22-22-35-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx7j0y48728187",
-      "at": "2026-12-03T12:24:07.352Z",
+      "id": "sent_mxxu3py727c56e",
+      "at": "2026-12-21T22:16:13.087Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (3.2793ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\engine-handoff.test.js (23443.4345ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\foreground-presenter.test.js (146.0435ms)",
+        "test\\live-fallback.test.js (1553.7809ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\repair.test.js (305.9706ms)",
+        "retryRun accepts a valid plan that has no type step (18.907ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\run-retry.test.js (23511.41ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\step-effects.test.js (23461.8568ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\engine-handoff.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891051820-25844/test/engine-handoff.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891051820-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891051820-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891051820-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891051820-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797891051820-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797891051820-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T12-24-07-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T22-16-13-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx7i0dr2faec24",
-      "at": "2026-12-03T11:55:41.342Z",
+      "id": "sent_mxxs1t16b7f5f6",
+      "at": "2026-12-21T21:18:44.538Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 8,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (2.7733ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797887450346-25844\\test\\foreground-presenter.test.js (167.3198ms)",
+        "the goal is saved on the agent and the check is recorded and served (30008.999ms)",
+        "test\\live-fallback.test.js (2196.513ms)",
+        "a console whose port and the next one are taken starts on the third port, once (6210.5655ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797887450346-25844\\test\\repair.test.js (142.8637ms)",
+        "retryRun accepts a valid plan that has no type step (23.9582ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797887450346-25844\\test\\run-retry.test.js (23357.6507ms)",
+        "machine stats are real numbers from this computer (20135.8045ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797887450346-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797887450346-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "the goal is saved on the agent and the check is recorded and served",
+          "file": "test/live-fallback.test.js",
+          "line": 1,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
           "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797887450346-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797887450346-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797887450346-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797887450346-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797887450346-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797887450346-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "machine stats are real numbers from this computer",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797887450346-25844/test/sources.test.js",
+          "line": 144,
+          "message": "AssertionError [ERR_ASSERTION]: no processes: PowerShell did not return machine stats."
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T11-55-41-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T21-18-44-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx7gw3vbab6cfb",
-      "at": "2026-12-03T11:24:22.295Z",
+      "id": "sent_mxxrkyuve4ff5d",
+      "at": "2026-12-21T21:05:38.935Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (7.6776ms)"
+        "the goal is saved on the agent and the check is recorded and served (30001.6456ms)",
+        "test\\live-fallback.test.js (1429.0907ms)",
+        "a console whose port and the next one are taken starts on the third port, once (3676.7521ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797886679865-25844\\test\\repair.test.js (165.8745ms)",
+        "retryRun accepts a valid plan that has no type step (23.7968ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797886679865-25844\\test\\run-retry.test.js (23353.798ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797886679865-25844\\test\\step-effects.test.js (23437.8683ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "the goal is saved on the agent and the check is recorded and served",
+          "file": "test/live-fallback.test.js",
+          "line": 1,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797886679865-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797886679865-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797886679865-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797886679865-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797886679865-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797886679865-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797886679865-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797886679865-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T11-24-22-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T21-05-38-the-goal-is-saved-on-the-agent-and-the-c.md"
     },
     {
-      "id": "sent_mx7er9l45a24a5",
-      "at": "2026-12-03T10:24:37.192Z",
+      "id": "sent_mxxq2nq8bbd2cb",
+      "at": "2026-12-21T20:23:25.088Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (5.7982ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797884314688-25844\\test\\foreground-presenter.test.js (286.4707ms)",
+        "test\\live-fallback.test.js (1997.779ms)",
+        "a console whose port and the next one are taken starts on the third port, once (9811.4828ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797884314688-25844\\test\\repair.test.js (203.6384ms)",
+        "retryRun accepts a valid plan that has no type step (49.7425ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797884314688-25844\\test\\run-retry.test.js (23434.9047ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797884314688-25844\\test\\step-effects.test.js (23417.4537ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797884314688-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797884314688-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797884314688-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797884314688-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797884314688-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797884314688-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797884314688-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797884314688-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797884314688-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797884314688-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T10-24-37-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T20-23-25-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx7cmpk96bbc91",
-      "at": "2026-12-03T09:25:05.385Z",
+      "id": "sent_mxxpsxcscd54e7",
+      "at": "2026-12-21T20:15:51.004Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (3.0577ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797883850189-25844\\test\\foreground-presenter.test.js (183.894ms)",
+        "test\\live-fallback.test.js (1815.3154ms)",
+        "a console whose port and the next one are taken starts on the third port, once (8067.8909ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797883850189-25844\\test\\repair.test.js (177.3608ms)",
+        "retryRun accepts a valid plan that has no type step (42.0095ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797883850189-25844\\test\\run-retry.test.js (23433.0117ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797883850189-25844\\test\\step-effects.test.js (23514.5803ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797883850189-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797883850189-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797883850189-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797883850189-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797883850189-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797883850189-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797883850189-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797883850189-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797883850189-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797883850189-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T09-25-05-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T20-15-51-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx7ai2lk5d3a2e",
-      "at": "2026-12-03T08:25:29.768Z",
+      "id": "sent_mxxnwlkk5f4d7e",
+      "at": "2026-12-21T19:22:43.124Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (3.8969ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880709700-25844\\test\\foreground-presenter.test.js (142.6408ms)",
+        "test\\live-fallback.test.js (1781.6433ms)",
+        "a console whose port and the next one are taken starts on the third port, once (6090.6108ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880709700-25844\\test\\repair.test.js (195.3296ms)",
+        "retryRun accepts a valid plan that has no type step (25.1152ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880709700-25844\\test\\run-retry.test.js (23364.3408ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880709700-25844\\test\\step-effects.test.js (23395.1806ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880709700-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880709700-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880709700-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 2 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880709700-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880709700-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880709700-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880709700-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880709700-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880709700-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880709700-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T08-25-29-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T19-22-43-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx78b28c59d258",
-      "at": "2026-12-03T07:24:03.468Z",
+      "id": "sent_mxxnmxcgcfa78e",
+      "at": "2026-12-21T19:15:11.824Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (3.4517ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\engine-handoff.test.js (23415.0138ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\foreground-presenter.test.js (167.9327ms)",
+        "test\\live-fallback.test.js (2009.2474ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\repair.test.js (330.2629ms)",
+        "retryRun accepts a valid plan that has no type step (30.0031ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\run-retry.test.js (23319.7671ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\step-effects.test.js (23445.687ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\engine-handoff.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880249745-25844/test/engine-handoff.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880249745-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880249745-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880249745-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880249745-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797880249745-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797880249745-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T07-24-03-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T19-15-11-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx76yq8v02ed29",
-      "at": "2026-12-03T06:46:28.447Z",
+      "id": "sent_mxxma4g549cf79",
+      "at": "2026-12-21T18:37:14.885Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (2.9394ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877997730-25844\\test\\foreground-presenter.test.js (140.5085ms)",
+        "test\\live-fallback.test.js (1856.6064ms)",
+        "a console whose port and the next one are taken starts on the third port, once (5670.4959ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877997730-25844\\test\\repair.test.js (245.9109ms)",
+        "retryRun accepts a valid plan that has no type step (19.2737ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877997730-25844\\test\\run-retry.test.js (23383.7975ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877997730-25844\\test\\step-effects.test.js (23530.2546ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877997730-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877997730-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877997730-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877997730-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877997730-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877997730-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877997730-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877997730-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877997730-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877997730-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T06-46-28-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T18-37-14-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx765q3h323cc9",
-      "at": "2026-12-03T06:23:55.229Z",
+      "id": "sent_mxxlqhydebae69",
+      "at": "2026-12-21T18:21:59.269Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (5.4717ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877105644-25844\\test\\foreground-presenter.test.js (153.3501ms)",
+        "test\\live-fallback.test.js (1592.3372ms)",
+        "a console whose port and the next one are taken starts on the third port, once (4410.7173ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877105644-25844\\test\\repair.test.js (153.9077ms)",
+        "retryRun accepts a valid plan that has no type step (26.3724ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877105644-25844\\test\\run-retry.test.js (23324.9311ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877105644-25844\\test\\step-effects.test.js (23367.1013ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877105644-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877105644-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877105644-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877105644-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877105644-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877105644-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877105644-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877105644-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797877105644-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797877105644-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T06-23-55-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T18-21-59-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx741j2j969f0d",
-      "at": "2026-12-03T05:24:40.267Z",
+      "id": "sent_mxxlgths8ce37a",
+      "at": "2026-12-21T18:14:27.665Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (3.1272ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\engine-handoff.test.js (23358.6101ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\foreground-presenter.test.js (154.6559ms)",
+        "test\\live-fallback.test.js (1453.4797ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\repair.test.js (134.9827ms)",
+        "retryRun accepts a valid plan that has no type step (24.9829ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\run-retry.test.js (23341.9978ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\step-effects.test.js (23374.136ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\engine-handoff.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797876649510-25844/test/engine-handoff.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797876649510-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797876649510-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797876649510-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797876649510-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797876649510-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797876649510-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T05-24-40-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T18-14-27-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx71v6uxcf4c42",
-      "at": "2026-12-03T04:23:45.273Z",
+      "id": "sent_mxxjlajg929018",
+      "at": "2026-12-21T17:21:57.148Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (4.1251ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873501902-25844\\test\\foreground-presenter.test.js (151.6502ms)",
+        "test\\live-fallback.test.js (1280.3691ms)",
+        "a console whose port and the next one are taken starts on the third port, once (4973.3293ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873501902-25844\\test\\repair.test.js (198.0638ms)",
+        "retryRun accepts a valid plan that has no type step (21.2743ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873501902-25844\\test\\run-retry.test.js (23330.9168ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873501902-25844\\test\\step-effects.test.js (23353.786ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873501902-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873501902-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873501902-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873501902-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873501902-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873501902-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873501902-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873501902-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873501902-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873501902-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T04-23-45-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T17-21-57-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx6zphi5d5275e",
-      "at": "2026-12-03T03:23:19.901Z",
+      "id": "sent_mxxjbnh8c91fde",
+      "at": "2026-12-21T17:14:27.356Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1117,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (3.2779ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873048851-25844\\test\\foreground-presenter.test.js (172.0092ms)",
+        "test\\live-fallback.test.js (1176.207ms)",
+        "a console whose port and the next one are taken starts on the third port, once (5508.905ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873048851-25844\\test\\repair.test.js (139.6902ms)",
+        "retryRun accepts a valid plan that has no type step (31.0798ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873048851-25844\\test\\run-retry.test.js (23320.292ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873048851-25844\\test\\step-effects.test.js (23461.3017ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873048851-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873048851-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873048851-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873048851-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873048851-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873048851-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873048851-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873048851-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797873048851-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797873048851-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T03-23-19-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T17-14-27-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx6xw7orfec611",
-      "at": "2026-12-03T02:32:34.540Z",
+      "id": "sent_mxxhg16j4aeb81",
+      "at": "2026-12-21T16:21:52.507Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1116,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (3.2577ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869898740-25844\\test\\foreground-presenter.test.js (195.3071ms)",
+        "test\\live-fallback.test.js (1414.0906ms)",
+        "a console whose port and the next one are taken starts on the third port, once (4246.9737ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869898740-25844\\test\\repair.test.js (198.9162ms)",
+        "retryRun accepts a valid plan that has no type step (23.0435ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869898740-25844\\test\\run-retry.test.js (23379.4514ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869898740-25844\\test\\step-effects.test.js (23312.9094ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869898740-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869898740-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869898740-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869898740-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869898740-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869898740-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869898740-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869898740-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869898740-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869898740-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T02-32-34-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T16-21-52-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx6xjzkkcd1331",
-      "at": "2026-12-03T02:23:04.149Z",
+      "id": "sent_mxxh6cqs355fbc",
+      "at": "2026-12-21T16:14:20.932Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1116,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (2.8825ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869447644-25844\\test\\foreground-presenter.test.js (138.6276ms)",
+        "test\\live-fallback.test.js (1716.1429ms)",
+        "a console whose port and the next one are taken starts on the third port, once (4517.1935ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869447644-25844\\test\\repair.test.js (143.5728ms)",
+        "retryRun accepts a valid plan that has no type step (33.1795ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869447644-25844\\test\\run-retry.test.js (23301.5732ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869447644-25844\\test\\step-effects.test.js (23340.9943ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869447644-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869447644-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869447644-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869447644-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869447644-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869447644-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869447644-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869447644-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797869447644-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797869447644-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-03T02-23-04-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T16-14-20-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx6m5wig775790",
-      "at": "2026-12-02T21:04:11.224Z",
+      "id": "sent_mxxgis4i5c2905",
+      "at": "2026-12-21T15:56:01.122Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1115,
+      "fail": 6,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (2.4727ms)"
+        "test\\live-fallback.test.js (1375.6062ms)",
+        "a console whose port and the next one are taken starts on the third port, once (4576.4894ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797868336950-25844\\test\\repair.test.js (155.0482ms)",
+        "retryRun accepts a valid plan that has no type step (22.7103ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797868336950-25844\\test\\run-retry.test.js (23435.3663ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797868336950-25844\\test\\step-effects.test.js (23428.6852ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797868336950-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797868336950-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797868336950-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797868336950-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797868336950-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797868336950-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797868336950-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797868336950-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-02T21-04-11-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T15-56-01-test-live-fallback-test-js-1375-6062ms.md"
     },
     {
-      "id": "sent_mx6ka2lcdcc51a",
-      "at": "2026-12-02T20:11:26.496Z",
+      "id": "sent_mxxfb0tle0f17a",
+      "at": "2026-12-21T15:21:59.529Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1115,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (3.0669ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797866295291-25844\\test\\foreground-presenter.test.js (141.5064ms)",
+        "test\\live-fallback.test.js (1737.5572ms)",
+        "a console whose port and the next one are taken starts on the third port, once (5935.1329ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797866295291-25844\\test\\repair.test.js (229.1197ms)",
+        "retryRun accepts a valid plan that has no type step (19.1698ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797866295291-25844\\test\\run-retry.test.js (23484.5294ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797866295291-25844\\test\\step-effects.test.js (23621.4231ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797866295291-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797866295291-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797866295291-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797866295291-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797866295291-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797866295291-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797866295291-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797866295291-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797866295291-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797866295291-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-02T20-11-26-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T15-21-59-c-users-dan-config-freebuff-desktop-loca.md"
     },
     {
-      "id": "sent_mx6jzuyxb1ded0",
-      "at": "2026-12-02T20:03:30.057Z",
+      "id": "sent_mxxf3vzze2bb67",
+      "at": "2026-12-21T15:16:26.687Z",
       "status": "queued",
       "attempts": 1,
-      "fail": 1,
-      "pass": 1115,
+      "fail": 7,
+      "pass": null,
       "tests": [
-        "a lost console server warns once instead of on every poll (3.0005ms)"
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797865861973-25844\\test\\foreground-presenter.test.js (184.8513ms)",
+        "test\\live-fallback.test.js (1462.0689ms)",
+        "a console whose port and the next one are taken starts on the third port, once (5579.2208ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797865861973-25844\\test\\repair.test.js (224.2088ms)",
+        "retryRun accepts a valid plan that has no type step (16.7102ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797865861973-25844\\test\\run-retry.test.js (23976.1333ms)",
+        "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797865861973-25844\\test\\step-effects.test.js (23398.7095ms)"
       ],
       "details": [
         {
-          "name": "a lost console server warns once instead of on every poll",
-          "file": "",
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797865861973-25844\\test\\foreground-presenter.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797865861973-25844/test/foreground-presenter.test.js",
+          "line": 19,
+          "message": ""
+        },
+        {
+          "name": "test\\live-fallback.test.js",
+          "file": "test/live-fallback.test.js",
           "line": null,
+          "message": ""
+        },
+        {
+          "name": "a console whose port and the next one are taken starts on the third port, once",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797865861973-25844/test/port-fallback.test.js",
+          "line": 131,
+          "message": "AssertionError [ERR_ASSERTION]: the listening startup ran 3 times, not once:"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797865861973-25844\\test\\repair.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797865861973-25844/test/repair.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "retryRun accepts a valid plan that has no type step",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797865861973-25844/test/run-retry.test.js",
+          "line": 80,
+          "message": "AssertionError [ERR_ASSERTION]: the repaired plan opens the app before its first focus"
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797865861973-25844\\test\\run-retry.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797865861973-25844/test/run-retry.test.js",
+          "line": 20,
+          "message": ""
+        },
+        {
+          "name": "C:\\Users\\Dan\\.config\\freebuff-desktop\\local-projects\\40af3ced-48bf-4a9d-a8b7-cb42815bab8f\\data\\worktrees\\sentinel-1797865861973-25844\\test\\step-effects.test.js",
+          "file": "/Users/Dan/.config/freebuff-desktop/local-projects/40af3ced-48bf-4a9d-a8b7-cb42815bab8f/data/worktrees/sentinel-1797865861973-25844/test/step-effects.test.js",
+          "line": 201,
           "message": ""
         }
       ],
       "plan": "",
       "planError": "",
-      "report": "must-check/2026-12-02T20-03-30-a-lost-console-server-warns-once-instead.md"
+      "report": "must-check/2026-12-21T15-16-26-c-users-dan-config-freebuff-desktop-loca.md"
     }
   ]
 }
