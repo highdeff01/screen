@@ -809,6 +809,11 @@ details.code-wrap summary { cursor: pointer; font-size: 11px; color: var(--dim);
   .tray-root, .tray-bubble { left: 8px; bottom: 8px; }
   .tray { width: calc(100vw - 16px); }
   .tray-title strong { max-width: 160px; }
+  /* Both closed panels sit side by side along the bottom edge: keep each one
+     to its half so they never cover the steps or each other. */
+  .presenter-bubble, .tray-bubble { max-width: calc(50vw - 16px); white-space: nowrap; overflow: hidden; }
+  .presenter-bubble strong, .tray-bubble strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .presenter-bubble small, .tray-bubble small { flex: none; }
 }
 
 /* Screen & operate: the live screen and the operator, as two boxes in the main

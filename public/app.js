@@ -43,7 +43,9 @@ const ui = {
   presenterInput: '',
   presenterBusy: '',
   presenterCollapsed: false,
+  presenterExpanded: false,
   trayCollapsed: false,
+  trayOpen: false,
   trayExpanded: false,
   trayDismissed: '',
   sim: null,
@@ -159,6 +161,18 @@ const TAB_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2,
 const SYNC_CHANNEL = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('sightline-state') : null;
 
 const $ = (sel) => document.querySelector(sel);
+
+// The builder has three columns above this width. At or below it the console is
+// single-column and the floating presenter and run tray would sit on top of the
+// step list, so there they start as small bubbles and open on a click.
+const NARROW_PANEL = '(max-width: 1180px)';
+function isNarrowPanel() {
+  try {
+    return window.matchMedia(NARROW_PANEL).matches;
+  } catch {
+    return false;
+  }
+}
 
 function esc(value) {
   return String(value == null ? '' : value).replace(/[&<>"']/g, (c) =>
@@ -965,7 +979,7 @@ function renderPresenterDock() {
   const review = (p.agentReviews || [])[0] || null;
   const fallbacks = (p.fallbacks || []).slice(0, 3);
   const nearest = (p.position?.nearest || []).slice(0, 2);
-  if (ui.presenterCollapsed) {
+  if (ui.presenterCollapsed || (isNarrowPanel() && !ui.presenterExpanded)) {
     return `<button class="presenter-bubble" data-act="presenter-expand" title="Open the foreground presenter">▣ <strong>${esc(app.status || 'presenter')}</strong><small>${esc(ai.status || '')}</small></button>`;
   }
   return `<aside class="presenter-dock ${active ? 'active' : 'finished'}" aria-live="polite">
@@ -1039,7 +1053,7 @@ function renderRunTray() {
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   const failed = (run.failedSteps || []).slice(0, 3);
 
-  if (ui.trayCollapsed) {
+  if (ui.trayCollapsed || (isNarrowPanel() && !ui.trayOpen)) {
     return `<button class="tray-bubble ${active ? 'active' : ''}" data-act="tray-toggle" title="Open run status">
       <span class="dot ${active ? 'ok' : ''}"></span><strong>${esc(run.workflowName || 'run')}</strong>
       <small>${esc(`${settled}/${total} · ${run.status}`)}</small>
@@ -9240,10 +9254,12 @@ async function runAction(name, ds, el) {
     }
     case 'presenter-collapse':
       ui.presenterCollapsed = true;
+      ui.presenterExpanded = false;
       render();
       break;
     case 'presenter-expand':
       ui.presenterCollapsed = false;
+      ui.presenterExpanded = true;
       render();
       break;
     case 'propose-run': {
@@ -9264,7 +9280,8 @@ async function runAction(name, ds, el) {
       break;
     }
     case 'tray-toggle': {
-      ui.trayCollapsed = !ui.trayCollapsed;
+      if (isNarrowPanel()) ui.trayOpen = !ui.trayOpen;
+      else ui.trayCollapsed = !ui.trayCollapsed;
       render();
       break;
     }
@@ -11560,3 +11577,13 @@ window.addEventListener('storage', (event) => {
     if (message.tab !== TAB_ID) refresh({ fromSync: true });
   } catch {}
 });
+
+// Opening or narrowing the panel across the single-column breakpoint changes
+// whether the floating presenter and run tray start as bubbles, so repaint.
+try {
+  window.matchMedia(NARROW_PANEL).addEventListener?.('change', () => {
+    ui.presenterExpanded = false;
+    ui.trayOpen = false;
+    render();
+  });
+} catch {}
