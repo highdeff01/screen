@@ -299,6 +299,9 @@ export async function startLlamaServer({ file = '', port = DEFAULT_PORT, ctx = 4
     serverState.child = null;
     serverState.pid = null;
   });
+  // The command line is kept so the model that answers can be checked against
+  // the one that was asked for, instead of trusting the log line alone.
+  serverState.argv = llamaServerArgs({ modelPath: full, port, ctx });
 
   const ready = await waitForModels(serverState.port, deps);
   if (!ready.ok) {
@@ -495,7 +498,9 @@ export async function localChat(messages, options = {}, deps = {}) {
       error: 'The local backup model has no vision support; screen checks stay on the configured endpoint.',
     };
   }
-  const timeoutMs = Number(options.timeoutMs) || 120000;
+  // A reasoning model thinks before it answers, and the callers' own timeout is
+  // the budget: taking the shorter of the two cut every answer off mid-thought.
+  const timeoutMs = Number(options.timeoutMs) || 300000;
   const fetchImpl = deps.fetch || fetch;
   const wanted = settings.localModelProvider === 'ollama' ? 'ollama' : 'llamacpp';
   let base = '';
@@ -541,8 +546,11 @@ export async function localChat(messages, options = {}, deps = {}) {
         model,
         messages: bodyMessages,
         temperature: options.temperature ?? 0.3,
-        max_tokens: Math.max(256, Math.min(8192, Number(options.maxTokens) || 2048)),
+        max_tokens: Math.max(256, Math.min(8192, Number(options.maxTokens) || 4096)),
         stream: false,
+        // Qwen3.5 is a reasoning model: left on, it spends the whole reply budget
+        // thinking and returns empty content. Callers here want the answer.
+        chat_template_kwargs: { enable_thinking: options.thinking === true },
         ...(options.format === 'json' ? { response_format: { type: 'json_object' } } : {}),
       }),
       signal: controller.signal,

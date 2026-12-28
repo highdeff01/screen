@@ -1,0 +1,173 @@
+/* ------------------------------------------------------- what it took off --
+   The lines of text the reader found on the screens it kept, each with the box
+   it came from, the file and version it belongs to, what the screen is asking
+   for and the goal it serves. Left the pictures with boxes drawn on them,
+   right the list: the two halves are the same evidence, so they sit together
+   and stay in view of each other. */
+.wb-elements {
+  grid-column: 1 / -1;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 12px);
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.el-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.el-head h2 { font-size: 13.5px; }
+.el-head .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
+.el-head .spacer { flex: 1; }
+.el-toggle { font-size: 11px; color: var(--faint); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.el-checks { display: flex; flex-wrap: wrap; gap: 6px; }
+.el-check { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--faint); }
+.el-check.warn { border-color: #6b4a2a; color: #ffc78a; background: rgba(255, 170, 80, 0.08); }
+.el-check.info { border-color: #2b3a4f; color: #a8c0dc; }
+.el-body {
+  display: grid;
+  grid-template-columns: minmax(280px, 46%) 1fr;
+  gap: 12px;
+  align-items: start;
+  min-width: 0;
+}
+@media (max-width: 1100px) {
+  .el-body { grid-template-columns: 1fr; }
+}
+.el-frames { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.el-shot {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  background: #06090f;
+  line-height: 0;
+}
+.el-shot img { width: 100%; display: block; }
+.el-box {
+  position: absolute;
+  border: 1px solid rgba(122, 200, 255, 0.55);
+  border-radius: 2px;
+  background: rgba(122, 200, 255, 0.10);
+  pointer-events: none;
+}
+.el-box.button { border-color: rgba(255, 200, 120, 0.85); background: rgba(255, 200, 120, 0.16); }
+.el-box.field { border-color: rgba(140, 255, 190, 0.8); background: rgba(140, 255, 190, 0.12); }
+.el-box.title { border-color: rgba(200, 170, 255, 0.8); background: rgba(200, 170, 255, 0.12); }
+.el-shot-tag {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(6, 9, 15, 0.82);
+  border: 1px solid var(--line);
+  color: #c8d6e8;
+}
+.el-thumbs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 3px; }
+.el-thumb {
+  flex: 0 0 auto;
+  width: 104px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #0a0e15;
+  color: inherit;
+  cursor: pointer;
+  font-size: 9.5px;
+  color: var(--faint);
+}
+.el-thumb.active { border-color: var(--accent); }
+.el-thumb img { width: 100%; height: 58px; object-fit: cover; border-radius: 4px; }
+.el-list-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.el-stats { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.el-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.el-item {
+  border: 1px solid var(--line);
+  border-left: 2px solid #2b3a4f;
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: #0a0e15;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+}
+.el-item:hover { border-color: #2b3a4f; border-left-color: var(--accent); }
+.el-item.button { border-left-color: #c9a15a; }
+.el-item.field { border-left-color: #58b98a; }
+.el-item.title { border-left-color: #9c7ad6; }
+.el-line1 { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.el-role {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 4px;
+  flex: 0 0 auto;
+}
+.el-text { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.el-seen { font-size: 9.5px; color: var(--faint); margin-left: auto; flex: 0 0 auto; }
+.el-line2, .el-line3, .el-line4 { display: flex; gap: 6px; font-size: 11px; min-width: 0; }
+.el-k { flex: 0 0 46px; color: var(--faint); font-size: 10px; text-transform: uppercase; letter-spacing: 0.03em; padding-top: 1px; }
+.el-v { color: #b9c8da; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.el-suggest { font-size: 11px; color: #8fb2d6; padding-left: 2px; }
+.el-empty { font-size: 11.5px; color: var(--faint); padding: 10px 2px; }
+#el-refresh.busy { opacity: 0.5; }
+
+/* ------------------------------------------------------- the update loop --
+   What the last pass would change, under the list it was worked out from: the
+   suggestion, the file it goes in, and whether the check found it there. */
+.wb-updates {
+  grid-column: 1 / -1;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 12px);
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.up-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.up-head h2 { font-size: 13.5px; }
+.up-head .spacer { flex: 1; }
+.up-stats { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.up-list { display: flex; flex-direction: column; gap: 6px; max-height: 34vh; overflow-y: auto; }
+.up-check { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--faint); }
+.up-check.warn { border-color: #6b4a2a; color: #ffc78a; background: rgba(255, 170, 80, 0.08); }
+.up-check.info { border-color: #2b3a4f; color: #a8c0dc; }
+.up-item { border: 1px solid var(--line); border-left: 2px solid #2b3a4f; border-radius: 8px; padding: 6px 8px; background: #0a0e15; display: flex; flex-direction: column; gap: 3px; }
+.up-item.button { border-left-color: #c9a15a; }
+.up-item.field { border-left-color: #58b98a; }
+.up-line1 { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.up-role { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--faint); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.up-el { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 44ch; }
+.up-tag { font-size: 9.5px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--faint); }
+.up-tag.ok { border-color: #2c5c44; color: #8ee0b4; background: rgba(90, 200, 150, 0.08); }
+.up-tag.bad { border-color: #6b2a2a; color: #ffb4a8; background: rgba(255, 120, 100, 0.08); }
+.up-line2, .up-line3 { display: flex; gap: 6px; font-size: 11px; min-width: 0; }
+.up-k { flex: 0 0 34px; color: var(--faint); font-size: 10px; text-transform: uppercase; letter-spacing: 0.03em; }
+.up-v { color: #b9c8da; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.up-v.bad { color: #ffb4a8; }
+.up-empty { font-size: 11.5px; color: var(--faint); padding: 8px 2px; }
+.up-skip { font-size: 10.5px; color: var(--faint); }
+.up-tests { font-size: 11px; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line); background: #0a0e15; }
+.up-tests.ok { border-color: #2c5c44; color: #8ee0b4; }
+.up-tests.bad { border-color: #6b2a2a; color: #ffb4a8; }
+.up-tests pre { margin: 6px 0 0; max-height: 160px; overflow: auto; font-size: 10px; color: #b9c8da; white-space: pre-wrap; }
+.up-toast { position: fixed; right: 18px; bottom: 18px; z-index: 60; padding: 9px 13px; border-radius: 9px; border: 1px solid var(--line); background: #101724; color: #dbe6f3; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
