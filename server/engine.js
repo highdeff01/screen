@@ -25,7 +25,7 @@ import { enqueueFrameJob, drainFrameQueue, clearFrameQueue, markReaderBlind, rea
 import { aimBeforeStep, aimAt, aimTargetForChoice, aimWithin, resetAimState } from './aim.js';
 import { isWindowRelative, toWindowOffset } from './window-relative.js';
 import { registerActiveStep, clearActiveStep } from './nudge.js';
-import { assessStep, launchProducedNewWindow, looksLikeSavedDocument, reviewPrevious } from './step-context.js';
+import { assessStep, classifyWindow, launchProducedNewWindow, looksLikeSavedDocument, reviewPrevious } from './step-context.js';
 import { classifyPresence, holdDecision, learnHold, completionFor, isFocusStealing, isQuickStep, silentChecksFor, isOwnInput } from './presence.js';
 import { recordAction } from './action-log.js';
 import { sendContinuation } from './agent-awareness.js';
@@ -1224,6 +1224,11 @@ async function applyStepContext(step, run, workflow, probe = null) {
   const history = (run.steps || []).filter((entry) => entry.status && entry.id !== step.id).slice(-3);
   const assessment = assessStep({ step, screen, goal, history });
   step.context = { at: now(), ...assessment };
+  // A dialog this run raised is where its next input belongs, so it becomes the
+  // remembered window before this step's guard is derived from it; otherwise the
+  // run keeps up with a window that renamed itself (a document now starred).
+  adoptDialogTarget(run, screen, step);
+  refreshWindowTitle(run, screen, step);
   if (assessment.adjustments && Object.keys(assessment.adjustments).length) {
     step.params = { ...(step.params || {}), ...assessment.adjustments };
     pushLog(
@@ -1293,6 +1298,75 @@ export function rememberWindow(run, step) {
   if (!parsed) return;
   const carried = !parsed.hwnd && parsed.title && parsed.title === run.lastWindow?.title ? Number(run.lastWindow?.hwnd) || 0 : 0;
   run.lastWindow = { ...parsed, hwnd: parsed.hwnd || carried, at: now(), by: step.id };
+}
+
+/**
+ * Adopt the dialog the run itself raised as its target window.
+ *
+ * A Save/Open/confirm dialog is modal to the app the run is typing into, but it
+ * is a window of its own and it takes the focus from the document window. Left
+ * alone, the run keeps aiming at the document behind it — which is how a file
+ * name ends up in the document body, followed by a repair that cancels the very
+ * dialog the run opened. The dialog becomes the remembered window, so the next
+ * key and typing steps inherit it instead of fighting it.
+ *
+ * Only a dialog of the app this run is working in is adopted: a dialog another
+ * app puts in front (a browser's own Save As) is not this run's window, and
+ * typing into it is exactly what the guard is there to prevent.
+ */
+export function adoptDialogTarget(run, screen, step = null) {
+  const foreground = screen?.foreground || {};
+  const fg = classifyWindow(foreground);
+  if (!fg.dialog || !fg.title) return null;
+  const handle = Number(foreground.handle) || 0;
+  const last = run?.lastWindow;
+  if (!last?.title) return null;
+  if (String(last.title) === fg.title && Number(last.hwnd) === handle) return last;
+  const leaf = (name) => String(name || '').toLowerCase().replace(/\.exe$/i, '').trim();
+  const sameProcess = Boolean(leaf(fg.process)) && leaf(fg.process) === leaf(last.process);
+  const sameWindow = handle > 0 && Number(last.hwnd) === handle;
+  const sameAppWindow = Boolean(last.title) && String(screen?.app?.title || '').trim() === String(last.title).trim();
+  if (!sameProcess && !sameWindow && !sameAppWindow) return null;
+  run.lastWindow = {
+    title: fg.title,
+    process: fg.process,
+    hwnd: handle,
+    at: now(),
+    by: step?.id || null,
+    dialog: fg.kind || 'dialog',
+    adoptedFrom: last.title,
+  };
+  pushLog(
+    run,
+    'info',
+    `Adopted the open “${fg.title}” dialog as the window this run is working in instead of “${last.title}”; the next input goes there.`,
+    step?.id || null
+  );
+  return run.lastWindow;
+}
+
+/**
+ * Keep the remembered window's title current.
+ *
+ * An app retitles its window as soon as the document changes — Notepad turns
+ * “Untitled” into “*hello world” the moment text is typed. A guard recorded at
+ * launch then names a window that no longer exists, and the next step's focus
+ * reinstatement raises a look-alike (another tab or document) instead. The
+ * handle is still that window, so its title follows instead of being guessed.
+ */
+export function refreshWindowTitle(run, screen, step = null) {
+  const last = run?.lastWindow;
+  const foreground = screen?.foreground;
+  if (!last?.hwnd || !foreground?.handle) return false;
+  if (Number(foreground.handle) !== Number(last.hwnd)) return false;
+  const title = String(foreground.title || '').trim();
+  if (!title || title === last.title) return false;
+  last.title = title;
+  last.retitledAt = now();
+  if (step) {
+    pushLog(run, 'info', `“${step.name}” left its window titled “${title}”; the run follows it.`, step.id);
+  }
+  return true;
 }
 
 /**
@@ -3772,6 +3846,11 @@ async function executeRun(runId) {
                 step.review = review;
                 if (review.dialogOpen) {
                   pushLog(run, 'info', `Continuation: “${step.name}” left a ${review.dialogKind} dialog open (${review.observed}).`, step.id);
+                  // The dialog just opened on this run's own action: make it the
+                  // window the next step types into and keys go to.
+                  adoptDialogTarget(run, screen, step);
+                } else {
+                  refreshWindowTitle(run, screen, step);
                 }
                 if (review.matches === false) {
                   pushLog(run, 'warn', `Continuation review: ${review.revisit}`, step.id);

@@ -55,6 +55,19 @@ test('shortcut scripts guard the foreground and send a normalized Windows chord'
   assert.match(script, /\[System\.Windows\.Forms\.SendKeys\]::SendWait\('\^\+t'\)/);
 });
 
+test('a stale window handle does not refuse the app’s own window', () => {
+  // Windows 11 Notepad recreates its window, so a handle a launch reported can
+  // name a window that no longer exists. The title and process must then decide,
+  // or the run refuses the very Notepad window it opened.
+  const script = automation.buildScript({
+    type: 'key',
+    name: 'Open Save As',
+    params: { keys: '^s', foreground: 'Untitled - Notepad', foregroundHandle: 461816 },
+  });
+  assert.match(script, /\$guardMatch = \$handleOk -or \$titleOk/);
+  assert.match(script, /elseif \(\$expectedHandle -gt 0\) \{ \$guardMatch = \$handleOk \}/);
+});
+
 test('typed text is encoded and sent one unit at a time', () => {
   const text = 'Literal {text} with café and $HOME';
   const script = automation.buildScript({ type: 'type', name: 'Type a note', params: { text, foreground: 'Notepad' } });

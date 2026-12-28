@@ -326,10 +326,16 @@ $expectedHandle = [int64]${expectedHandle}
 # An inherited handle is the exact window this run opened; a title match alone
 # would accept another document of the same app.
 $handleOk = if ($expectedHandle -gt 0) { $fg.ToInt64() -eq $expectedHandle } else { $true }
-# A handle is authoritative: typing into an untitled document renames it, and
-# the title check would then refuse the very window that received the text.
-$titleOk = if ($expected -and $expectedHandle -le 0) { ($fgProcess -like ('*' + $expected + '*')) -or ($fgTitle -like ('*' + $expected + '*')) } else { $true }
-$guardMatch = $handleOk -and $titleOk
+# A handle is authoritative while it names a live window: typing into an untitled
+# document renames it, and a title check alone would then refuse the very window
+# that received the text. But a packaged app (Windows 11 Notepad) recreates its
+# window, so a handle a launch reported goes stale and would keep refusing the
+# app's own window. When the handle no longer matches, the title and process
+# decide instead.
+$titleOk = if ($expected) { ($fgProcess -like ('*' + $expected + '*')) -or ($fgTitle -like ('*' + $expected + '*')) } else { $false }
+if ($expectedHandle -gt 0 -and $expected) { $guardMatch = $handleOk -or $titleOk }
+elseif ($expectedHandle -gt 0) { $guardMatch = $handleOk }
+else { $guardMatch = $titleOk }
 if (-not $guardMatch) {
   $actual = if ($fgProcess -or $fgTitle) { $fgProcess + ' :: ' + $fgTitle } else { '(unknown)' }
   $wanted = if ($expected) { 'process or window "' + $expected + '"' } else { 'the window this run opened' }
@@ -2312,9 +2318,20 @@ if ($parts.Count -eq 0) {
   $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsControlElementProperty, $true)
   foreach ($el in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
     $name = [string]$el.Current.Name
-    if (-not $name) { continue }
-    $parts.Add($name)
-    $total += $name.Length
+    if ($name) {
+      $parts.Add($name)
+      $total += $name.Length
+    }
+    # A dialog's text field carries what was typed in its value, not its name.
+    # Reading the value is how typing into a Save/Open box is proven at all.
+    try {
+      $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+      $value = [string]$vp.Current.Value
+      if ($value -and $value -ne $name) {
+        $parts.Add($value)
+        $total += $value.Length
+      }
+    } catch { }
     if ($total -ge ${maxChars}) { break }
   }
 }
