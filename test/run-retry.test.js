@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { removeTempTree, waitForEngineIdle } from './support/temp-cleanup.js';
 
 const root = process.cwd();
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-retry-'));
@@ -12,13 +13,15 @@ const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
 const engine = await load('server/engine.js');
 
-after(() => {
+after(async () => {
+  await waitForEngineIdle(engine);
+  await new Promise((resolve) => setTimeout(resolve, 150));
   try {
     store.flush();
   } finally {
     process.chdir(root);
     // Windows can keep a handle on a file that was just renamed into place.
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    await removeTempTree(tempRoot);
   }
 });
 

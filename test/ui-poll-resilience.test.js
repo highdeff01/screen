@@ -117,3 +117,22 @@ test('AI request refreshes keep a focused draft and skip unchanged cards', () =>
   assert.equal(replace(unchangedCard, '<section>new answer</section>', { force: true }), false, 'identical markup is not replaced');
   assert.equal(unchangedReplacement, null);
 });
+
+test('live card refresh restores focus to the matching button', () => {
+  let focused = null;
+  const active = { tagName: 'BUTTON', dataset: { act: 'live-preview', mode: 'start' }, getAttribute: () => null };
+  const replacementButton = {
+    tagName: 'BUTTON', dataset: { act: 'live-preview', mode: 'start' },
+    getAttribute: () => null,
+    focus: () => { focused = replacementButton; },
+  };
+  const next = { querySelectorAll: () => [replacementButton] };
+  const card = { contains: (element) => element === active, isEqualNode: () => false, replaceWith: () => {} };
+  const document = {
+    activeElement: active,
+    createElement: () => ({ set innerHTML(_markup) { this.firstElementChild = next; } }),
+  };
+  const replace = vm.runInNewContext(`${cardSource}\nreplaceCardIfChanged`, { document });
+  assert.equal(replace(card, '<section>updated</section>'), true);
+  assert.equal(focused, replacementButton, 'keyboard focus moves to the equivalent control after polling replaces the card');
+});

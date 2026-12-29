@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { removeTempTree, waitForEngineIdle } from './support/temp-cleanup.js';
 
 const root = process.cwd();
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-repair-'));
@@ -13,12 +14,14 @@ const repair = await load('server/repair.js');
 const store = await load('server/store.js');
 const engine = await load('server/engine.js');
 
-after(() => {
+after(async () => {
+  await waitForEngineIdle(engine);
+  await new Promise((resolve) => setTimeout(resolve, 150));
   try {
     store.flush();
   } finally {
     process.chdir(root);
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    await removeTempTree(tempRoot);
   }
 });
 

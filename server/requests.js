@@ -75,6 +75,17 @@ function compileRegex(pattern) {
   let inClass = false;
   let previousUnboundedClass = null;
   const groups = [];
+  const parseQuantifier = (value) => {
+    const token = String(value || '').match(/^([*+?])|^\{(\d+)(?:,(\d*))?\}/);
+    if (!token) return null;
+    if (token[1] === '*') return { length: token[0].length, min: 0, max: null, repeatable: true };
+    if (token[1] === '+') return { length: token[0].length, min: 1, max: null, repeatable: true };
+    if (token[1] === '?') return { length: token[0].length, min: 0, max: 1, repeatable: false };
+    const min = Number(token[2]);
+    const hasRange = token[0].includes(',');
+    const max = hasRange ? (token[3] === '' ? null : Number(token[3])) : min;
+    return { length: token[0].length, min, max, repeatable: max === null || max > 1 };
+  };
   const atomClassBefore = (index) => {
     if (index <= 0) return 'any';
     const last = source[index - 1];
@@ -96,7 +107,7 @@ function compileRegex(pattern) {
   const classesMayOverlap = (left, right) => {
     if (left === 'any' || right === 'any' || left === right) return true;
     if ((left === 'digit' && right === 'space') || (left === 'space' && right === 'digit')) return false;
-    if (left.startsWith('literal:') && right.startsWith('literal:')) return left !== right;
+    if (left.startsWith('literal:') && right.startsWith('literal:')) return left === right;
     if (left.startsWith('literal:') && right === 'space') return !/\s/.test(left.slice(8));
     if (right.startsWith('literal:') && left === 'space') return !/\s/.test(right.slice(8));
     if (left.startsWith('literal:') && right === 'digit') return !/\d/.test(left.slice(8));
@@ -106,8 +117,8 @@ function compileRegex(pattern) {
   const isMandatoryAtomAt = (index) => {
     const char = source[index];
     if (!char || /[\\[\]()*+?{}|^$]/.test(char)) return false;
-    const next = source[index + 1] || '';
-    return !['?', '*', '+'].includes(next) && !(next === '{' && /^\{\d+,?\d*\}/.test(source.slice(index + 1)));
+    const quantifier = parseQuantifier(source.slice(index + 1));
+    return !quantifier || (quantifier.max !== null && quantifier.min === quantifier.max && quantifier.min > 0);
   };
   for (let i = 0; i < source.length; i += 1) {
     const char = source[i];
@@ -134,9 +145,8 @@ function compileRegex(pattern) {
     if (char === ')') {
       const group = groups.pop();
       if (!group) return null;
-      const next = source.slice(i + 1);
-      const repeated = /^[*+]|^\{\d+,\}/.test(next);
-      if (repeated) {
+      const quantifier = parseQuantifier(source.slice(i + 1));
+      if (quantifier?.repeatable) {
         if (group.alternation || group.unbounded) return null;
         const atomClass = 'any';
         if (previousUnboundedClass && classesMayOverlap(previousUnboundedClass, atomClass)) return null;
@@ -144,16 +154,18 @@ function compileRegex(pattern) {
       }
       if (groups.length) {
         groups.at(-1).alternation ||= group.alternation;
-        groups.at(-1).unbounded ||= group.unbounded || repeated;
+        groups.at(-1).unbounded ||= group.unbounded || Boolean(quantifier?.repeatable);
       }
+      if (quantifier) i += quantifier.length;
       continue;
     }
-    const quantifier = char === '*' || char === '+' || char === '{' && /^\{\d+,\}/.test(source.slice(i));
-    if (quantifier) {
+    const quantifier = parseQuantifier(source.slice(i));
+    if (quantifier?.repeatable) {
       const atomClass = atomClassBefore(i);
       if (previousUnboundedClass && classesMayOverlap(previousUnboundedClass, atomClass)) return null;
       previousUnboundedClass = atomClass;
       if (groups.length) groups.at(-1).unbounded = true;
+      i += quantifier.length - 1;
     }
   }
   if (escaped || inClass || groups.length) return null;
@@ -359,7 +371,7 @@ export function answerAiRequest(id, answer, deps = {}) {
   if (String(value ?? '').length > MAX_ANSWER_LENGTH) throw new Error(`Answers may be at most ${MAX_ANSWER_LENGTH} characters.`);
   const verdict = evaluateSpecs(request, value, deps);
   request.attempts += 1;
-  request.totalAttempts = (Number(request.totalAttempts) || 0) + 1;
+  request.totalAttempts = Math.max(Number(request.totalAttempts) || 0, request.answers.length) + 1;
   const habits = habitMap(d);
   if (verdict.matched) {
     settleAnswer(request, { value, matched: true, via: 'answer', reason: verdict.reason, matchedSpec: verdict.spec });
@@ -397,7 +409,7 @@ export function recheckAiRequest(id, observed, deps = {}) {
   if (String(observed ?? '').length > MAX_ANSWER_LENGTH) throw new Error(`Answers may be at most ${MAX_ANSWER_LENGTH} characters.`);
   const verdict = evaluateSpecs(request, observed, deps);
   request.attempts += 1;
-  request.totalAttempts = (Number(request.totalAttempts) || 0) + 1;
+  request.totalAttempts = Math.max(Number(request.totalAttempts) || 0, request.answers.length) + 1;
   const habits = habitMap(d);
   if (verdict.matched) {
     settleAnswer(request, { value: observed, matched: true, via: 'live', reason: verdict.reason, matchedSpec: verdict.spec });
@@ -534,7 +546,7 @@ export function decideTradeoff(id, deps = {}) {
 /**
  * Backtracking review: walk the attempt history and only settle the plan when
  * the path actually holds — the request matched, elements (if any) verified,
- * and a replication check (if run) reproduced. A settled plan is what lets the
+ * and a replication check reproduced. A settled plan is what lets the
  * answer flow into a workflow.
  */
 export function settlePlan(id) {
@@ -549,7 +561,9 @@ export function settlePlan(id) {
       problems.push('expected elements have not all passed verification');
     }
   }
-  if (request.replication && !request.replication.ok) problems.push('replication check failed');
+  if (!request.replication?.ok) {
+    problems.push(request.replication ? 'replication check failed' : 'replication check has not passed');
+  }
   request.plan = {
     settledAt: problems.length ? null : now(),
     verdict: problems.length ? 'not-ready' : 'good',
@@ -581,10 +595,15 @@ export function applyAnswerToWorkflow(id) {
       throw new Error('Re-verify every expected screen element before feeding the workflow');
     }
   }
-  if (request.replication && !request.replication.ok) {
-    request.plan = { ...request.plan, settledAt: null, verdict: 'not-ready', problems: ['replication check failed'] };
+  if (!request.replication?.ok) {
+    request.plan = {
+      ...request.plan,
+      settledAt: null,
+      verdict: 'not-ready',
+      problems: [request.replication ? 'replication check failed' : 'replication check has not passed'],
+    };
     persist();
-    throw new Error('A failed replication check blocks workflow changes');
+    throw new Error(request.replication ? 'A failed replication check blocks workflow changes' : 'A successful replication check is required before workflow changes');
   }
   if (request.applied) return { ok: true, request, ...request.applied, note: 'already applied' };
   const answer = request.answers.find((entry) => entry.matched)?.value;

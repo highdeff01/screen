@@ -77,6 +77,8 @@ test('restored AI request and overseer routes are connected to the console state
   const answered = await post(`/api/ai-requests/${created.request.id}/answer`, { value: 'yes' });
   assert.equal(answered.request.status, 'matched');
   assert.equal(answered.request.answers[0].value, 'yes', 'typed answers survive the API and are shown back in Relay');
+  const replication = await post(`/api/ai-requests/${created.request.id}/replication`);
+  assert.equal(replication.replication.ok, true);
   const settled = await post(`/api/ai-requests/${created.request.id}/settle-plan`);
   assert.equal(settled.plan.verdict, 'good');
   const applied = await post(`/api/ai-requests/${created.request.id}/apply`);

@@ -135,6 +135,8 @@ async function readCompletionStream(res, options = {}) {
   const started = Date.now();
   const state = { content: '', chunks: 0, ttftMs: null };
   let buffer = '';
+  let terminal = false;
+  let eventName = '';
   const emit = (piece) => {
     if (!piece) return;
     if (state.ttftMs === null) state.ttftMs = Date.now() - started;
@@ -146,15 +148,32 @@ async function readCompletionStream(res, options = {}) {
   };
   const handleLine = (raw) => {
     const line = String(raw || '').trim();
-    if (!line) return;
+    if (!line) {
+      eventName = '';
+      return;
+    }
+    if (line.startsWith(':')) return;
+    if (line.startsWith('event:')) {
+      eventName = line.slice(6).trim().toLowerCase();
+      return;
+    }
     const payload = line.startsWith('data:') ? line.slice(5).trim() : line;
-    if (!payload || payload === '[DONE]') return;
+    if (!payload) return;
+    if (payload === '[DONE]') {
+      terminal = true;
+      return;
+    }
     let data;
     try {
       data = JSON.parse(payload);
-    } catch {
-      return;
+    } catch (error) {
+      throw new Error(`Model stream sent invalid JSON: ${error.message}`);
     }
+    if (eventName === 'error' || data?.error) {
+      const detail = typeof data?.error === 'string' ? data.error : data?.error?.message || JSON.stringify(data.error || data);
+      throw new Error(`Model stream error: ${String(detail).slice(0, 300)}`);
+    }
+    if (data?.done === true || data?.choices?.some?.((choice) => choice?.finish_reason != null)) terminal = true;
     emit(
       String(
         data?.choices?.[0]?.delta?.content ??
@@ -165,19 +184,27 @@ async function readCompletionStream(res, options = {}) {
       )
     );
   };
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let index;
-    while ((index = buffer.indexOf('\n')) >= 0) {
-      handleLine(buffer.slice(0, index));
-      buffer = buffer.slice(index + 1);
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        handleLine(buffer.slice(0, index));
+        buffer = buffer.slice(index + 1);
+      }
+      if (terminal) break;
     }
+    buffer += decoder.decode();
+    if (buffer.trim()) handleLine(buffer);
+    if (!terminal) throw new Error('Model stream ended before its completion marker.');
+    await reader.cancel().catch(() => {});
+    return { content: state.content, ttftMs: state.ttftMs, chunks: state.chunks };
+  } catch (error) {
+    await reader.cancel(error).catch(() => {});
+    throw error;
   }
-  buffer += decoder.decode();
-  if (buffer.trim()) handleLine(buffer);
-  return { content: state.content, ttftMs: state.ttftMs, chunks: state.chunks };
 }
 
 /**
@@ -185,7 +212,7 @@ async function readCompletionStream(res, options = {}) {
  * options: { format, timeoutMs, kind, maxTokens, images, onToken, stream }
  */
 export async function chat(messages, options = {}) {
-  const settings = db().settings;
+  const settings = options.settings || db().settings;
   const model = options.model || settings.model;
   const timeoutMs = options.timeoutMs || 120000;
   // When a local model is installed it is the fallback for every call, so a
@@ -289,6 +316,9 @@ export async function chat(messages, options = {}) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: controller.signal,
+        // A screenshot is private desktop content. Never let an endpoint
+        // redirect its upload to another host.
+        ...(options.images?.length ? { redirect: 'error' } : {}),
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -346,6 +376,9 @@ export async function chat(messages, options = {}) {
   // budget is the caller's: a stalled remote call must not eat the local turn.
   if (db().settings.localModelEnabled !== false) {
     const local = await localChat(messages, { ...options, timeoutMs: options.localTimeoutMs || 300000 }).catch(() => null);
+    if (options.signal?.aborted) {
+      return { ok: false, error: String(options.signal.reason?.message || 'Request cancelled.').slice(0, 300), ms: Date.now() - started, model };
+    }
     if (local?.ok) return local;
     if (local?.error) console.warn(`[llm] local backup unavailable: ${local.error}`);
   }
@@ -365,7 +398,7 @@ export async function chat(messages, options = {}) {
 
 export async function chatWithProjectMemory(userMessage, options = {}) {
   const history = getHistory();
-  const settings = db().settings;
+  const settings = options.settings || db().settings;
   const memory = memoryState();
   let screenProfileMemory = '';
   try {
@@ -413,6 +446,7 @@ export async function chatWithProjectMemory(userMessage, options = {}) {
   const context = buildChatContext(history, userMessage, [...memory.conversation.summaries, ...documentMemories]);
   const messages = [system, ...context.messages, { role: 'user', content: userMessage }];
   const reply = await chat(messages, {
+    settings,
     kind: 'chat',
     timeoutMs: 90000,
     ...(options.image ? { images: [options.image], imageMime: options.imageMime || 'image/png' } : {}),
@@ -499,8 +533,8 @@ export function summarizeConversation(options = {}) {
   return summaryBusy;
 }
 
-export function tagsUrl() {
-  const s = db().settings;
+export function tagsUrl(settings = db().settings) {
+  const s = settings;
   if (useOpenAi(s)) {
     const base = String(s.baseUrl || s.endpoint || '')
       .replace(/\/+$/, '')
@@ -518,17 +552,17 @@ let modelCache = { at: 0, models: [], url: '' };
  * The configured server's models. `store:false` keeps a read from filling the
  * cache: only a mutation route or the console's own work updates it.
  */
-export async function listModels(force = false, { store = true } = {}) {
-  const openAi = useOpenAi(db().settings);
-  const url = tagsUrl();
+export async function listModels(force = false, { store = true, settings = db().settings } = {}) {
+  const openAi = useOpenAi(settings);
+  const url = tagsUrl(settings);
   if (!force && modelCache.url === url && Date.now() - modelCache.at < 60000 && modelCache.models.length) {
     return { ok: true, models: modelCache.models, url, cached: true };
   }
+  let timer;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    timer = setTimeout(() => controller.abort(), 12000);
     const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
     if (!res.ok) return { ok: false, error: `Models route returned ${res.status}`, url };
     const data = await res.json();
     const models = (openAi ? data.data || [] : data.models || [])
@@ -540,7 +574,7 @@ export async function listModels(force = false, { store = true } = {}) {
               family: m.owned_by || 'local',
               parameterSize: '',
               contextLength: null,
-              capabilities: [],
+              capabilities: Array.isArray(m.capabilities) ? m.capabilities : [],
             }
           : {
               name: m.name,
@@ -560,6 +594,8 @@ export async function listModels(force = false, { store = true } = {}) {
       error: err.name === 'AbortError' ? 'Timed out reaching the model server' : err.message,
       url,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

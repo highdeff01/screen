@@ -44,7 +44,7 @@ test('a failed chat restores its message and attached image for retry', async ()
   const handler = source.slice(source.indexOf("    case 'chat-send': {"), source.indexOf("    case 'chat-clear': {"));
   const image = 'data:image/png;base64,example';
   const ui = { chat: [], chatInput: 'Read this', chatImage: image, chatImageName: 'screen.png', chatBusy: false };
-  const context = { ui, streamChat: async () => { throw new Error('model offline'); }, render() {}, toast() {} };
+  const context = { ui, AbortController, setTimeout, clearTimeout, streamChat: async () => { throw new Error('model offline'); }, render() {}, toast() {} };
   vm.runInNewContext(`async function send() { switch ('chat-send') { ${handler} } }`, context);
   await context.send();
   assert.equal(ui.chatBusy, false);

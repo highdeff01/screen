@@ -11,6 +11,7 @@ const ui = {
   model: '',
   stream: null,
   sampler: null,
+  heartbeat: null,
   busy: false,
   boxes: true,
   interactiveOnly: false,
@@ -334,6 +335,8 @@ async function startMirror() {
   pill.classList.add('live');
   $('#mirror-state-label').textContent = 'mirroring';
   mirrorSignal(true);
+  clearInterval(ui.heartbeat);
+  ui.heartbeat = setInterval(mirrorHeartbeat, 2500);
   track?.addEventListener('ended', stopMirror);
   await patchLane(ui.lane, { status: 'watching' });
   // A screen that is being watched should not be allowed to dim or lock while
@@ -357,6 +360,8 @@ async function requestWakeLock() {
 function stopMirror() {
   clearInterval(ui.sampler);
   ui.sampler = null;
+  clearInterval(ui.heartbeat);
+  ui.heartbeat = null;
   for (const track of ui.stream?.getTracks?.() || []) track.stop();
   ui.stream = null;
   ui.wakeLock?.release?.().catch(() => {});
@@ -377,7 +382,6 @@ function stopMirror() {
 function scheduleSampling() {
   clearInterval(ui.sampler);
   ui.sampler = setInterval(() => {
-    mirrorHeartbeat();
     readFrame();
   }, Number($('#interval').value) || 1500);
 }
@@ -779,14 +783,19 @@ document.querySelectorAll('.tab').forEach((tab) => {
 /* ------------------------------------------------------------------ deck */
 
 let lastSlides = null;
+let buildingDeck = false;
 
 function updateDeckControls() {
   const hasFrames = (ui.state?.recentFrames || []).length > 0;
-  $('#create-video').disabled = recording || !hasFrames;
-  $('#record-video').disabled = recording || !lastSlides?.length;
+  $('#build-deck').disabled = recording || buildingDeck;
+  $('#create-video').disabled = recording || buildingDeck || !hasFrames;
+  $('#record-video').disabled = recording || buildingDeck || !lastSlides?.length;
 }
 
 $('#build-deck').addEventListener('click', async () => {
+  if (recording || buildingDeck) return;
+  buildingDeck = true;
+  updateDeckControls();
   try {
     const out = await api('/api/mirror/decks', { method: 'POST', body: { laneId: ui.lane, title: lane()?.name || '', frames: (ui.state?.recentFrames || []).map((frame) => frame.id) } });
     lastSlides = out.slides;
@@ -800,6 +809,9 @@ $('#build-deck').addEventListener('click', async () => {
     toast('Deck built from the current mirror.');
   } catch (error) {
     toast(error.message, 'bad');
+  } finally {
+    buildingDeck = false;
+    updateDeckControls();
   }
 });
 
@@ -898,7 +910,7 @@ let recording = false;
 // One recorder for both buttons: the deck's slides, each held long enough to
 // read, written out as a WebM the browser can play and the person can keep.
 async function recordDeck({ label = 'mirror-deck' } = {}) {
-  if (recording) return toast('A video is already recording.', 'bad');
+  if (recording || buildingDeck) return toast('A deck or video is already being created.', 'bad');
   if (!lastSlides?.length) return toast('Build a deck first.', 'bad');
   if (typeof MediaRecorder === 'undefined') return toast('This browser cannot record video.', 'bad');
   recording = true;
@@ -975,9 +987,10 @@ $('#record-video').addEventListener('click', () => recordDeck({ label: 'mirror-d
 // actually read, so the video is made of the screens behind the labels rather
 // than of text alone.
 $('#create-video').addEventListener('click', async () => {
-  if (recording) return toast('A video is already recording.', 'bad');
+  if (recording || buildingDeck) return toast('A deck or video is already being created.', 'bad');
+  buildingDeck = true;
+  updateDeckControls();
   try {
-    $('#create-video').disabled = true;
     const frames = (ui.state?.recentFrames || []).map((frame) => frame.id);
     const out = await api('/api/mirror/decks', {
       method: 'POST',
@@ -993,10 +1006,13 @@ $('#create-video').addEventListener('click', async () => {
     link.hidden = false;
     updateDeckControls();
     toast(shots ? `Video built from ${shots} frame${shots === 1 ? '' : 's'} the mirror read.` : 'Video built. Start the mirror first to include the screens.');
+    buildingDeck = false;
+    updateDeckControls();
     await recordDeck({ label: 'sightline-video' });
   } catch (error) {
     toast(error.message, 'bad');
   } finally {
+    buildingDeck = false;
     updateDeckControls();
   }
 });

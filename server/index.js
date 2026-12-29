@@ -5494,14 +5494,17 @@ route('POST', /^\/api\/files\/summarize$/, async (req, res) => {
 /* ---------------- Chat & history ---------------- */
 async function checkedChatImage(image) {
   if (image == null || image === '') return { ok: true, image: null };
-  const checked = validateChatImage(image, db().settings);
+  const settings = { ...db().settings };
+  const checked = validateChatImage(image, settings);
   if (!checked.ok) return checked;
-  const available = await listModels(true, { store: false });
-  const model = available.ok ? available.models.find((entry) => entry.name === db().settings.model) : null;
-  if (model?.capabilities?.length && !model.capabilities.includes('vision')) {
+  const available = await listModels(true, { store: false, settings });
+  if (!available.ok) return { ok: false, error: `Could not verify vision support: ${available.error}` };
+  const model = available.models.find((entry) => entry.name === settings.model);
+  if (!model) return { ok: false, error: `The configured model ${settings.model || '(none)'} could not be verified.` };
+  if (!model.capabilities?.includes('vision')) {
     return { ok: false, error: `Model ${model.name} does not advertise vision support.` };
   }
-  return { ok: true, image: checked.base64, imageMime: checked.mime };
+  return { ok: true, image: checked.base64, imageMime: checked.mime, settings };
 }
 
 route('POST', /^\/api\/chat$/, async (req, res) => {
@@ -5511,7 +5514,7 @@ route('POST', /^\/api\/chat$/, async (req, res) => {
   const image = await checkedChatImage(body.image);
   if (!image.ok) return fail(res, 400, image.error);
   const prompt = message || 'Describe the attached image.';
-  const reply = await chatWithProjectMemory(prompt, image.image ? { image: image.image, imageMime: image.imageMime } : {});
+  const reply = await chatWithProjectMemory(prompt, image.image ? { image: image.image, imageMime: image.imageMime, settings: image.settings } : {});
   if (!reply.ok) return sendJson(res, 200, { ok: false, error: reply.error, history: getHistory(), memory: getMemoryStats() });
   sendJson(res, 200, { ok: true, reply: reply.content, ms: reply.ms, model: reply.model, context: reply.context, history: getHistory(), memory: getMemoryStats() });
 });
@@ -5541,7 +5544,7 @@ route('POST', /^\/api\/chat\/stream$/, async (req, res) => {
   };
   try {
     const reply = await chatWithProjectMemory(prompt, {
-      ...(image.image ? { image: image.image, imageMime: image.imageMime } : {}),
+      ...(image.image ? { image: image.image, imageMime: image.imageMime, settings: image.settings } : {}),
       signal: controller.signal,
       onToken: (token) => send({ type: 'token', token: String(token || '') }),
     });

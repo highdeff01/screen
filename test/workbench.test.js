@@ -379,6 +379,14 @@ test('a baseline turns a draft that drops a feature into a regression', async ()
   const broken = await wb.analyzeDraft({ file, content: 'const = ;\n' });
   assert.equal(broken.syntax.ok, false, broken.syntax.detail);
   assert.ok(broken.syntax.detail.length > 0);
+  assert.deepEqual(fs.readdirSync(path.join(DATA, 'drafts')), [], 'syntax checks remove their scratch files');
+});
+
+test('Python draft checks parse source without leaving bytecode', async () => {
+  const draft = await wb.analyzeDraft({ file: `${relA}/src/draft.py`, content: 'def answer():\n    return 42\n' });
+  assert.equal(draft.ok, true);
+  assert.deepEqual(fs.readdirSync(path.join(DATA, 'drafts')), [], 'Python syntax checks remove their scratch files');
+  assert.equal(fs.existsSync(path.join(A, 'src', '__pycache__')), false, 'Python syntax checks do not create bytecode beside project files');
 });
 
 test('versions are listed, compared, and can be restored', () => {

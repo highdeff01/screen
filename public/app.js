@@ -29,6 +29,8 @@ const ui = {
   proposalShadowBusy: null,
   chat: [],
   chatInput: '',
+  chatController: null,
+  chatAnnouncement: '',
   aiRequestDraft: { question: '', type: 'contains', pattern: '', workflowId: null, answers: {} },
   chatImage: null,
   chatImageName: '',
@@ -250,11 +252,12 @@ async function api(path, options = {}) {
   }
 }
 
-async function streamChat(message, image = null, onToken = null) {
+async function streamChat(message, image = null, onToken = null, signal = null) {
   const response = await fetch('/api/chat/stream', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ message, ...(image ? { image } : {}) }),
+    signal,
   });
   if (!response.ok) {
     let detail = `Chat request failed (${response.status}).`;
@@ -1850,7 +1853,7 @@ function renderChat() {
   const messages = (ui.chat || []).slice(-6);
   return `
     <h4 style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:7px">Ask the console AI</h4>
-    <div class="chat-log">
+    <div class="chat-log" aria-live="off">
       ${
         messages.length
           ? messages
@@ -1858,12 +1861,13 @@ function renderChat() {
                 const streaming = ui.chatBusy && index === messages.length - 1 && m.role !== 'user';
                 return `<div class="chat-msg ${m.role === 'user' ? 'user' : 'assistant'}"><span class="who">${
                   m.role === 'user' ? 'you' : 'sightline'
-                }</span>${streaming ? `<span class="chat-live-output">${esc(m.content || '')}</span>` : esc(m.content)}</div>`;
+                }</span>${streaming ? `<span class="chat-live-output" aria-hidden="true">${esc(m.content || '')}</span>` : esc(m.content)}</div>`;
               })
               .join('')
           : '<p class="dim small">Ask how to test a dialog, which coordinates to use, or to turn a goal into steps.</p>'
       }
     </div>
+    <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">${esc(ui.chatAnnouncement || '')}</span>
     <label class="field" style="margin-top:8px"><span>Message</span><textarea rows="2" data-scope="chat" placeholder="How should I assert the Save dialog appeared?">${esc(
       ui.chatInput
     )}</textarea></label>
@@ -1872,6 +1876,7 @@ function renderChat() {
     <p class="dim small" style="margin:4px 0">Screenshots are sent only to a direct local vision model; the gateway must be disabled.</p>
     <div class="row">
       <button class="btn btn-sm" data-act="chat-send" ${ui.chatBusy ? 'disabled' : ''}>${ui.chatBusy ? 'Thinking…' : 'Send'}</button>
+      ${ui.chatBusy ? '<button class="btn btn-sm btn-ghost" data-act="chat-cancel">Cancel reply</button>' : ''}
       <button class="btn btn-ghost btn-sm" data-act="chat-attach" ${ui.chatBusy ? 'disabled' : ''}>Attach screenshot</button>
       <button class="btn btn-ghost btn-sm" data-act="chat-clear" ${ui.chatBusy ? 'disabled' : ''}>Clear history</button>
       ${ui.chatBusy ? '<span class="spinner"></span>' : ''}
@@ -6969,11 +6974,40 @@ function replaceCardIfChanged(card, markup, { force = false, protectInputs = tru
   if (!card) return false;
   const active = document.activeElement;
   if (!force && protectInputs && active && card.contains(active) && /INPUT|TEXTAREA|SELECT/.test(active.tagName)) return false;
+  const focusedControl = active && card.contains(active) ? {
+    tag: active.tagName,
+    id: active.id,
+    act: active.dataset?.act || '',
+    item: active.dataset?.id || '',
+    type: active.dataset?.type || '',
+    mode: active.dataset?.mode || '',
+    label: active.getAttribute?.('aria-label') || '',
+    title: active.getAttribute?.('title') || '',
+    text: String(active.textContent || '').trim(),
+    selectionStart: Number.isInteger(active.selectionStart) ? active.selectionStart : null,
+    selectionEnd: Number.isInteger(active.selectionEnd) ? active.selectionEnd : null,
+  } : null;
   const holder = document.createElement('div');
   holder.innerHTML = markup;
   const next = holder.firstElementChild;
   if (!next || card.isEqualNode(next)) return false;
   card.replaceWith(next);
+  if (focusedControl) {
+    const candidates = next.querySelectorAll ? [...next.querySelectorAll('button, a, input, textarea, select, [tabindex]')] : [];
+    const replacement = candidates.find((node) => focusedControl.id && node.id === focusedControl.id) || candidates.find((node) =>
+      focusedControl.act && node.dataset?.act === focusedControl.act &&
+      (!focusedControl.item || node.dataset?.id === focusedControl.item) &&
+      (!focusedControl.type || node.dataset?.type === focusedControl.type) &&
+      (!focusedControl.mode || node.dataset?.mode === focusedControl.mode)
+    ) || candidates.find((node) => node.tagName === focusedControl.tag &&
+      ((focusedControl.label && node.getAttribute('aria-label') === focusedControl.label) ||
+        (focusedControl.title && node.getAttribute('title') === focusedControl.title) ||
+        (!focusedControl.label && !focusedControl.title && focusedControl.text && String(node.textContent || '').trim() === focusedControl.text)));
+    replacement?.focus?.({ preventScroll: true });
+    if (replacement && focusedControl.selectionStart !== null && typeof replacement.setSelectionRange === 'function') {
+      try { replacement.setSelectionRange(focusedControl.selectionStart, focusedControl.selectionEnd ?? focusedControl.selectionStart); } catch {}
+    }
+  }
   return true;
 }
 
@@ -8300,7 +8334,6 @@ async function runAction(name, ds, el) {
       if (!res.ok) return toast(res.error || 'Could not create the AI request.', 'error');
       ui.aiRequestDraft.question = '';
       ui.aiRequestDraft.pattern = '';
-      ui.aiRequestDraft.answers = {};
       toast('AI request added to the desk.', 'ok');
       await loadAiRequests({ force: true });
       break;
@@ -9323,6 +9356,7 @@ async function runAction(name, ds, el) {
       render();
       break;
     case 'chat-send': {
+      if (ui.chatBusy) return;
       const image = ui.chatImage || null;
       const imageName = ui.chatImageName || 'Image attached';
       const message = (ui.chatInput || '').trim() || (image ? 'Describe the attached image.' : '');
@@ -9331,39 +9365,46 @@ async function runAction(name, ds, el) {
       ui.chatImage = null;
       ui.chatImageName = '';
       ui.chatBusy = true;
-      ui.chat.push({ role: 'user', content: `${message}${image ? '\n[Image attached]' : ''}` });
-      ui.chat.push({ role: 'assistant', content: '' });
+      ui.chatAnnouncement = '';
+      const userEntry = { role: 'user', content: `${message}${image ? '\n[Image attached]' : ''}` };
+      const assistantEntry = { role: 'assistant', content: '' };
+      const controller = new AbortController();
+      ui.chatController = controller;
+      ui.chat.push(userEntry, assistantEntry);
+      const timeout = setTimeout(() => controller.abort(new Error('Chat request timed out.')), 330000);
       render();
       try {
         const res = await streamChat(message, image, (token) => {
-          const assistant = ui.chat.at(-1);
-          if (!assistant || assistant.role !== 'assistant') return;
-          assistant.content += token;
+          assistantEntry.content += token;
           const output = document.querySelector('.chat-live-output');
-          if (output) output.textContent = assistant.content;
-        });
-        ui.chatBusy = false;
+          if (output) output.textContent = assistantEntry.content;
+        }, controller.signal);
         if (res.history) {
           ui.chat = res.history;
           ui.chatLoaded = true;
         }
         if (res.memory) ui.memory = res.memory;
-        render();
+        ui.chatAnnouncement = String(res.reply || assistantEntry.content || 'Reply complete.');
       } catch (err) {
-        ui.chatBusy = false;
-        const assistant = ui.chat.at(-1);
-        if (assistant?.role === 'assistant') ui.chat.pop();
-        if (ui.chat.at(-1)?.role === 'user') ui.chat.pop();
+        ui.chat = ui.chat.filter((entry) => entry !== userEntry && entry !== assistantEntry);
         if (!ui.chatInput.trim()) ui.chatInput = message;
         if (image && !ui.chatImage) {
           ui.chatImage = image;
           ui.chatImageName = imageName;
         }
-        toast(`AI unavailable: ${err.message}`, 'error');
+        const reason = controller.signal.reason?.message || err.message;
+        toast(controller.signal.aborted ? reason : `AI unavailable: ${reason}`, controller.signal.aborted ? '' : 'error');
+      } finally {
+        clearTimeout(timeout);
+        if (ui.chatController === controller) ui.chatController = null;
+        ui.chatBusy = false;
         render();
       }
       break;
     }
+    case 'chat-cancel':
+      ui.chatController?.abort(new Error('Chat cancelled.'));
+      break;
     case 'chat-clear': {
       const res = await api('/api/history', { method: 'DELETE' });
       if (!res.ok) return toast(res.error, 'error');
@@ -11965,6 +12006,7 @@ function updateMirrorStatusBadge() {
 }
 
 updateMirrorStatusBadge();
+setInterval(updateMirrorStatusBadge, 2000);
 
 SYNC_CHANNEL?.addEventListener('message', (event) => {
   if (!event.data || event.data.tab === TAB_ID || event.data.type !== 'state') return;

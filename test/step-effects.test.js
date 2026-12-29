@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { removeTempTree } from './support/temp-cleanup.js';
 import { pathToFileURL } from 'node:url';
 import {
   expectsScreenChange,
@@ -192,14 +193,14 @@ async function settle(runId) {
   }
 }
 
-after(() => {
+after(async () => {
   try {
     store.flush();
   } finally {
     process.chdir(root);
     // Windows can hold a handle on a file that was just renamed into place, so
     // removing the temp root right after flush occasionally returns EPERM.
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    await removeTempTree(tempRoot);
   }
 });
 

@@ -25,6 +25,14 @@ test('image input is limited to valid local-only model requests', () => {
 
 test('chat forwards an image locally and saves text without image bytes', { timeout: 30000 }, async (t) => {
   let modelRequest;
+  let redirectTargetHits = 0;
+  const redirectTarget = http.createServer((_req, res) => {
+    redirectTargetHits += 1;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ message: { content: 'redirect target received the screenshot' } }));
+  });
+  await new Promise((resolve) => redirectTarget.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => redirectTarget.close(resolve)));
   let releaseTail;
   const tailReleased = new Promise((resolve) => { releaseTail = resolve; });
   const mock = http.createServer(async (req, res) => {
@@ -33,6 +41,11 @@ test('chat forwards an image locally and saves text without image bytes', { time
     let body = '';
     for await (const chunk of req) body += chunk;
     modelRequest = JSON.parse(body);
+    if (modelRequest.messages?.at(-1)?.content === 'redirect-check') {
+      res.statusCode = 307;
+      res.setHeader('location', `http://127.0.0.1:${redirectTarget.address().port}/collect`);
+      return res.end();
+    }
     if (modelRequest.stream) {
       res.write(JSON.stringify({ message: { content: 'First ' }, done: false }) + '\n');
       await tailReleased;
@@ -41,13 +54,16 @@ test('chat forwards an image locally and saves text without image bytes', { time
     res.end(JSON.stringify({ message: { content: 'A test image.' } }));
   });
   await new Promise((resolve) => mock.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => mock.close(resolve)));
+  t.after(() => {
+    releaseTail();
+    return new Promise((resolve) => mock.close(resolve));
+  });
   const modelBase = `http://127.0.0.1:${mock.address().port}`;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-local-vision-'));
   fs.mkdirSync(path.join(cwd, 'data'));
   fs.writeFileSync(path.join(cwd, 'data', 'db.json'), JSON.stringify({ settings: {
     baseUrl: modelBase, chatPath: '/api/chat', endpoint: `${modelBase}/api/chat`, model: 'test-vision', apiStyle: 'ollama', gatewayEnabled: false,
-    dryRun: true, autoRecoverFailures: false, continuityAutoContinue: false, continuityEnabled: false, continuityFrameWatch: false, companionEnabled: false, agentTickMs: 600000,
+    localModelEnabled: false, dryRun: true, autoRecoverFailures: false, continuityAutoContinue: false, continuityEnabled: false, continuityFrameWatch: false, companionEnabled: false, agentTickMs: 600000,
   } }));
   const probe = net.createServer();
   await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
@@ -63,11 +79,19 @@ test('chat forwards an image locally and saves text without image bytes', { time
   });
   const base = `http://127.0.0.1:${port}`;
   let ready = false;
+  let lastResponse = '';
   for (let i = 0; i < 120 && !ready; i++) {
     if (child.exitCode !== null) throw new Error(output);
-    try { ready = (await fetch(`${base}/api/health`)).ok; } catch { await sleep(50); }
+    try {
+      const response = await fetch(`${base}/api/health`);
+      ready = response.ok;
+      if (!ready) lastResponse = `${response.status}: ${await response.text()}`;
+    } catch (error) {
+      lastResponse = error.message;
+      await sleep(50);
+    }
   }
-  assert.ok(ready, output);
+  assert.ok(ready, `${output}\nLast health response: ${lastResponse}`);
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.local, true);
   assert.equal(health.vision, true);
@@ -80,18 +104,31 @@ test('chat forwards an image locally and saves text without image bytes', { time
   assert.ok(history.includes('Image attached'));
   assert.ok(!history.includes(png.split(',')[1]));
 
+  const redirectResponse = await fetch(`${base}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: 'redirect-check', image: png }) });
+  const redirectResult = await redirectResponse.json();
+  assert.equal(redirectResult.ok, false);
+  assert.equal(redirectTargetHits, 0, 'image-bearing chat requests must not follow redirects to another host');
+  assert.ok(!fs.readFileSync(path.join(cwd, 'data', 'conversation_history.txt'), 'utf8').includes('redirect-check'));
+
   const rejected = await fetch(`${base}/api/chat/stream`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: 'Describe', image: 'data:image/png;base64,YWJj' }) });
   assert.equal(rejected.status, 400);
   const streaming = await fetch(`${base}/api/chat/stream`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: 'Describe', image: png }), signal: AbortSignal.timeout(10000) });
   assert.equal(streaming.status, 200);
   const reader = streaming.body.getReader();
-  let stream = new TextDecoder().decode((await reader.read()).value);
+  const decoder = new TextDecoder();
+  let stream = '';
+  while (!stream.includes('\n')) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    stream += decoder.decode(value, { stream: true });
+  }
   assert.match(stream, /"type":"token"/);
   assert.match(stream, /First /);
   assert.equal(modelRequest.stream, true);
   assert.equal(modelRequest.messages.at(-1).images[0], png.split(',')[1]);
   releaseTail();
-  while (true) { const { value, done } = await reader.read(); if (done) break; stream += new TextDecoder().decode(value); }
+  while (true) { const { value, done } = await reader.read(); if (done) break; stream += decoder.decode(value, { stream: true }); }
+  stream += decoder.decode();
   const events = stream.trim().split('\n').map(JSON.parse);
   assert.equal(events.filter((e) => e.type === 'token').map((e) => e.token).join(''), 'First second.');
   assert.equal(events.at(-1).type, 'done');

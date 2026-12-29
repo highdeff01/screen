@@ -36,6 +36,11 @@ test('the matcher covers every expectancy type, with reasons on a miss', () => {
   assert.equal(repeatedAlternation.reason, 'invalid regex', 'catastrophic repeated alternation is rejected before execution');
   const repeatedAtoms = requests.matchExpectancy({ type: 'regex', pattern: '^a*a*a*a*b$' }, `${'a'.repeat(1000)}!`);
   assert.equal(repeatedAtoms.reason, 'invalid regex', 'overlapping adjacent unbounded atoms are rejected before execution');
+  for (const pattern of ['^(a|aa){0,1000}$', '^(a+){1,1000}$']) {
+    assert.equal(requests.matchExpectancy({ type: 'regex', pattern }, `${'a'.repeat(30)}!`).reason, 'invalid regex', `nested ambiguity in ${pattern} is rejected`);
+  }
+  assert.equal(requests.matchExpectancy({ type: 'regex', pattern: '^(ab)+$' }, 'abab').matched, true, 'safe repeated groups remain available');
+  assert.equal(requests.matchExpectancy({ type: 'regex', pattern: '^a*b*$' }, 'aaabb').matched, true, 'disjoint repeated literals remain available');
   assert.equal(requests.matchExpectancy({ type: 'regex', pattern: 'build\\s+#?\\d+' }, 'ship build #42').matched, true, 'bounded linear patterns remain available');
   const miss = requests.matchExpectancy({ type: 'contains', pattern: 'deploy' }, 'all clear');
   assert.equal(miss.matched, false);
@@ -123,11 +128,14 @@ test('workflow apply requires current element checks and revokes stale settled p
   requests.answerAiRequest(request.id, 'yes');
   assert.equal(requests.settlePlan(request.id).verdict, 'not-ready', 'declared elements must be checked before settlement');
   requests.verifyElements(request.id, [{ name: 'Save button', present: true }]);
+  assert.equal(requests.settlePlan(request.id).verdict, 'not-ready', 'replication must pass before settlement');
+  requests.replicationCheck(request.id);
   assert.equal(requests.settlePlan(request.id).verdict, 'good');
   requests.verifyElements(request.id, [{ name: 'Save button', present: false }]);
   assert.equal(request.plan.settledAt, null, 'a later failed element check invalidates the earlier settlement');
   assert.throws(() => requests.applyAnswerToWorkflow(request.id), /Settle the plan/);
   requests.verifyElements(request.id, [{ name: 'Save button', present: true }]);
+  requests.replicationCheck(request.id);
   requests.settlePlan(request.id);
   request.matchedSpec = { type: 'contains', pattern: 'never matches' };
   assert.equal(requests.replicationCheck(request.id).ok, false);
@@ -149,6 +157,20 @@ test('live rechecks feed observed values through the same matcher', () => {
   assert.equal(hit.status, 'matched');
   assert.equal(hit.answers[0].via, 'live');
   assert.throws(() => requests.recheckAiRequest(request.id, 'yes'), /nothing to recheck/);
+});
+
+test('legacy request attempt totals include answers saved before the totalAttempts field existed', () => {
+  const answered = requests.askAiRequest({ question: 'Choose a build', expectancy: { type: 'number', min: 1 } });
+  answered.totalAttempts = undefined;
+  answered.answers = [{ value: 'nope', matched: false }];
+  requests.answerAiRequest(answered.id, '42');
+  assert.equal(answered.totalAttempts, 2);
+
+  const observed = requests.askAiRequest({ question: 'Is setup ready?', expectancy: { type: 'boolean' } });
+  observed.totalAttempts = undefined;
+  observed.answers = [{ value: 'unknown', matched: false }];
+  requests.recheckAiRequest(observed.id, 'yes');
+  assert.equal(observed.totalAttempts, 2);
 });
 
 test('element verification flags missing, early and in-use elements', () => {
@@ -209,6 +231,7 @@ test('a settled plan feeds the answer into a workflow step; an unsettled one is 
   });
   requests.answerAiRequest(wired.id, '42');
   assert.throws(() => requests.applyAnswerToWorkflow(wired.id), /Settle the plan/, 'no workflow write before the backtracking review');
+  requests.replicationCheck(wired.id);
   const plan = requests.settlePlan(wired.id);
   assert.equal(plan.verdict, 'good');
   const applied = requests.applyAnswerToWorkflow(wired.id);
@@ -223,6 +246,7 @@ test('a settled plan feeds the answer into a workflow step; an unsettled one is 
     workflowId: 'wf_reqs',
   });
   requests.answerAiRequest(appended.id, 'yes');
+  requests.replicationCheck(appended.id);
   requests.settlePlan(appended.id);
   const once = requests.applyAnswerToWorkflow(appended.id);
   assert.equal(once.created, true, 'an unwired answer becomes a new step');
