@@ -42,8 +42,8 @@ const INPUT_STEPS = new Set([
   'windowAction',
 ]);
 
-const POLL_MS = 2500;
-const FRESH_MS = 2500; // input happened within the last poll window
+const POLL_MS = 1000;
+const FRESH_MS = 1500; // allow a little slack around the one-second poll window
 const DEBOUNCE_MS = 12000;
 const REVIEW_WINDOW_MS = 15 * 60 * 1000;
 const WATCH_LIMIT = 5;
@@ -151,6 +151,7 @@ async function tick() {
 }
 
 export const __tick = tick;
+export const __timing = Object.freeze({ pollMs: POLL_MS, freshMs: FRESH_MS });
 
 function applyNudge(run, presence) {
   const at = now();
