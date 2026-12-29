@@ -20,6 +20,9 @@ import { commandOnPath, IS_WINDOWS } from './platform.js';
 export const MODELS_DIR = path.join(DATA, 'models');
 export const RUNTIME_DIR = path.join(DATA, 'llama');
 export const DEFAULT_PORT = 8399;
+export const DEFAULT_LOCAL_VISION_MODEL = 'qwen3-vl:2b-instruct-q4_K_M';
+const OLLAMA_URL = 'http://127.0.0.1:11434';
+const OLLAMA_VISION_MODEL_RE = /^[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
 
 /**
  * Small instruct models that fit a laptop and answer in a couple of seconds on
@@ -59,6 +62,11 @@ export const MODEL_CATALOG = [
 ];
 
 const LLAMA_RELEASE_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest';
+
+function validOllamaModelName(name) {
+  const value = String(name || '').trim();
+  return value && value.length <= 160 && OLLAMA_VISION_MODEL_RE.test(value) ? value : '';
+}
 
 export function catalogEntry(id) {
   return MODEL_CATALOG.find((entry) => entry.id === id || entry.file === id) || null;
@@ -478,45 +486,111 @@ export function localModelStatus(deps = {}) {
     download: downloadStatus(),
     server: llamaServerStatus(),
     ready: Boolean((llama && chosen) || ollama),
+    visionModelSource: settings.visionModelSource === 'local-ollama' ? 'local-ollama' : 'configured',
+    localVisionModelName: validOllamaModelName(settings.localVisionModelName) || DEFAULT_LOCAL_VISION_MODEL,
+    localVisionModelInstalled: validOllamaModelName(settings.localVisionModelInstalledName) === validOllamaModelName(settings.localVisionModelName),
   };
+}
+
+let ollamaServerChild = null;
+
+async function ollamaResponding(fetchImpl, timeoutMs = 1000) {
+  try {
+    const res = await fetchImpl(`${OLLAMA_URL}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+/** Start Ollama on loopback when its installed app is not already serving. */
+export async function ensureOllamaServer(deps = {}) {
+  const fetchImpl = deps.fetch || fetch;
+  const bin = deps.bin || ollamaPath();
+  if (!bin) throw new Error('Ollama is not installed. Install Ollama before using a local vision model.');
+  if (await ollamaResponding(fetchImpl)) return { ok: true, started: false };
+  if (!ollamaServerChild || ollamaServerChild.exitCode !== null || ollamaServerChild.killed) {
+    const child = (deps.spawn || spawn)(bin, ['serve'], {
+      windowsHide: true,
+      stdio: 'ignore',
+      env: { ...process.env, OLLAMA_HOST: '127.0.0.1:11434' },
+    });
+    ollamaServerChild = child;
+    child.on?.('exit', () => {
+      if (ollamaServerChild === child) ollamaServerChild = null;
+    });
+    child.unref?.();
+  }
+  const deadline = Date.now() + Math.max(1000, Number(deps.timeoutMs) || 15000);
+  while (Date.now() < deadline) {
+    if (await ollamaResponding(fetchImpl)) return { ok: true, started: true };
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error('Ollama did not start on 127.0.0.1:11434. Start or update Ollama, then try again.');
+}
+
+/** Pull an Ollama model explicitly requested from the console. */
+export async function installLocalVisionModel(name = DEFAULT_LOCAL_VISION_MODEL, deps = {}) {
+  const model = validOllamaModelName(name);
+  if (!model) throw new Error('Choose a valid Ollama model name.');
+  const fetchImpl = deps.fetch || fetch;
+  const ensure = deps.ensureOllamaServer || ensureOllamaServer;
+  await ensure({ fetch: fetchImpl, bin: deps.bin, spawn: deps.spawn, timeoutMs: deps.timeoutMs });
+  const res = await fetchImpl(`${OLLAMA_URL}/api/pull`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, stream: false }),
+    signal: AbortSignal.timeout(Math.max(1000, Number(deps.pullTimeoutMs) || 15 * 60 * 1000)),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Ollama model pull failed (${res.status})${detail ? `: ${detail.slice(0, 300)}` : ''}`);
+  }
+  const result = await res.json().catch(() => ({}));
+  if (result?.error) throw new Error(String(result.error).slice(0, 400));
+  return { ok: true, model, status: String(result?.status || 'success') };
 }
 
 // ---------------------------------------------------------------- chat
 
 /**
- * Ask the local engine. OpenAI-compatible on both runtimes, so one request
- * shape covers llama-server and Ollama's /v1 endpoint.
+ * Ask the local engine. Text calls use the OpenAI-compatible routes; opted-in
+ * Ollama vision calls use its native image endpoint.
  *
- * Images are dropped: a plain GGUF has no vision projector, and pretending to
- * look would turn a clear failure into a confident wrong answer.
+ * llama.cpp text backups do not have a vision projector. Ollama vision models
+ * receive image bytes through the native /api/chat images field.
  */
 export async function localChat(messages, options = {}, deps = {}) {
   if (options.signal?.aborted) return { ok: false, error: 'Request cancelled.' };
-  const settings = db().settings;
-  if (settings.localModelEnabled === false) return { ok: false, error: 'The local backup model is disabled.' };
-  // A plain GGUF has no vision projector. Answering a screen check blind would
-  // turn a clear failure into a confident wrong verdict, so refuse instead.
-  if (options.images?.length) {
+  const settings = options.settings || db().settings;
+  if (settings.localModelEnabled === false && !options.provider) return { ok: false, error: 'The local backup model is disabled.' };
+  const images = Array.isArray(options.images) ? options.images.map((image) => String(image || '').trim()).filter(Boolean) : [];
+  const wanted = options.provider || (settings.localModelProvider === 'ollama' ? 'ollama' : 'llamacpp');
+  const localVisionSelected = settings.visionModelSource === 'local-ollama' && wanted === 'ollama';
+  if (images.length && !localVisionSelected) {
     return {
       ok: false,
-      error: 'The local backup model has no vision support; screen checks stay on the configured endpoint.',
+      error: 'The selected local text model cannot inspect screenshots. Select Local Ollama vision or use the configured vision endpoint.',
     };
   }
   // A reasoning model thinks before it answers, and the callers' own timeout is
   // the budget: taking the shorter of the two cut every answer off mid-thought.
   const timeoutMs = Number(options.timeoutMs) || 300000;
   const fetchImpl = deps.fetch || fetch;
-  const wanted = settings.localModelProvider === 'ollama' ? 'ollama' : 'llamacpp';
   let base = '';
   let model = '';
+  let nativeOllamaVision = false;
 
   try {
     const hasOllama = deps.hasOllama ? deps.hasOllama() : Boolean(ollamaPath());
     const hasLlama = deps.hasLlama ? deps.hasLlama() : Boolean(llamaServerPath());
     if (wanted === 'ollama') {
       if (!hasOllama) return { ok: false, error: 'Ollama is not installed.' };
-      base = 'http://127.0.0.1:11434/v1';
-      model = String(settings.localModelName || 'qwen2.5:0.5b');
+      if (deps.ensureOllamaServer) await deps.ensureOllamaServer();
+      else if (!deps.hasOllama) await ensureOllamaServer({ fetch: fetchImpl });
+      nativeOllamaVision = localVisionSelected && images.length > 0;
+      base = nativeOllamaVision ? `${OLLAMA_URL}/api` : `${OLLAMA_URL}/v1`;
+      model = String(options.model || (nativeOllamaVision ? settings.localVisionModelName || DEFAULT_LOCAL_VISION_MODEL : settings.localModelName || 'qwen2.5:0.5b'));
     } else {
       if (!hasLlama) return { ok: false, error: 'llama-server is not installed.' };
       const status = llamaServerStatus();
@@ -535,9 +609,21 @@ export async function localChat(messages, options = {}, deps = {}) {
     return { ok: false, error: err.message };
   }
 
-  const bodyMessages = (messages || []).map((message) => ({
+  let imageTarget = -1;
+  if (nativeOllamaVision) {
+    for (let index = (messages || []).length - 1; index >= 0; index--) {
+      if (messages[index]?.role === 'user') {
+        imageTarget = index;
+        break;
+      }
+    }
+  }
+  const bodyMessages = (messages || []).map((message, index) => ({
     role: message.role,
     content: typeof message.content === 'string' ? message.content : String(message.content ?? ''),
+    ...(nativeOllamaVision && index === imageTarget
+      ? { images: images.map((image) => image.replace(/^data:image\/(?:png|jpeg|webp);base64,/i, '').replace(/\s/g, '')) }
+      : {}),
   }));
   const started = Date.now();
   const controller = new AbortController();
@@ -547,20 +633,34 @@ export async function localChat(messages, options = {}, deps = {}) {
   else options.signal?.addEventListener('abort', abortFromCaller, { once: true });
   try {
     if (options.signal?.aborted) return { ok: false, error: 'Request cancelled.' };
-    const res = await fetchImpl(`${base}/chat/completions`, {
+    const res = await fetchImpl(nativeOllamaVision ? `${base}/chat` : `${base}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages: bodyMessages,
-        temperature: options.temperature ?? 0.3,
-        max_tokens: Math.max(256, Math.min(8192, Number(options.maxTokens) || 4096)),
-        stream: false,
-        // Qwen3.5 is a reasoning model: left on, it spends the whole reply budget
-        // thinking and returns empty content. Callers here want the answer.
-        chat_template_kwargs: { enable_thinking: options.thinking === true },
-        ...(options.format === 'json' ? { response_format: { type: 'json_object' } } : {}),
-      }),
+      body: JSON.stringify(
+        nativeOllamaVision
+          ? {
+              model,
+              messages: bodyMessages,
+              stream: false,
+              options: {
+                temperature: options.temperature ?? 0.3,
+                num_predict: Math.max(256, Math.min(8192, Number(options.maxTokens) || 4096)),
+                num_ctx: Math.max(2048, Math.min(16384, Number(options.numCtx) || 8192)),
+              },
+              ...(options.format === 'json' ? { format: 'json' } : {}),
+            }
+          : {
+              model,
+              messages: bodyMessages,
+              temperature: options.temperature ?? 0.3,
+              max_tokens: Math.max(256, Math.min(8192, Number(options.maxTokens) || 4096)),
+              stream: false,
+              // Qwen3.5 is a reasoning model: left on, it spends the whole reply budget
+              // thinking and returns empty content. Callers here want the answer.
+              chat_template_kwargs: { enable_thinking: options.thinking === true },
+              ...(options.format === 'json' ? { response_format: { type: 'json_object' } } : {}),
+            }
+      ),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -569,7 +669,7 @@ export async function localChat(messages, options = {}, deps = {}) {
     }
     const data = await res.json();
     if (options.signal?.aborted) return { ok: false, error: 'Request cancelled.' };
-    const content = String(data?.choices?.[0]?.message?.content ?? '').trim();
+    const content = String(data?.choices?.[0]?.message?.content ?? data?.message?.content ?? data?.response ?? '').trim();
     if (!content) throw new Error('Local model returned nothing');
     const ms = Date.now() - started;
     try {

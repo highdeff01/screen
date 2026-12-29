@@ -106,10 +106,12 @@ async function inspectScreenshot(workflow, audit) {
   const target = visualFor(audit);
   if (!target) return { visual: null, note: 'No screenshot was available for visual inspection.' };
   if (target.unavailable) return { visual: null, note: target.unavailable };
-  const models = await listModels();
-  const info = models.ok ? models.models.find((model) => model.name === db().settings.model) : null;
-  if (!info || !info.capabilities?.includes('vision')) {
-    return { visual: null, note: `Model ${db().settings.model} has no vision capability.` };
+  if (db().settings.visionModelSource !== 'local-ollama') {
+    const models = await listModels();
+    const info = models.ok ? models.models.find((model) => model.name === db().settings.model) : null;
+    if (!info || !info.capabilities?.includes('vision')) {
+      return { visual: null, note: `Model ${db().settings.model} has no vision capability.` };
+    }
   }
   const resolved = resolveInside(DATA, target.shot.path);
   if (!resolved) return { visual: null, note: 'The screenshot path is outside the capture store.' };

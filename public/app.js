@@ -209,7 +209,7 @@ function reportUiError(error, action = '') {
 async function api(path, options = {}) {
   // Give long-running actions more time than reads, while ensuring neither a
   // stalled connection nor a stalled response body can block the UI forever.
-  const timeoutMs = !options.method || options.method.toUpperCase() === 'GET' ? 15000 : 300000;
+  const timeoutMs = path === '/api/local-model/vision/install' ? 15 * 60 * 1000 : !options.method || options.method.toUpperCase() === 'GET' ? 15000 : 300000;
   const controller = new AbortController();
   const signal = options.signal;
   const abort = () => controller.abort();
@@ -1873,7 +1873,7 @@ function renderChat() {
     )}</textarea></label>
     <input id="chat-image-file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
     ${ui.chatImage ? `<div class="row wrap" style="gap:8px;margin:5px 0"><img src="${esc(ui.chatImage)}" alt="Attached screenshot" style="width:64px;height:48px;object-fit:cover;border:1px solid var(--line);border-radius:4px" /><span class="small dim">${esc(ui.chatImageName || 'Image attached')}</span><button class="btn btn-ghost btn-sm" data-act="chat-image-clear">Remove image</button></div>` : ''}
-    <p class="dim small" style="margin:4px 0">Screenshots are sent only to a direct local vision model; the gateway must be disabled.</p>
+    <p class="dim small" style="margin:4px 0">${ui.data?.settings?.visionModelSource === 'local-ollama' ? 'Screenshot attachments stay on this PC and use your local Ollama vision model.' : 'Screenshot attachments use the configured direct local vision endpoint; they are not sent through a gateway.'}</p>
     <div class="row">
       <button class="btn btn-sm" data-act="chat-send" ${ui.chatBusy ? 'disabled' : ''}>${ui.chatBusy ? 'Thinking…' : 'Send'}</button>
       ${ui.chatBusy ? '<button class="btn btn-sm btn-ghost" data-act="chat-cancel">Cancel reply</button>' : ''}
@@ -5706,6 +5706,7 @@ function sharingPanel() {
 function renderLocalModelCard() {
   const lm = ui.data?.localModel;
   if (!lm) return '';
+  const settings = ui.settingsDraft || {};
   const busy = ui.localModelBusy || '';
   const size = (bytes) => `${(Number(bytes || 0) / 1e9).toFixed(2)} GB`;
   const models = (lm.models || [])
@@ -5716,7 +5717,10 @@ function renderLocalModelCard() {
     .join('');
   const dl = lm.download || {};
   const pct = dl.total ? Math.min(100, Math.round((dl.received / dl.total) * 100)) : 0;
-  const provider = lm.provider === 'ollama' ? 'Ollama' : 'llama.cpp';
+  const provider = (settings.localModelProvider || lm.provider) === 'ollama' ? 'Ollama' : 'llama.cpp';
+  const visionSource = (settings.visionModelSource || lm.visionModelSource) === 'local-ollama' ? 'local-ollama' : 'configured';
+  const visionModel = settings.localVisionModelName || lm.localVisionModelName || 'qwen3-vl:2b-instruct-q4_K_M';
+  const visionInstalled = Boolean(lm.localVisionModelInstalled && lm.localVisionModelName === visionModel);
   const serving = lm.server?.running ? `, serving ${esc(lm.server.file)} on port ${lm.server.port}` : '';
   return `<div class="hint-box" style="margin:4px 0 12px">
     <strong>Local backup model</strong>
@@ -5733,7 +5737,11 @@ function renderLocalModelCard() {
       <button class="btn btn-sm btn-ghost" data-act="local-model-stop" ${lm.server?.running ? '' : 'disabled'}>Stop</button>
     </div>
     ${(lm.models || []).length > 1 ? `<label class="field" style="margin-top:6px"><span>Model file</span><select data-scope="settings" data-key="localModelFile">${(lm.models || []).map((m) => `<option value="${esc(m.file)}" ${m.file === lm.file ? 'selected' : ''}>${esc(m.file)}</option>`).join('')}</select><span class="help">Any .gguf copied into data/models is listed here; the first one is used when nothing is chosen.</span></label>` : ''}
-    <label class="field" style="margin-top:6px"><span>Local runtime</span><select data-scope="settings" data-key="localModelProvider"><option value="llamacpp" ${lm.provider !== 'ollama' ? 'selected' : ''}>llama.cpp — GGUF file, no Ollama</option><option value="ollama" ${lm.provider === 'ollama' ? 'selected' : ''}>Ollama — local daemon</option></select><span class="help">Used only when the endpoint above cannot answer. Screen checks need the remote model: a plain GGUF has no vision.</span></label>
+    <label class="field" style="margin-top:6px"><span>Local text backup runtime</span><select data-scope="settings" data-key="localModelProvider"><option value="llamacpp" ${(settings.localModelProvider || lm.provider) !== 'ollama' ? 'selected' : ''}>llama.cpp — GGUF file, no Ollama</option><option value="ollama" ${(settings.localModelProvider || lm.provider) === 'ollama' ? 'selected' : ''}>Ollama — local daemon</option></select><span class="help">Used for text backup. Screenshot vision is configured separately below.</span></label>
+    <label class="field" style="margin-top:6px"><span>Screenshot vision source</span><select data-scope="settings" data-key="visionModelSource"><option value="configured" ${visionSource === 'configured' ? 'selected' : ''}>Configured endpoint</option><option value="local-ollama" ${visionSource === 'local-ollama' ? 'selected' : ''}>Local Ollama (private)</option></select><span class="help">When local is selected, screenshot pixels go only to Ollama on this PC. There is no remote fallback.</span></label>
+    <label class="field" style="margin-top:6px"><span>Local vision model</span><input type="text" value="${esc(visionModel)}" data-scope="settings" data-key="localVisionModelName" placeholder="qwen3-vl:2b-instruct-q4_K_M" /><span class="help">Recommended for this PC: Qwen3-VL 2B Q4, about 1.9 GB. Ollama 0.12.7 or newer is required.</span></label>
+    <div class="small ${visionInstalled ? 'ok' : 'dim'}" style="margin-top:6px">${visionInstalled ? (visionSource === 'local-ollama' ? 'Vision model installed · local screenshot reading enabled' : 'Vision model installed · configured endpoint is still selected') : 'Vision model not installed on this PC'}</div>
+    <div class="row wrap" style="margin-top:6px;gap:6px"><button class="btn btn-sm btn-primary" data-act="local-vision-install" data-model="${esc(visionModel)}" ${busy || !lm.ollama.found ? 'disabled' : ''}>${busy === 'vision' ? 'Downloading vision model…' : visionInstalled ? 'Enable / repair local vision model' : `Download and enable vision model (${esc(visionModel)})`}</button><span class="small dim">${lm.ollama.found ? (visionInstalled ? 'Uses the installed model; the check is quick unless files are missing.' : 'First download is about 1.9 GB and may take a few minutes.') : 'Install Ollama first, then download the model.'}</span></div>
     <details style="margin-top:6px"><summary class="small dim">Other models</summary><ul style="margin:6px 0 0 16px">${catalog}</ul></details>
   </div>`;
 }
@@ -9508,6 +9516,23 @@ async function runAction(name, ds, el) {
       if (ui.modal) renderModal();
       break;
     }
+    case 'local-vision-install': {
+      ui.localModelBusy = 'vision';
+      render();
+      if (ui.modal) renderModal();
+      const model = ui.settingsDraft?.localVisionModelName || ds.model;
+      const res = await api('/api/local-model/vision/install', { method: 'POST', body: { model } });
+      ui.localModelBusy = '';
+      if (res.ok && ui.settingsDraft) {
+        ui.settingsDraft.visionModelSource = 'local-ollama';
+        ui.settingsDraft.localVisionModelName = res.model || model;
+      }
+      toast(res.ok ? `Local vision model ${res.model || model} is ready. Screenshots stay on this PC.` : res.error || 'Vision model download failed', res.ok ? 'ok' : 'error');
+      await refresh();
+      render();
+      if (ui.modal) renderModal();
+      break;
+    }
     case 'local-model-start': {
       ui.localModelBusy = 'start';
       render();
@@ -11139,6 +11164,8 @@ async function runAction(name, ds, el) {
         endpoint: settings.endpoint,
         model: settings.model,
         apiStyle: settings.apiStyle === 'openai' ? 'openai' : 'ollama',
+        visionModelSource: settings.visionModelSource === 'local-ollama' ? 'local-ollama' : 'configured',
+        localVisionModelName: settings.localVisionModelName || 'qwen3-vl:2b-instruct-q4_K_M',
         dryRun: settings.dryRun === true || settings.dryRun === 'true',
         agentTickMs: Number(settings.agentTickMsSeconds || 5) * 1000,
         parallelRuns: Number(settings.parallelRuns || 3),

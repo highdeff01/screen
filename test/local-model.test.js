@@ -118,8 +118,52 @@ test('an image check is refused instead of answered blind', async () => {
     { fetch: async () => { called = true; }, hasOllama: () => true }
   );
   assert.equal(result.ok, false);
-  assert.match(result.error, /no vision/i);
+  assert.match(result.error, /cannot inspect screenshots/i);
   assert.equal(called, false, 'no request is sent for an image check');
+});
+
+test('local vision sends screenshot bytes only to the native Ollama vision route', async () => {
+  const seen = [];
+  const result = await local.localChat(
+    [{ role: 'system', content: 'Inspect carefully.' }, { role: 'user', content: 'Read the screen.' }],
+    {
+      provider: 'ollama',
+      settings: { localModelEnabled: false, visionModelSource: 'local-ollama', localVisionModelName: 'qwen3-vl:2b-instruct-q4_K_M' },
+      images: ['data:image/png;base64,c2NyZWVuc2hvdA=='],
+    },
+    {
+      hasOllama: () => true,
+      fetch: async (url, init) => {
+        seen.push({ url, body: JSON.parse(init.body) });
+        return { ok: true, status: 200, json: async () => ({ message: { content: 'A settings window is open.' } }) };
+      },
+    }
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.content, 'A settings window is open.');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, 'http://127.0.0.1:11434/api/chat');
+  assert.equal(seen[0].body.model, 'qwen3-vl:2b-instruct-q4_K_M');
+  assert.equal(seen[0].body.messages[1].images[0], 'c2NyZWVuc2hvdA==');
+  assert.equal(seen[0].body.stream, false);
+});
+
+test('local vision model installation pulls the selected Ollama model explicitly', async () => {
+  const seen = [];
+  const result = await local.installLocalVisionModel('qwen3-vl:2b-instruct-q4_K_M', {
+    ensureOllamaServer: async () => ({ ok: true }),
+    fetch: async (url, init) => {
+      seen.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, status: 200, json: async () => ({ status: 'success' }) };
+    },
+  });
+  assert.deepEqual(result, { ok: true, model: 'qwen3-vl:2b-instruct-q4_K_M', status: 'success' });
+  assert.equal(seen[0].url, 'http://127.0.0.1:11434/api/pull');
+  assert.deepEqual(seen[0].body, { model: 'qwen3-vl:2b-instruct-q4_K_M', stream: false });
+});
+
+test('local vision model names cannot contain paths or invalid characters', async () => {
+  await assert.rejects(local.installLocalVisionModel('../outside', { ensureOllamaServer: async () => ({ ok: true }) }), /valid Ollama model name/);
 });
 
 test('an error from the local server is surfaced with its status', async () => {

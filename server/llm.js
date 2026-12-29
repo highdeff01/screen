@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DATA, HISTORY_FILE, db, persist, recordUsage, ROOT, uid, now, writeFileAtomic } from './store.js';
 import { buildChatContext, estimateTokens, extractiveSummary } from './context.js';
 import { ensureGateway } from './gateway.js';
-import { localChat } from './local-model.js';
+import { DEFAULT_LOCAL_VISION_MODEL, localChat } from './local-model.js';
 
 const LEGACY_HISTORY = path.join(ROOT, 'conversation_history.txt');
 let cachedHistory = null;
@@ -98,8 +98,9 @@ export function localModelEndpoint(settings = {}) {
 
 /** Validate a bounded image before it can leave the console in a model request. */
 export function validateChatImage(image, settings = {}) {
-  if (!localModelEndpoint(settings)) {
-    return { ok: false, error: 'Images can only be sent to a direct local model endpoint with the gateway disabled.' };
+  const usesLocalOllamaVision = settings.visionModelSource === 'local-ollama';
+  if (!usesLocalOllamaVision && !localModelEndpoint(settings)) {
+    return { ok: false, error: 'Images need a direct local vision model with the gateway disabled.' };
   }
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(String(image || ''));
   if (!match) return { ok: false, error: 'Choose a valid PNG, JPEG or WebP image.' };
@@ -213,6 +214,16 @@ async function readCompletionStream(res, options = {}) {
  */
 export async function chat(messages, options = {}) {
   const settings = options.settings || db().settings;
+  // Local vision is an explicit privacy choice. Keep screenshot bytes on this
+  // machine, and do not fall back to the remote endpoint if Ollama is offline.
+  if (options.images?.length && settings.visionModelSource === 'local-ollama') {
+    return localChat(messages, {
+      ...options,
+      settings,
+      provider: 'ollama',
+      model: settings.localVisionModelName || DEFAULT_LOCAL_VISION_MODEL,
+    });
+  }
   const model = options.model || settings.model;
   const timeoutMs = options.timeoutMs || 120000;
   // When a local model is installed it is the fallback for every call, so a
@@ -610,7 +621,8 @@ export async function health() {
     model: settings.model,
     modelPresent: res.models.some((m) => m.name === settings.model),
     local: localModelEndpoint(settings),
-    vision: Boolean(selected?.capabilities?.includes('vision')),
+    vision: settings.visionModelSource === 'local-ollama' || Boolean(selected?.capabilities?.includes('vision')),
+    visionSource: settings.visionModelSource === 'local-ollama' ? 'local-ollama' : 'configured',
     models: res.models.length,
     url: res.url,
     ms: Date.now() - started,

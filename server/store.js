@@ -72,6 +72,9 @@ function seed() {
       localModelProvider: 'llamacpp',
       localModelFile: '',
       localModelName: 'qwen2.5:0.5b',
+      localVisionModelName: 'qwen3-vl:2b-instruct-q4_K_M',
+      localVisionModelInstalledName: '',
+      visionModelSource: 'configured',
       localModelPort: 8399,
       localModelAutoStart: true,
       targetPlatform: ['win32', 'linux', 'darwin', 'android'].includes(process.env.SIGHTLINE_TARGET_PLATFORM)

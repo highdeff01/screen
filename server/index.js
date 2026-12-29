@@ -30,6 +30,7 @@ import {
   cancelDownload,
   downloadModel,
   installLlamaCpp,
+  installLocalVisionModel,
   installOllama,
   localModelStatus,
   startLlamaServer,
@@ -2773,6 +2774,25 @@ route('POST', /^\/api\/local-model\/install$/, async (req, res) => {
   }
 });
 
+route('POST', /^\/api\/local-model\/vision\/install$/, async (req, res) => {
+  let body = {};
+  try {
+    body = await readBody(req);
+  } catch {
+    return fail(res, 400, 'Invalid request body');
+  }
+  try {
+    const result = await installLocalVisionModel(String(body?.model || 'qwen3-vl:2b-instruct-q4_K_M'));
+    db().settings.localVisionModelName = result.model;
+    db().settings.localVisionModelInstalledName = result.model;
+    db().settings.visionModelSource = 'local-ollama';
+    persist();
+    return sendJson(res, 200, { ok: true, ...result, settings: db().settings });
+  } catch (err) {
+    return fail(res, 502, err.message);
+  }
+});
+
 route('POST', /^\/api\/local-model\/start$/, async (req, res) => {
   const body = await readBody(req);
   try {
@@ -5496,6 +5516,9 @@ async function checkedChatImage(image) {
   const settings = { ...db().settings };
   const checked = validateChatImage(image, settings);
   if (!checked.ok) return checked;
+  if (settings.visionModelSource === 'local-ollama') {
+    return { ok: true, image: checked.base64, imageMime: checked.mime, settings };
+  }
   const available = await listModels(true, { store: false, settings });
   if (!available.ok) return { ok: false, error: `Could not verify vision support: ${available.error}` };
   const model = available.models.find((entry) => entry.name === settings.model);
@@ -5620,6 +5643,18 @@ route('PATCH', /^\/api\/settings$/, async (req, res) => {
   }
   if (body.localModelFile !== undefined) s.localModelFile = String(body.localModelFile || '').trim();
   if (body.localModelName !== undefined) s.localModelName = String(body.localModelName || '').trim();
+  if (body.localVisionModelName !== undefined) {
+    const modelName = String(body.localVisionModelName || '').trim();
+    if (!/^[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i.test(modelName) || modelName.length > 160) {
+      return fail(res, 400, 'localVisionModelName must be a valid Ollama model name');
+    }
+    s.localVisionModelName = modelName;
+  }
+  if (body.visionModelSource !== undefined) {
+    const source = String(body.visionModelSource);
+    if (!['configured', 'local-ollama'].includes(source)) return fail(res, 400, 'visionModelSource must be configured or local-ollama');
+    s.visionModelSource = source;
+  }
   if (body.localModelPort !== undefined) {
     const port = Number(body.localModelPort);
     s.localModelPort = Number.isFinite(port) ? Math.max(1024, Math.min(65535, Math.round(port))) : 8399;
