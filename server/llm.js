@@ -151,7 +151,11 @@ async function readCompletionStream(res, options = {}) {
 export async function chat(messages, options = {}) {
   const settings = db().settings;
   const model = options.model || settings.model;
-  const timeoutMs = options.timeoutMs || 60000;
+  const timeoutMs = options.timeoutMs || 120000;
+  // When a local model is installed it is the fallback for every call, so a
+  // remote endpoint that is not answering must not hold the turn: its own
+  // timeout is capped, and the local model answers the rest.
+  const remoteTimeoutMs = options.remoteTimeoutMs || Math.min(timeoutMs, 20000);
   // The local Respan Gateway fronts the console's own provider when it is
   // enabled; a gateway that cannot start falls back to the direct endpoint so
   // the assistant keeps working.
@@ -239,7 +243,7 @@ export async function chat(messages, options = {}) {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const timeout = setTimeout(() => controller.abort(), remoteTimeoutMs);
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -294,9 +298,10 @@ export async function chat(messages, options = {}) {
   }
 
   // Local backup: the configured endpoint could not answer, so a GGUF model on
-  // this machine (llama.cpp) or a local Ollama takes the call instead.
+  // this machine (llama.cpp) or a local Ollama takes the call instead. Its time
+  // budget is the caller's: a stalled remote call must not eat the local turn.
   if (db().settings.localModelEnabled !== false) {
-    const local = await localChat(messages, options).catch(() => null);
+    const local = await localChat(messages, { ...options, timeoutMs: options.localTimeoutMs || 300000 }).catch(() => null);
     if (local?.ok) return local;
     if (local?.error) console.warn(`[llm] local backup unavailable: ${local.error}`);
   }

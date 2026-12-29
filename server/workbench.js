@@ -29,6 +29,16 @@ const ROOT = path.resolve(HERE, '..');
 const DATA = path.resolve(process.env.SIGHTLINE_WORKBENCH_DATA || path.join(ROOT, 'data', 'workbench'));
 const BACKUPS = path.join(DATA, 'backups');
 const SIMULATIONS = path.join(DATA, 'simulations');
+
+// A file name that is safe to write: lower case, dashes, nothing else.
+const slug = (value) =>
+  String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'film';
 const STATE_FILE = path.join(DATA, 'state.json');
 
 const IGNORED = new Set([
@@ -746,7 +756,7 @@ export async function runAdvancedChecks(file, job = null) {
   return { checks };
 }
 
-async function proposeRepair({ file, diagnosis }) {
+export async function proposeRepair({ file, diagnosis }) {
   const prompt = [
     'You are repairing one test failure in a local project.',
     `File: ${file}`,
@@ -770,11 +780,19 @@ async function proposeRepair({ file, diagnosis }) {
 }
 
 /** Ask the console's configured model. Never pretends to have an answer. */
-export async function askModel(prompt, { timeoutMs = 60000, format = '' } = {}) {
+export async function askModel(prompt, { timeoutMs = 60000, localTimeoutMs = 0, format = '', kind = '' } = {}) {
   try {
     const { chat } = await import('./llm.js');
     const reply = await Promise.race([
-      chat([{ role: 'user', content: String(prompt) }], { timeoutMs, format: format || undefined }),
+      chat([{ role: 'user', content: String(prompt) }], {
+        timeoutMs,
+        // The console's own model is the one this job wants; a remote endpoint
+        // that does not answer quickly hands over instead of stalling the film.
+        remoteTimeoutMs: 8000,
+        localTimeoutMs: localTimeoutMs || timeoutMs,
+        format: format || undefined,
+        kind: kind || undefined,
+      }),
       new Promise((resolve) => setTimeout(() => resolve({ __timeout: true }), timeoutMs + 5000)),
     ]);
     if (reply?.__timeout) return { ok: false, error: 'The model did not answer in time.' };
@@ -1893,12 +1911,367 @@ export async function filmCapability() {
 }
 
 /**
+ * Read a narration answer from a model, whether it returned JSON or plain
+ * lines. A small local model often ignores the format, so its bullet lines and
+ * its numbered list are read too; anything it did not say is an empty line,
+ * never an invented one.
+ */
+export function parseNarration(text, expected = 0) {
+  const raw = String(text || '').replace(/```json|```/g, '').trim();
+  try {
+    const start = raw.indexOf('{');
+    if (start >= 0) {
+      const parsed = JSON.parse(raw.slice(start));
+      const list = Array.isArray(parsed.narration) ? parsed.narration : Array.isArray(parsed.scenes) ? parsed.scenes : [];
+      const lines = list.map((item) => str(typeof item === 'string' ? item : item?.narration || item?.line || '', 400));
+      if (lines.some(Boolean)) return lines;
+    }
+  } catch {
+    /* not JSON: read the lines below */
+  }
+  const lines = raw
+    .split('\n')
+    .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').replace(/^["']|["']$/g, '').trim())
+    .filter((line) => line && !/^(narration|scene \d+|json)/i.test(line) && !line.startsWith('{'));
+  return expected ? lines.slice(0, expected) : lines;
+}
+
+/**
+ * Narration for each scene, written by the console's own model from what the
+ * scene shows. It never invents a fact the scene does not carry: when the model
+ * cannot be reached the film is still made, with the scene's own words as its
+ * caption, and the answer says the narration was not written.
+ */
+export async function narrateScenes(scenes = [], { title = '', goal = '' } = {}) {
+  const normal = normalizeScenes(scenes);
+  if (!normal.scenes.length) return { ok: false, error: 'There are no scenes to narrate.' };
+  const brief = normal.scenes
+    .map((scene, index) => {
+      const parts = [`${index + 1}. title: ${scene.title || '(none)'}`];
+      if (scene.lines.length) parts.push(`   on screen: ${scene.lines.join(' | ')}`);
+      if (scene.image) parts.push('   picture: a screen the mirror read');
+      return parts.join('\n');
+    })
+    .join('\n');
+  const prompt = [
+    `You are writing the spoken narration for a short presentation film.${title ? ` The film is called "${title}".` : ''}`,
+    goal ? `The work it is about: ${goal}` : '',
+    '',
+    'The scenes, in order:',
+    brief,
+    '',
+    'For each scene write one or two sentences of narration, spoken aloud, 20 words or fewer. Say what the scene shows and why it matters. Use only what the scene gives you: no names, numbers or claims it does not contain. No greeting, no "in this slide", no lists.',
+    'Answer as JSON only: {"narration":["first scene line", "..."]} with exactly one entry per scene, in order.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  // The console's model can be a small local one, which is slow and chatty:
+  // give it room, and read its answer leniently below.
+  const answer = await askModel(prompt, { timeoutMs: 300000, localTimeoutMs: 300000, format: 'json', kind: 'narration' });
+  if (!answer.ok) return { ok: false, error: answer.error };
+  try {
+    const lines = parseNarration(answer.text, normal.scenes.length);
+    const narration = normal.scenes.map((scene, index) => str(lines[index], 400) || '');
+    const written = narration.filter(Boolean).length;
+    if (!written) return { ok: false, error: 'The model answered, but not with narration.' };
+    return { ok: true, narration, written, model: answer.model || '' };
+  } catch (error) {
+    return { ok: false, error: `The model's narration could not be read: ${error.message}` };
+  }
+}
+
+/* ------------------------------------------------------------- screenplays */
+
+/**
+ * Read a presentation out of the scenes the console already has: who is in
+ * them and what each wants, and the flow of steps they move through. It is the
+ * model's reading, not invented copy: the prompt is given only the scenes and
+ * it is told to use nothing else.
+ */
+export async function planScenes(scenes = [], { title = '', goal = '' } = {}) {
+  const normal = normalizeScenes(scenes);
+  if (!normal.scenes.length) return { ok: false, error: 'There are no scenes to plan.' };
+  const brief = normal.scenes
+    .map((scene, index) => {
+      const parts = [`${index + 1}. title: ${scene.title || '(none)'}`];
+      if (scene.lines.length) parts.push(`   on screen: ${scene.lines.join(' | ')}`);
+      if (scene.image) parts.push('   picture: a screen the mirror read');
+      return parts.join('\n');
+    })
+    .join('\n');
+  const prompt = [
+    'You are planning a short presentation film about a piece of software.',
+    title ? `The film is called "${title}".` : '',
+    goal ? `The work it is about: ${goal}` : '',
+    '',
+    'The material, in order:',
+    brief,
+    '',
+    'Answer with JSON only, in this shape:',
+    '{"characters":[{"name":"who","role":"their part in two words","intention":"what they want, 12 words or fewer","tone":"cool"}],',
+    ' "flow":[{"label":"step in 4 words","detail":"what happens, 10 words or fewer"}]}',
+    'Rules: at most 3 characters and at most 5 steps. Name a character only when the material names them; otherwise use a role such as "the reader" or "the builder". A character\'s intention is what they want from this screen, in their own voice. A flow step is one action the reader takes, in the order the material shows them. tone is one of warm, cool, green, amber. Use nothing that is not in the material.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const answer = await askModel(prompt, { timeoutMs: 300000, localTimeoutMs: 300000, format: 'json', kind: 'plan' });
+  if (!answer.ok) return { ok: false, error: answer.error };
+  let data = null;
+  try {
+    data = JSON.parse(String(answer.text || '').trim());
+  } catch {
+    const start = String(answer.text || '').indexOf('{');
+    const end = String(answer.text || '').lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        data = JSON.parse(answer.text.slice(start, end + 1));
+      } catch {
+        data = null;
+      }
+    }
+  }
+  if (!data) return { ok: false, error: 'The model answered, but not with a plan.' };
+  const characters = (Array.isArray(data.characters) ? data.characters : [])
+    .slice(0, 3)
+    .map((person) => ({
+      name: str(person?.name, 40),
+      role: str(person?.role, 40),
+      intention: str(person?.intention, 160),
+      tone: ['warm', 'cool', 'green', 'amber'].includes(person?.tone) ? person.tone : 'cool',
+    }))
+    .filter((person) => person.name || person.intention);
+  const flow = (Array.isArray(data.flow) ? data.flow : [])
+    .slice(0, 5)
+    .map((step) => ({ label: str(step?.label, 60), detail: str(step?.detail, 140) }))
+    .filter((step) => step.label || step.detail);
+  if (!characters.length && !flow.length) return { ok: false, error: 'The model answered, but with no characters or steps.' };
+  return { ok: true, characters, flow, model: answer.model || '' };
+}
+
+/* ------------------------------------------------------------- slideshows */
+
+/**
+ * A slideshow: the same scenes as the film, as one self-contained HTML page a
+ * person can step through, print, or open anywhere. It is written to the films
+ * folder beside the MP4s, and it carries the pictures as data so the file works
+ * on its own.
+ */
+export function slideshowHtml({ scenes = [], title = '', narration = [], accent = '#5b9dff', brand = 'Sightline' } = {}) {
+  const esc = (value) =>
+    String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  const slides = scenes
+    .map((scene, index) => {
+      const picture = scene.imageData
+        ? `<figure class="shot"><img src="${scene.imageData}" alt="${esc(scene.title || 'a screen the mirror read')}" /></figure>`
+        : '';
+      const lines = (scene.lines || []).map((line) => `<li>${esc(line)}</li>`).join('');
+      const spoken = narration[index] ? `<p class="said">${esc(narration[index])}</p>` : '';
+
+      // Who is in the work and what each of them wants: a figure with a bubble.
+      const people = (scene.characters || [])
+        .map((person) => {
+          const tone = ['warm', 'cool', 'green', 'amber'].includes(person.tone) ? person.tone : 'cool';
+          const wants = person.intention ? `<p class="want">"${esc(person.intention)}"</p>` : '';
+          return `<article class="person ${tone}">
+    <div class="figure"><span class="head"></span><span class="body"></span></div>
+    ${wants}
+    <h2>${esc(person.name || '')}</h2>
+    <p class="role">${esc((person.role || '').toUpperCase())}</p>
+  </article>`;
+        })
+        .join('\n');
+
+      // The flow the screen shows: a plate per step, joined left to right.
+      const flow = (scene.steps || [])
+        .map((step, at) => {
+          const shot = step.imageData
+            ? `<img src="${step.imageData}" alt="${esc(step.label || 'a step the mirror read')}" />`
+            : '<span class="blank"></span>';
+          return `<li class="step"><span class="n">${at + 1}</span><figure>${shot}</figure><h3>${esc(step.label || '')}</h3><p>${esc(step.detail || '')}</p></li>`;
+        })
+        .join('\n');
+
+      const panel =
+        scene.panel === 'cards' && people
+          ? `<div class="people">${people}</div>`
+          : scene.panel === 'flow' && flow
+            ? `<ol class="flow">${flow}</ol>`
+            : '';
+
+      return `<section class="slide${picture ? ' has-shot' : ''}${panel ? ' has-panel' : ''}" data-index="${index}">
+  <header><span class="brand">${esc(brand)}</span><span class="count">${index + 1} / ${scenes.length}</span></header>
+  ${panel}
+  ${picture}
+  <h1>${esc(scene.title || '')}</h1>
+  ${lines ? `<ul>${lines}</ul>` : ''}
+  ${spoken}
+</section>`;
+    })
+    .join('\n');
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${esc(title || 'Slideshow')}</title>
+<style>
+  :root { --accent: ${accent}; --ink: #e8eef7; --dim: #9fb0c6; --bg: #080b11; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: "Segoe UI", system-ui, sans-serif; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  #deck { position: relative; width: min(100vw, 177.7vh); aspect-ratio: 16 / 9; background:
+    radial-gradient(120% 90% at 18% 0%, rgba(52,92,158,0.55), rgba(8,11,17,0) 70%), #080b11; }
+  #deck::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 0.5%; background: var(--accent); }
+  .slide { position: absolute; inset: 0; padding: 6.5% 6.5% 7%; display: flex; flex-direction: column; gap: 2.2vh;
+    opacity: 0; transform: translateY(1.2vh); transition: opacity .5s ease, transform .5s ease; pointer-events: none; }
+  .slide.on { opacity: 1; transform: none; }
+  .slide header { display: flex; justify-content: space-between; font: 11px/1 ui-monospace, Consolas, monospace; color: #5b6b80; letter-spacing: .08em; text-transform: uppercase; }
+  .slide h1 { margin: 0; order: 0; font-size: clamp(20px, 4.2vmin, 46px); font-weight: 600; letter-spacing: -0.01em; }
+  .slide ul { margin: 0; padding-left: 1.1em; color: #c3d0e2; font-size: clamp(13px, 2.1vmin, 22px); line-height: 1.55; }
+  .shot { margin: 0; flex: 1 1 auto; min-height: 0; align-self: center; max-width: 100%; order: -1; border: 1px solid rgba(91,157,255,.45); background: #06090f; overflow: hidden; }
+  .shot img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; display: block; margin: 0 auto; }
+  .said { margin: auto 0 0; padding: 1.6vh 1.4vw; border-left: 3px solid var(--accent); background: rgba(6,9,15,.74);
+    font-style: italic; font-size: clamp(13px, 2vmin, 21px); color: #dfe8f4; }
+  .people { display: grid; grid-auto-flow: column; gap: 3vw; margin: auto 0 0; }
+  .person { display: flex; flex-direction: column; align-items: center; gap: .6vh; text-align: center; }
+  .figure { position: relative; width: clamp(46px, 9vmin, 108px); height: clamp(46px, 9vmin, 108px);
+    border-radius: 50%; background: rgba(127,182,255,.10); display: grid; place-items: center; }
+  .figure .head { position: absolute; top: 18%; width: 34%; height: 34%; border-radius: 50%; background: var(--tone); }
+  .figure .body { position: absolute; bottom: 12%; width: 62%; height: 32%; border-radius: 50% 50% 22% 22%; background: var(--tone); }
+  .person.cool { --tone: #7fb6ff; } .person.warm { --tone: #ffb27a; }
+  .person.green { --tone: #7ee0a8; } .person.amber { --tone: #ffd479; }
+  .person .want { margin: 0; padding: 1vh 1vw; border: 1px solid var(--tone); border-radius: 10px;
+    background: rgba(10,14,21,.92); font-style: italic; font-size: clamp(11px, 1.7vmin, 17px); color: #dfe8f4; }
+  .person h2 { margin: 0; font-size: clamp(14px, 2.2vmin, 22px); font-weight: 600; }
+  .person .role { margin: 0; font: 10px ui-monospace, monospace; letter-spacing: .08em; color: #8296ad; }
+  .flow { list-style: none; display: grid; grid-auto-flow: column; gap: 2.2vw; margin: auto 0 0; padding: 0; }
+  .step { position: relative; border: 1px solid rgba(120,160,220,.42); border-radius: 12px; padding: 1.4vh 1vw; background: rgba(13,18,27,.92); }
+  .step:not(:last-child)::after { content: ""; position: absolute; right: -1.7vw; top: 50%; width: 1.2vw; height: 2px; background: var(--accent); }
+  .step .n { position: absolute; top: 8px; left: 8px; width: 18px; height: 18px; border-radius: 50%; background: var(--accent);
+    color: #08111c; font: 600 10px/18px ui-monospace, monospace; text-align: center; }
+  .step figure { margin: 1.6vh 0 .8vh; height: 9vh; display: grid; place-items: center; }
+  .step figure img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .step figure .blank { display: block; width: 100%; height: 100%; border: 1px dashed rgba(120,160,220,.28); border-radius: 6px; }
+  .step h3 { margin: 0; font-size: clamp(12px, 1.9vmin, 19px); font-weight: 600; }
+  .step p { margin: .4vh 0 0; font-size: clamp(10px, 1.5vmin, 15px); color: #9fb0c6; }
+  .bar { position: absolute; left: 0; bottom: 0; height: 5px; background: var(--accent); transition: width .4s ease; }
+  .hintbar { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); font: 11px ui-monospace, monospace; color: #4a5768; }
+  @media print { .hintbar, .bar { display: none; } .slide { position: relative; opacity: 1; transform: none; page-break-after: always; } body { display: block; } #deck { width: 100%; } }
+</style></head>
+<body>
+<div id="deck">
+${slides}
+<div class="bar" id="bar" style="width:${scenes.length ? 100 / scenes.length : 0}%"></div>
+</div>
+<div class="hintbar">← → to step · F for full screen · P to print</div>
+<script>
+const slides = [...document.querySelectorAll('.slide')];
+const bar = document.getElementById('bar');
+let at = 0;
+function show(index) {
+  at = Math.max(0, Math.min(slides.length - 1, index));
+  slides.forEach((slide, i) => slide.classList.toggle('on', i === at));
+  bar.style.width = ((at + 1) / Math.max(1, slides.length)) * 100 + '%';
+}
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'ArrowRight' || event.key === ' ' || event.key === 'PageDown') show(at + 1);
+  else if (event.key === 'ArrowLeft' || event.key === 'PageUp') show(at - 1);
+  else if (event.key === 'Home') show(0);
+  else if (event.key === 'End') show(slides.length - 1);
+  else if (event.key.toLowerCase() === 'f') document.documentElement.requestFullscreen?.();
+  else if (event.key.toLowerCase() === 'p') window.print();
+});
+document.getElementById('deck').addEventListener('click', (event) => show(event.clientX < window.innerWidth / 3 ? at - 1 : at + 1));
+show(0);
+</script>
+</body></html>`;
+}
+
+/**
+ * Write a slideshow for the same scenes as a film. The pictures the mirror
+ * read are inlined, so the file is one thing that opens anywhere.
+ */
+export async function makeSlideshow({ scenes = [], title = '', narration = false, goal = '', accent = '#5b9dff', brand = 'Sightline', panels = false } = {}) {
+  const normal = normalizeScenes(scenes);
+  if (!normal.scenes.length) return { ok: false, error: 'A slideshow needs at least one scene.' };
+  let deck = normal.scenes;
+  let spoken = deck.map(() => '');
+  if (narration) {
+    const lines = await narrateScenes(deck, { title, goal });
+    if (lines.ok) spoken = lines.narration;
+  }
+  // Panels: the model's reading of who is in the work and the flow it shows.
+  if (panels) {
+    const plan = await planScenes(deck, { title, goal });
+    if (plan.ok) {
+      const firstFrame = deck.find((scene) => scene.image)?.image || '';
+      const extra = [];
+      if (plan.characters.length) {
+        extra.push({ title: 'Who wants what', lines: [], panel: 'cards', characters: plan.characters, narration: '' });
+        spoken.splice(1, 0, '');
+      }
+      if (plan.flow.length) {
+        extra.push({
+          title: 'The flow, as the screen shows it',
+          lines: [],
+          panel: 'flow',
+          narration: '',
+          steps: plan.flow.map((step, index) => ({ ...step, image: index === 0 ? firstFrame : '' })),
+        });
+        spoken.splice(extra.length, 0, '');
+      }
+      if (extra.length) deck = [deck[0], ...extra, ...deck.slice(1)];
+    }
+  }
+  const base = process.env.SIGHTLINE_SELF || 'http://127.0.0.1:4317';
+  const withPictures = [];
+  // A step's own picture is inlined too, so the flow works in the one file.
+  const inlineOne = async (url) => {
+    if (!url) return '';
+    if (/^data:/.test(url)) return url;
+    const local = url.replace(/^https?:\/\/[^/]+/, '');
+    const fetched = await fetch(`${base}${local}`).catch(() => null);
+    if (!fetched?.ok) return '';
+    const type = fetched.headers.get('content-type') || 'image/png';
+    const body = Buffer.from(await fetched.arrayBuffer());
+    return `data:${type};base64,${body.toString('base64')}`;
+  };
+  for (const scene of deck) {
+    if (scene.steps) {
+      scene.steps = await Promise.all(scene.steps.map(async (step) => ({ ...step, imageData: await inlineOne(step.image) })));
+    }
+    let imageData = '';
+    if (scene.image && !/^data:/.test(scene.image)) {
+      const local = scene.image.replace(/^https?:\/\/[^/]+/, '');
+      const fetched = await fetch(`${base}${local}`).catch(() => null);
+      if (fetched?.ok) {
+        const type = fetched.headers.get('content-type') || 'image/png';
+        const body = Buffer.from(await fetched.arrayBuffer());
+        imageData = `data:${type};base64,${body.toString('base64')}`;
+      }
+    } else if (scene.image) {
+      imageData = scene.image;
+    }
+    withPictures.push({ ...scene, imageData });
+  }
+  fs.mkdirSync(FILMS, { recursive: true });
+  const name = `${slug(title || normal.scenes[0].title || 'slideshow')}-${Date.now().toString(36)}.html`;
+  const file = path.join(FILMS, name);
+  fs.writeFileSync(file, slideshowHtml({ scenes: withPictures, title, narration: spoken, accent, brand }));
+  return {
+    ok: true,
+    name,
+    url: `/api/workbench/films/${encodeURIComponent(name)}`,
+    scenes: deck.length,
+    narrated: spoken.filter(Boolean).length,
+    pictures: withPictures.filter((scene) => scene.imageData).length,
+  };
+}
+
+/**
  * Make a film from scenes: a headless browser draws every frame and ffmpeg
  * writes the MP4. It runs as a job, so its progress is a stream and it can be
  * stopped like a program. The scenes are what the caller gave: nothing here
  * invents a title or a line.
  */
-export async function makeFilm({ scenes = [], size = 'landscape', fps = 24, title = '', accent = '', brand = 'Sightline' } = {}) {
+export async function makeFilm({ scenes = [], size = 'landscape', fps = 24, title = '', accent = '', brand = 'Sightline', narration = false, goal = '', panels = false } = {}) {
   ensureWorkbench();
   const normal = normalizeScenes(scenes);
   if (!normal.scenes.length) return { ok: false, error: 'A film needs at least one scene with a title, a line or a picture.' };
@@ -1923,14 +2296,69 @@ export async function makeFilm({ scenes = [], size = 'landscape', fps = 24, titl
   // The render runs beside the request: the caller gets the job and follows it
   // through the same stream the console already uses for programs.
   job.done = (async () => {
+    // Narration first, when it was asked for: the model writes each scene's
+    // spoken line from what that scene shows. If it cannot be reached the film
+    // is still made, without captions, and the job says so.
+    let spoken = normal.scenes;
+    if (narration) {
+      pushOutput(job, 'Writing the narration…\n', 'out');
+      const lines = await narrateScenes(normal.scenes, { title, goal });
+      if (lines.ok) {
+        spoken = normal.scenes.map((scene, index) => ({ ...scene, narration: lines.narration[index] || '' }));
+        pushOutput(job, `Narrated ${lines.written}/${normal.scenes.length} scene(s)${lines.model ? ` with ${lines.model}` : ''}.\n`, 'out');
+        for (const scene of spoken) {
+          if (scene.narration) pushOutput(job, `  ${scene.index + 1}. ${scene.narration}\n`, 'out');
+        }
+      } else {
+        pushOutput(job, `No narration written: ${lines.error} The film is made without captions.\n`, 'err');
+      }
+    }
+    // Panels, when they were asked for: the model reads who is in the work and
+    // what each wants, and the flow of steps, and two scenes are drawn from it.
+    if (panels) {
+      pushOutput(job, 'Reading the characters and the flow…\n', 'out');
+      const plan = await planScenes(spoken, { title, goal });
+      if (plan.ok) {
+        const firstFrame = spoken.find((scene) => scene.image)?.image || '';
+        const extra = [];
+        if (plan.characters.length) {
+          extra.push({
+            title: 'Who is in this, and what they want',
+            lines: [],
+            panel: 'cards',
+            characters: plan.characters,
+            seconds: 4.4,
+            motion: 'rise',
+          });
+        }
+        if (plan.flow.length) {
+          extra.push({
+            title: 'The flow, as the screen shows it',
+            lines: [],
+            panel: 'flow',
+            seconds: 4.4,
+            motion: 'still',
+            steps: plan.flow.map((step, index) => ({ ...step, image: index === 0 ? firstFrame : '' })),
+          });
+        }
+        if (extra.length) {
+          spoken = [spoken[0], ...extra, ...spoken.slice(1)];
+          const names = plan.characters.map((person) => person.name).filter(Boolean).join(', ');
+          pushOutput(job, `Added ${extra.length} panel scene(s): ${names || 'no characters named'}.\n`, 'out');
+        }
+      } else {
+        pushOutput(job, `No panels drawn: ${plan.error}\n`, 'err');
+      }
+    }
     const out = await renderFilm({
-      scenes: normal.scenes,
+      scenes: spoken,
       size,
       fps,
       title,
       accent,
       brand,
       launch: () => launchFramePage({ filmPage: filmPage(), baseUrl: consoleOrigin }),
+      captions: narration,
       onProgress: ({ written, total, scene, scenes: count }) => {
         pushOutput(job, `frame ${written}/${total} · scene ${scene}/${count}\n`, 'out');
       },

@@ -55,8 +55,20 @@ function renderFilms(films = []) {
 
 function showFilm(url, name, bytes) {
   player.hidden = false;
-  video.src = url;
-  video.load();
+  // A slideshow is HTML: it is shown in a frame, not fed to the video element.
+  const isSlideshow = /\.html($|\?)/i.test(url);
+  const frame = $('#film-frame');
+  if (frame) {
+    frame.hidden = !isSlideshow;
+    if (isSlideshow) frame.src = url;
+  }
+  video.hidden = isSlideshow;
+  if (!isSlideshow) {
+    video.src = url;
+    video.load();
+  } else {
+    video.removeAttribute('src');
+  }
   $('#film-download').href = url;
   $('#film-download').download = name;
   meta.textContent = bytes ? `${name} · ${Math.round(bytes / 1024)} KB` : name;
@@ -127,6 +139,7 @@ function watchJob(jobId) {
   note.textContent = 'starting…';
   clearInterval(pollTimer);
   const seen = new Set();
+  const narration = [];
   const source = new EventSource(`/api/workbench/jobs/${encodeURIComponent(jobId)}/stream`);
   jobSources.set(jobId, source);
   const stop = () => {
@@ -152,6 +165,9 @@ function watchJob(jobId) {
         } else if (/^FILM /.test(line)) {
           const url = line.slice(5).trim();
           showFilm(url, url.split('/').pop(), 0);
+        } else if (/^\s+\d+\. /.test(line)) {
+          // A scene's narration, as the job printed it while writing it.
+          narration.push(line.trim());
         } else if (/Wrote /.test(line)) {
           note.textContent = line.trim();
         }
@@ -166,7 +182,11 @@ function watchJob(jobId) {
         note.textContent = 'film ready';
         showFilm(filmLine.slice(5).trim(), filmLine.split('/').pop(), 0);
         refreshFilms();
-        toast('Film ready — it plays here and saves as MP4.');
+        toast(
+          narration.length
+            ? `Film ready with ${narration.length} narrated scene${narration.length === 1 ? '' : 's'}.`
+            : 'Film ready — it plays here and saves as MP4.'
+        );
       } else if (job.status !== 'done') {
         note.textContent = 'the render stopped';
         toast('The film did not finish. The output panel names why.', 'bad');
@@ -204,15 +224,19 @@ async function makeFilm({ fromFrames = false } = {}) {
     return;
   }
   const title = $('#film-title').value.trim() || scenes[0].title || 'Sightline film';
+  const narration = Boolean($('#film-narration')?.checked);
+  const panels = Boolean($('#film-panels')?.checked);
   try {
     $('#make-film').disabled = true;
     $('#make-film-shots').disabled = true;
     const out = await api('/api/workbench/films', {
       method: 'POST',
-      body: { title, size: $('#film-size').value, scenes, fps: 24 },
+      body: { title, size: $('#film-size').value, scenes, fps: 24, narration, panels, goal: ($('#suggest-text')?.value || '').trim() },
     });
     watchJob(out.job.id);
-    toast(`Rendering ${out.scenes} scene${out.scenes === 1 ? '' : 's'} (about ${seconds(out.seconds)}).`);
+    toast(
+      `Rendering ${out.scenes} scene${out.scenes === 1 ? '' : 's'}${narration ? ' with narration' : ''} (about ${seconds(out.seconds)}).`
+    );
   } catch (error) {
     toast(error.message, 'bad');
     progress.hidden = true;
@@ -227,6 +251,39 @@ $('#make-film-shots').addEventListener('click', () => makeFilm({ fromFrames: tru
 
 document.addEventListener('sightline:film-job', (event) => {
   if (event.detail?.id) watchJob(event.detail.id);
+});
+
+// A slideshow is the same scenes as one HTML file: steppable, printable, and
+// with the mirror's pictures inlined so it opens anywhere.
+$('#make-slides')?.addEventListener('click', async () => {
+  const scenes = await scenesFromWork({});
+  if (!scenes.length) {
+    toast('Nothing to show yet: write a suggestion or start the mirror so there are frames.', 'bad');
+    return;
+  }
+  const title = $('#film-title').value.trim() || scenes[0].title || 'Sightline slideshow';
+  const narration = Boolean($('#film-narration')?.checked);
+  const panels = Boolean($('#film-panels')?.checked);
+  try {
+    $('#make-slides').disabled = true;
+    progress.hidden = false;
+    bar.value = 40;
+    note.textContent = narration ? 'writing the narration…' : 'building the slides…';
+    const out = await api('/api/workbench/slideshows', {
+      method: 'POST',
+      body: { title, scenes, narration, panels, goal: ($('#suggest-text')?.value || '').trim() },
+    });
+    bar.value = 100;
+    note.textContent = `${out.scenes} slides · ${out.pictures} picture${out.pictures === 1 ? '' : 's'} · ${out.narrated} narrated`;
+    showFilm(out.url, out.name, 0);
+    refreshFilms();
+    toast('Slideshow ready — step through it with ← →, print with P.');
+  } catch (error) {
+    toast(error.message, 'bad');
+    progress.hidden = true;
+  } finally {
+    $('#make-slides').disabled = false;
+  }
 });
 
 // The tab is refreshed when it is opened, so a film made a moment ago is there.

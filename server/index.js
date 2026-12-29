@@ -360,6 +360,8 @@ import {
   listSimulations as listWorkbenchSimulations,
   launchApp,
   makeFilm,
+  makeSlideshow,
+  planScenes,
   filmCapability,
   filmFile,
   listFilms as listWorkbenchFilms,
@@ -390,6 +392,9 @@ import {
   writeWorkspaceFile,
 } from './workbench.js';
 import { extractionBoard, recordFact, recordSource, resetExtraction } from './extraction.js';
+import { elementBoard, elementChecks } from './elements.js';
+import { startUpdateLoop, stopUpdateLoop, updatePass, updateState, suggestionTrace, resetUpdates } from './updates.js';
+import { buildAndTest, listPacks, readPackFile, retryPack, testPackFile } from './program-pack.js';
 import { armOperate, fillAndTest, inspectWindow, operate, operateState, shot as operateShot, shotFile } from './operate.js';
 import {
   addRoot,
@@ -1442,6 +1447,20 @@ route('GET', /^\/api\/workbench\/films$/, async (req, res) => {
   sendJson(res, 200, out);
 });
 
+// A slideshow: the same scenes as a film, as one HTML file that opens anywhere.
+// The model's reading of the work: who is in it, what they want, the flow.
+route('POST', /^\/api\/workbench\/plan$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await planScenes(body?.scenes || [], { title: body?.title || '', goal: body?.goal || '' });
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/slideshows$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await makeSlideshow(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
 route('POST', /^\/api\/workbench\/films$/, async (req, res) => {
   const body = await readBody(req);
   const out = await makeFilm(body || {});
@@ -1459,7 +1478,8 @@ route('GET', /^\/api\/workbench\/films\/([^/]+)$/, async (req, res, [name]) => {
     return fail(res, 500, error.message);
   }
   res.writeHead(200, {
-    'content-type': 'video/mp4',
+    // The folder holds films and the slideshows written beside them.
+    'content-type': /\.html$/i.test(found.name) ? 'text/html; charset=utf-8' : 'video/mp4',
     'content-length': stat.size,
     'cache-control': 'no-store',
     'accept-ranges': 'bytes',
@@ -1570,6 +1590,52 @@ route('POST', /^\/api\/sources\/project$/, async (req, res) => {
 /* ---------------- Extraction: the three boxes that fill in as work happens ---------- */
 route('GET', /^\/api\/extraction$/, async (req, res) => sendJson(res, 200, extractionBoard()));
 
+/* ---------------- Elements: every line on the screens it read, with its box ------- */
+// Reading takes a moment (one OCR pass per frame it has not read yet), so the
+// page asks for this on its own and keeps asking while it is open.
+route('GET', /^\/api\/workbench\/elements$/, async (req, res) => {
+  const limit = Math.max(1, Math.min(12, Number(new URL(req.url, 'http://x').searchParams.get('frames')) || 12));
+  const board = await elementBoard({ limit });
+  sendJson(res, 200, { ...board, checks: elementChecks(board) });
+});
+
+/* ---------------- Updates: a suggestion per element, into the file that owns it ---- */
+route('GET', /^\/api\/workbench\/updates$/, async (req, res) => sendJson(res, 200, updateState()));
+
+// One pass now. Without write it only says what it would do, so a pass can be
+// looked at before anything is changed on disk.
+route('POST', /^\/api\/workbench\/updates$/, async (req, res) => {
+  const body = await readBody(req);
+  // Both test-and-retry and the fix step need the local model to answer: start
+  // it before the pass rather than letting the pass report a dead model.
+  if (body?.fix || body?.test) {
+    await ensureLlamaServer().catch(() => null);
+  }
+  const out = await updatePass({
+    write: Boolean(body?.write),
+    limit: Number(body?.limit) || 4,
+    test: Boolean(body?.test),
+    attempts: Number(body?.attempts) || 2,
+    fix: Boolean(body?.fix),
+  });
+  sendJson(res, out.ok ? 200 : 400, { ...out, state: updateState() });
+});
+
+route('POST', /^\/api\/workbench\/updates\/loop$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = body?.running === false
+    ? stopUpdateLoop()
+    : startUpdateLoop({ everyMs: Number(body?.everyMs) || 60000, write: Boolean(body?.write) });
+  sendJson(res, 200, { ...out, state: updateState() });
+});
+
+route('GET', /^\/api\/workbench\/updates\/suggestion\/([^/]+)$/, async (req, res, [id]) => {
+  const out = suggestionTrace(decodeURIComponent(id));
+  sendJson(res, out.ok ? 200 : 404, out);
+});
+
+route('DELETE', /^\/api\/workbench\/updates$/, async (req, res) => sendJson(res, 200, { ...resetUpdates(), state: updateState() }));
+
 // The model pushes what it learned, and which page/file it learned it from.
 route('POST', /^\/api\/extraction$/, async (req, res) => {
   const body = await readBody(req);
@@ -1582,6 +1648,57 @@ route('POST', /^\/api\/extraction$/, async (req, res) => {
 route('DELETE', /^\/api\/extraction$/, async (req, res) => {
   resetExtraction();
   sendJson(res, 200, { ok: true, board: extractionBoard() });
+});
+
+/* ---------------- Program packs: a program becomes an application on disk -------- */
+
+route('GET', /^\/api\/packs$/, async (req, res) => sendJson(res, 200, { ok: true, packs: listPacks() }));
+
+// What can be packed right now: the programs in the Builder.
+route('GET', /^\/api\/packs\/programs$/, async (req, res) => {
+  const programs = (db().workflows || []).map((workflow) => ({
+    id: workflow.id,
+    name: workflow.name,
+    intent: workflow.description || '',
+    steps: (workflow.steps || []).length,
+    archived: workflow.status === 'archived',
+  }));
+  sendJson(res, 200, { ok: true, programs });
+});
+
+// Build, test, review, and retry once when the review names a safe fix.
+route('POST', /^\/api\/packs\/build$/, async (req, res) => {
+  const body = await readBody(req);
+  const workflow = (db().workflows || []).find((entry) => entry.id === String(body?.workflowId || ''));
+  if (!workflow) return fail(res, 404, 'Program not found');
+  try {
+    const pack = await buildAndTest({ workflow, board: extractionBoard() });
+    logActivity('pack', `Built ${pack.name}: ${pack.status}${pack.retried ? ' after one retry' : ''}`, { packId: pack.id });
+    sendJson(res, 200, { ok: true, pack });
+  } catch (err) {
+    fail(res, 500, `Could not build the pack: ${err.message}`);
+  }
+});
+
+route('POST', /^\/api\/packs\/([^/]+)\/test$/, async (req, res, [id]) => {
+  const pack = await testPackFile(id);
+  if (!pack) return fail(res, 404, 'Pack not found');
+  sendJson(res, 200, { ok: true, pack });
+});
+
+route('POST', /^\/api\/packs\/([^/]+)\/retry$/, async (req, res, [id]) => {
+  const pack = await retryPack(id, { board: extractionBoard() });
+  if (!pack) return fail(res, 404, 'Pack not found');
+  logActivity('pack', `Rebuilt ${pack.name}: ${pack.status}`, { packId: pack.id });
+  sendJson(res, 200, { ok: true, pack });
+});
+
+// A pack's own file, as text. Only the files the pack is made of.
+route('GET', /^\/api\/packs\/([^/]+)\/file\/([^/]+)$/, async (req, res, [id, name]) => {
+  const content = readPackFile(id, name);
+  if (content === null) return fail(res, 404, 'Pack file not found');
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(content);
 });
 
 // The picture a frame's labels were read from.
@@ -5956,10 +6073,14 @@ server.on('error', (err) => {
   PORT = plan.next;
   // The failed handle is closed, so the same server can listen again; startup
   // work still runs once, on whichever port actually binds.
-  server.listen(PORT, HOST, onListening);
+  server.listen(PORT, HOST);
 });
 
-server.listen(PORT, HOST, onListening);
+// A listen callback is added again on every attempt, so a retry would run the
+// startup once for each port that was taken. One listener on the event runs it
+// once, when a port actually binds.
+server.once('listening', onListening);
+server.listen(PORT, HOST);
 
 async function onListening() {
   // The workbench needs this console's own address as soon as it answers, so a

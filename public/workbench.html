@@ -6,6 +6,7 @@
 <title>Sightline — workbench</title>
 <link rel="stylesheet" href="/mirror.css" />
 <link rel="stylesheet" href="/workbench.css" />
+<link rel="stylesheet" href="/elements-panel.css" />
 </head>
 <body>
 <header class="bar">
@@ -113,6 +114,7 @@
       <button class="tab" data-tab="guard" role="tab">Guard <em id="tab-guard"></em></button>
       <button class="tab" data-tab="tasks" role="tab">Tasks <em id="tab-tasks"></em></button>
       <button class="tab" data-tab="commands" role="tab">Commands <em id="tab-commands"></em></button>
+      <button class="tab" data-tab="packs" role="tab">Packs <em id="tab-packs"></em></button>
       <button class="tab" data-tab="extracted" role="tab">Extracted <em id="tab-extracted"></em></button>
       <button class="tab" data-tab="sources" role="tab">Sources</button>
       <button class="tab" data-tab="film" role="tab">Film</button>
@@ -145,19 +147,24 @@
           <option value="square">1:1 square</option>
         </select>
         <input id="film-title" placeholder="film title" aria-label="Film title" />
+        <button class="btn tiny" id="make-slides">Slideshow (HTML)</button>
         <button class="btn tiny" id="make-film">Create animated video</button>
         <button class="btn tiny ghost" id="make-film-shots" title="Every scene uses a frame the mirror read">From frames</button>
+        <label class="check" title="The model writes each scene a spoken line, shown as a caption"><input type="checkbox" id="film-narration" checked /> narration</label>
+        <label class="check" title="The model reads who is in the work and what they want, and the flow of steps"><input type="checkbox" id="film-panels" checked /> characters &amp; flow</label>
       </div>
       <p class="small dim" id="film-cap">checking ffmpeg and a browser…</p>
       <p class="small dim" id="film-sources">checking mirror screenshots…</p>
       <div id="film-progress" class="film-progress" hidden><progress id="film-bar" value="0" max="100"></progress><span id="film-note" class="hint"></span></div>
       <div id="film-player" class="film-player" hidden>
         <video id="film-video" controls playsinline></video>
+        <iframe id="film-frame" class="film-frame" title="Slideshow" hidden></iframe>
         <div class="row wrap">
           <a class="btn tiny ghost" id="film-download" download>Save film</a>
           <span id="film-meta" class="hint"></span>
         </div>
       </div>
+      <div id="film-story" class="film-story"></div>
       <div id="films" class="films"></div>
     </div>
 
@@ -219,6 +226,20 @@
       <div id="commands-tests" class="commands"></div>
       <h3 class="small-head">Previews</h3>
       <div id="commands-previews" class="commands"></div>
+    </div>
+
+    <div class="tab-body" data-panel="packs" hidden>
+      <p class="small dim">A program turned into an application you can keep: <span class="mono">pack.json</span>,
+        a runnable <span class="mono">app.mjs</span>, a README with its details, a replayable
+        <span class="mono">program.json</span> and a test. Building runs that test, reviews the result and
+        names one fix; a safe fix is applied and the pack rebuilt once.</p>
+      <div class="row wrap">
+        <select id="pack-program" aria-label="Program"></select>
+        <button class="btn tiny" id="pack-build">Build pack</button>
+        <button class="btn tiny ghost" id="pack-refresh">Re-read</button>
+      </div>
+      <div id="pack-list" class="packs"></div>
+      <pre id="pack-output" class="pack-output" hidden></pre>
     </div>
 
     <div class="tab-body" data-panel="extracted" hidden>
@@ -351,6 +372,41 @@
     </div>
   </aside>
 
+  <!-- what the loop does about it ---------------------------------------- -->
+  <section class="wb-updates" aria-label="The update loop">
+    <div class="up-head">
+      <h2>What it would change</h2>
+      <span class="hint" id="up-loop">not watching</span>
+      <span class="spacer"></span>
+      <label class="el-toggle"><input type="checkbox" id="up-test" checked /> test after write</label>
+      <label class="el-toggle"><input type="checkbox" id="up-fix" /> fix failures</label>
+      <button class="btn tiny ghost" id="up-check">Check</button>
+      <button class="btn tiny" id="up-write">Write suggestions</button>
+      <button class="btn tiny ghost" id="up-loop-toggle">Watch</button>
+    </div>
+    <div class="up-stats" id="up-stats">—</div>
+    <div class="up-list" id="up-list"></div>
+  </section>
+
+  <!-- what the reader took off those screens ----------------------------- -->
+  <section class="wb-elements" aria-label="What it took off the screens">
+    <div class="el-head">
+      <h2>What it took off the screens</h2>
+      <span class="hint" id="el-goal">—</span>
+      <span class="spacer"></span>
+      <label class="el-toggle"><input type="checkbox" id="el-boxes" checked /> boxes on the picture</label>
+      <button class="btn tiny ghost" id="el-refresh">Read again</button>
+    </div>
+    <div class="el-checks" id="el-checks"></div>
+    <div class="el-body">
+      <div class="el-frames" id="el-frames"></div>
+      <div class="el-list-wrap">
+        <div class="el-stats" id="el-stats">—</div>
+        <div class="el-list" id="el-list"></div>
+      </div>
+    </div>
+  </section>
+
   <!-- the frames the mirror read ----------------------------------------- -->
   <section class="wb-strip" aria-label="Screenshots captured by the mirror">
     <div class="strip-head">
@@ -377,7 +433,10 @@
 
 <div class="toast" id="toast" hidden></div>
 <script type="module" src="/frame-strip.js"></script>
+<script type="module" src="/elements-panel.js"></script>
+<script type="module" src="/updates-panel.js"></script>
 <script type="module" src="/film-tab.js"></script>
 <script type="module" src="/workbench.js"></script>
+<script>if(location.hash==="#updates"){setTimeout(()=>{document.querySelector(".wb-updates")?.scrollIntoView({block:"start"})},2500)}if(location.hash==="#elements"){setTimeout(()=>{document.querySelector(".wb-elements")?.scrollIntoView({block:"start"})},2500)}</script>
 </body>
 </html>

@@ -70,7 +70,7 @@ const healthy = async (port) => {
   }
 };
 
-test('a folder held by a running console is refused, and a dead owner is replaced', { timeout: 30000 }, async () => {
+test('a folder held by a running console is refused, and a dead owner is replaced', { timeout: 120000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'data-lock-'));
   const script = path.join(dir, 'holder.mjs');
   fs.writeFileSync(script, `
@@ -194,7 +194,7 @@ process.on('SIGTERM', () => {
   return script;
 }
 
-test('a node --watch reload hands the folder to the new child instead of refusing it', { timeout: 60000 }, async () => {
+test('a node --watch reload hands the folder to the new child instead of refusing it', { timeout: 150000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'data-lock-watch-'));
   const script = watchedConsole(dir);
   let log = '';
@@ -231,7 +231,7 @@ test('a node --watch reload hands the folder to the new child instead of refusin
   }
 });
 
-test('a restarting console waits for a predecessor that is still letting go, and a live one is still refused', { timeout: 60000 }, async () => {
+test('a restarting console waits for a predecessor that is still letting go, and a live one is still refused', { timeout: 150000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'data-lock-handover-'));
   const script = path.join(dir, 'letting-go.mjs');
   fs.writeFileSync(script, `

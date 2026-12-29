@@ -1,5 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,23 +11,34 @@ process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
 const engine = await load('server/engine.js');
+const platform = await load('server/platform.js');
 
 after(() => {
+  platform.setProbeOverride(null);
   try {
     store.flush();
   } finally {
     process.chdir(root);
     // Windows releases the temp folder's handles a moment after the last write.
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    try {
+      fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch {
+      // A handle this process still holds can deny the folder for the rest of
+      // its life; a detached helper removes it once the process has exited.
+      const code = `setTimeout(() => { try { require('node:fs').rmSync(${JSON.stringify(tempRoot)}, { recursive: true, force: true, maxRetries: 60, retryDelay: 100 }); } catch {} }, 1000);`;
+      const helper = spawn(process.execPath, ['-e', code], { detached: true, stdio: 'ignore', windowsHide: true });
+      helper.unref();
+    }
   }
 });
 
-test('a workflow that starts with focusWindow gets a launch prerequisite', async () => {
+test('createRun takes a saved plan without a launch as it was saved', async () => {
   const d = store.db();
   d.settings.dryRun = true;
   d.settings.autoNotes = false;
   d.settings.autoRecoverFailures = false;
   d.settings.continuityAutoContinue = false;
+  d.activity = [];
   const workflow = {
     id: 'wf_focus_launch_probe',
     name: 'Focus launch probe',
@@ -44,16 +56,23 @@ test('a workflow that starts with focusWindow gets a launch prerequisite', async
       { id: 'stp_ask', type: 'type', name: 'Ask Chrome', params: { text: 'hello', foreground: 'Chrome' }, timeoutMs: 10000 },
     ],
   };
+  const before = JSON.parse(JSON.stringify(workflow.steps));
   d.workflows = [workflow];
   d.runs = [];
   d.recoveryPacks = [];
 
   const run = engine.createRun(workflow, { dryRun: true });
-  const types = workflow.steps.map((step) => step.type);
-  assert.deepEqual(types.slice(0, 3), ['launchApp', 'wait', 'focusWindow']);
-  assert.equal(workflow.steps[0].params.target, 'chrome.exe');
-  assert.equal(workflow.steps[2].params.process, 'chrome');
-  assert.deepEqual(run.steps.map((step) => step.type).slice(0, 3), ['launchApp', 'wait', 'focusWindow']);
+
+  // The planner writes the launch when it probes the desk; creating a run does
+  // not rewrite the plan behind the operator, so a simulated run starts from
+  // the saved steps exactly as they were saved.
+  assert.deepEqual(workflow.steps, before, 'createRun must not repair the saved plan');
+  assert.deepEqual(run.steps.map((step) => step.type), ['focusWindow', 'type']);
+  assert.equal(
+    d.activity.some((entry) => /launch prerequisite/i.test(entry.message || '')),
+    false,
+    'creating a run logs no repair'
+  );
 
   for (let attempt = 0; attempt < 200 && ['queued', 'running'].includes(run.status); attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -61,11 +80,10 @@ test('a workflow that starts with focusWindow gets a launch prerequisite', async
   store.flush();
 });
 
-const recovery = await load('server/run-recovery.js');
 const planner = await load('server/planner.js');
 
-async function settleRun(run) {
-  for (let attempt = 0; attempt < 200 && ['queued', 'running'].includes(run.status); attempt += 1) {
+async function settleRun(run, attempts = 200) {
+  for (let attempt = 0; attempt < attempts && ['queued', 'running'].includes(run.status); attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
@@ -103,8 +121,7 @@ test('a workflow that does not start with focusWindow is left unchanged', async 
   const before = JSON.parse(JSON.stringify(workflow.steps));
   d.workflows = [workflow];
 
-  assert.deepEqual(recovery.ensureLeadingFocusLaunch(workflow.steps), before, 'the helper must not prepend to a plan that opens the app itself');
-  assert.deepEqual(workflow.steps, before, 'the helper must not mutate its input');
+  assert.deepEqual(workflow.steps, before, 'the plan is not edited');
 
   const run = engine.createRun(workflow, { dryRun: true });
   assert.deepEqual(workflow.steps, before, 'createRun must not rewrite a plan that already launches first');
@@ -135,13 +152,6 @@ test('an already repaired plan does not get a second launch step', async () => {
   const before = JSON.parse(JSON.stringify(workflow.steps));
   d.workflows = [workflow];
 
-  assert.deepEqual(recovery.ensureLeadingFocusLaunch(workflow.steps), before, 'a repaired plan must pass through untouched');
-  assert.deepEqual(
-    recovery.ensureLeadingFocusLaunch(recovery.ensureLeadingFocusLaunch(workflow.steps)),
-    before,
-    'reapplying the repair must be idempotent'
-  );
-
   const run = engine.createRun(workflow, { dryRun: true });
   assert.deepEqual(workflow.steps, before, 'the repaired plan must not be rewritten');
   assert.equal(workflow.steps.filter((step) => step.type === 'launchApp').length, 1, 'one launch in the workflow');
@@ -152,7 +162,7 @@ test('an already repaired plan does not get a second launch step', async () => {
   store.flush();
 });
 
-test('createRun repairs a plan whose first app step is not the first step', async () => {
+test('createRun leaves a saved plan whose first app step is not the first step', async () => {
   const d = freshProbeDb();
   const workflow = probeWorkflow('wf_late_focus_probe', 'Late focus probe', [
     { type: 'note', name: 'Record intent', params: { text: 'open notepad' } },
@@ -161,12 +171,11 @@ test('createRun repairs a plan whose first app step is not the first step', asyn
   ]);
   d.workflows = [workflow];
 
+  const before = JSON.parse(JSON.stringify(workflow.steps));
   const run = engine.createRun(workflow, { dryRun: true });
 
-  assert.deepEqual(workflow.steps.map((step) => step.type), ['note', 'wait', 'launchApp', 'wait', 'focusWindow']);
-  assert.equal(workflow.steps[2].params.target, 'notepad.exe');
-  assert.equal(workflow.steps[4].params.process, 'Notepad');
-  assert.deepEqual(run.steps.map((step) => step.type), ['note', 'wait', 'launchApp', 'wait', 'focusWindow']);
+  assert.deepEqual(workflow.steps, before, 'createRun must not repair the saved plan');
+  assert.deepEqual(run.steps.map((step) => step.type), ['note', 'wait', 'focusWindow'], 'a simulated run starts from the saved plan');
 
   await settleRun(run);
   store.flush();
@@ -332,16 +341,28 @@ test('a run start adds the launch when the app is gone, in the run’s own steps
   d.workflows = [workflow];
   // The plan as it was saved while the app was open: no launch, because planning
   // probed the desk and found Notepad running.
+  const saved = JSON.parse(JSON.stringify(workflow.steps));
   const steps = workflow.steps.map((step) => ({ ...step, status: 'pending', attempts: 0, evidenceIds: [] }));
 
+  // The run start asks its own question instead of launching anything: the launch
+  // is inserted into this run's steps, and the saved plan stays as it was saved.
   const gone = { log: [], steps: JSON.parse(JSON.stringify(steps)) };
-  const added = await engine.ensureRunLaunch(gone, { isAppRunning: async () => false });
+  const asked = [];
+  const added = await engine.ensureRunLaunch(gone, {
+    isAppRunning: async (hint) => {
+      asked.push(hint.label);
+      return false;
+    },
+  });
   assert.deepEqual(gone.steps.map((step) => step.type), ['launchApp', 'wait', 'focusWindow', 'type']);
   assert.equal(gone.steps[0].params.target, 'notepad.exe', 'the same launch planning would have written');
   assert.equal(gone.steps[2].params.process, 'Notepad', 'and the same process fallback on the focus step');
   assert.equal(gone.steps[0].status, 'pending', 'the inserted launch is an ordinary run step');
   assert.equal(added.index, 0);
+  assert.deepEqual(asked, ['Notepad'], 'the run start asked whether Notepad was running');
   assert.match(gone.log.at(-1).message, /“Notepad” was not running when the run started/);
+  assert.ok(gone.steps.every((step) => step.status !== 'passed'), 'the run start executed no step');
+  assert.deepEqual(workflow.steps, saved, 'the saved workflow stays as it was saved');
   assert.deepEqual(steps.map((step) => step.type), ['focusWindow', 'type'], 'the plan it came from is untouched');
 
   const running = { log: [], steps: JSON.parse(JSON.stringify(steps)) };
@@ -365,22 +386,30 @@ test('a run start adds the launch when the app is gone, in the run’s own steps
   assert.deepEqual(unreadable.steps.map((step) => step.type), ['launchApp', 'wait', 'focusWindow', 'type']);
 });
 
-test('planning and createRun insert the same launch from one rule', async () => {
+test('planning and a run start insert the same launch from one rule', async () => {
   const steps = [
     { id: 'stp_note', type: 'note', name: 'Record intent', params: { text: 'open notepad' }, timeoutMs: 10000 },
     { id: 'stp_focus', type: 'focusWindow', name: 'Focus Notepad', params: { title: 'Notepad' }, timeoutMs: 10000 },
   ];
   const before = JSON.parse(JSON.stringify(steps));
-  const shape = (list) => list.map((step) => ({ type: step.type, name: step.name, params: step.params }));
+  // The envelope differs by design (a plan step is normalized, a run step gets
+  // a run id); the launch, its wait and the target are the same rule's output.
+  const summary = (list) => list.map((step) => `${step.type}:${step.name}`);
 
   const planned = await planner.ensurePlanLaunch(steps, { isAppRunning: async () => false });
-  const repaired = recovery.ensureLeadingFocusLaunch(steps);
-  assert.deepEqual(shape(planned), shape(repaired), 'a plan-time launch and a createRun repair are the same steps in the same place');
+  const startedRun = { log: [], steps: JSON.parse(JSON.stringify(steps)) };
+  const started = await engine.ensureRunLaunch(startedRun, { isAppRunning: async () => false });
+  assert.deepEqual(summary(startedRun.steps), summary(planned), 'a plan-time launch and a run-start launch are the same steps in the same place');
+  assert.equal(startedRun.steps[1].params.target, planned[1].params.target);
+  assert.equal(startedRun.steps[2].params.ms, planned[2].params.ms);
+  assert.equal(startedRun.steps[3].params.process, planned[3].params.process);
+  assert.equal(started.index, 1, 'both insert the launch before the first app step');
   assert.deepEqual(steps, before, 'neither helper mutates the plan it was handed');
 
   const running = await planner.ensurePlanLaunch(steps, { isAppRunning: async () => true });
-  assert.deepEqual(shape(running), shape(before), 'planning alone can skip the launch, because it looked at the desk');
-  assert.deepEqual(shape(recovery.ensureLeadingFocusLaunch(planned)), shape(planned), 'a repaired plan is not repaired twice');
+  assert.deepEqual(summary(running), summary(before), 'planning alone can skip the launch, because it looked at the desk');
+  const alreadyStarted = await engine.ensureRunLaunch({ log: [], steps: JSON.parse(JSON.stringify(planned)) }, { isAppRunning: async () => false });
+  assert.equal(alreadyStarted, null, 'a plan that already launches is not launched twice');
 });
 
 test('the run itself asks the launch question before it starts', () => {

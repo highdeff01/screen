@@ -326,10 +326,16 @@ $expectedHandle = [int64]${expectedHandle}
 # An inherited handle is the exact window this run opened; a title match alone
 # would accept another document of the same app.
 $handleOk = if ($expectedHandle -gt 0) { $fg.ToInt64() -eq $expectedHandle } else { $true }
-# A handle is authoritative: typing into an untitled document renames it, and
-# the title check would then refuse the very window that received the text.
-$titleOk = if ($expected -and $expectedHandle -le 0) { ($fgProcess -like ('*' + $expected + '*')) -or ($fgTitle -like ('*' + $expected + '*')) } else { $true }
-$guardMatch = $handleOk -and $titleOk
+# A handle is authoritative while it names a live window: typing into an untitled
+# document renames it, and a title check alone would then refuse the very window
+# that received the text. But a packaged app (Windows 11 Notepad) recreates its
+# window, so a handle a launch reported goes stale and would keep refusing the
+# app's own window. When the handle no longer matches, the title and process
+# decide instead.
+$titleOk = if ($expected) { ($fgProcess -like ('*' + $expected + '*')) -or ($fgTitle -like ('*' + $expected + '*')) } else { $false }
+if ($expectedHandle -gt 0 -and $expected) { $guardMatch = $handleOk -or $titleOk }
+elseif ($expectedHandle -gt 0) { $guardMatch = $handleOk }
+else { $guardMatch = $titleOk }
 if (-not $guardMatch) {
   $actual = if ($fgProcess -or $fgTitle) { $fgProcess + ' :: ' + $fgTitle } else { '(unknown)' }
   $wanted = if ($expected) { 'process or window "' + $expected + '"' } else { 'the window this run opened' }
@@ -952,6 +958,11 @@ Write-Output ('sent ${repeat}x ' + ${psQuote(shortcuts.join(', '))})`;
       const launchArgs = Array.isArray(p.args) ? p.args : p.args ? [p.args] : [];
       const argList = launchArgs.map((arg) => psQuote(arg)).join(', ');
       const argSuffix = launchArgs.length ? ` -ArgumentList @(${argList})` : '';
+      // The shell fallback below passes the same target and arguments as a
+      // command line, because an App Execution Alias is opened by the shell.
+      const shellLine = launchArgs.length
+        ? `$shellArgs = @(${argList})\n$shellLine = 'start "" "' + $target + '" ' + (($shellArgs | ForEach-Object { '"' + $_ + '"' }) -join ' ')`
+        : `$shellLine = 'start "" "' + $target + '"'`;
       // Everything below has to finish inside the step's timeout: PowerShell
       // start-up, a Get-StartApps lookup, Start-Process and the fronting poll.
       // A fixed 8 second poll overran a 15 second budget when the lookup was
@@ -1004,12 +1015,18 @@ function Show-SightlineFront($processLeaf, $preferPid) {
   $budget = [Math]::Max(0, [Math]::Min(8000, $left))
   $deadline = (Get-Date).AddMilliseconds($budget)
   $front = $null
+  # A packaged app's alias process (Windows 11 Notepad) often never owns the
+  # window: the tab hangs on another process. Give its Id a short look, then
+  # search by name with the rest of the budget instead of spending all of it on
+  # a process that will never show a window.
+  $pidDeadline = (Get-Date).AddMilliseconds([Math]::Min(1500, $budget))
   # Check once even with no budget left: the window may already be there, and
   # the front line is the evidence the following steps rely on.
   while ($true) {
     if ($preferPid) {
       $own = @(Get-Process -Id $preferPid -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
       if ($own.Count) { $front = $own[0]; break }
+      if ((Get-Date) -ge $pidDeadline) { break }
     } else {
       $hits = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -like ('*' + $processLeaf + '*') })
       $front = $hits | Where-Object { $_.MainWindowTitle -notmatch $setupPattern } | Sort-Object Id -Descending | Select-Object -First 1
@@ -1047,6 +1064,22 @@ if (-not $isPath -and ${launchArgs.length} -eq 0 -and $reuseExisting -eq 1) {
     Write-Output ('focused existing ' + $existing.ProcessName + ' :: ' + $existing.MainWindowTitle + ' [hwnd=' + $existing.MainWindowHandle.ToInt64() + ']')
     exit 0
   }
+}
+# A packaged app (Windows 11 Notepad) is opened through an executable alias the
+# shell understands. Trying the exe before the Start Menu scans keeps the launch
+# inside its budget; those scans stay for display names like “Google Chrome”.
+if ($target -match '(?i)\.exe$' -and $target -notmatch '[\\/]') {
+  $launched = $null
+  try { $launched = Start-Process -FilePath $target${argSuffix} -PassThru } catch { $launchError = $_.Exception.Message }
+  if (-not $launched) {
+    ${shellLine}
+    & cmd.exe /d /s /c $shellLine | Out-Null
+  }
+  $preferPid = 0
+  if ($launched) { $preferPid = $launched.Id }
+  Show-SightlineFront $frontLeaf $preferPid
+  Write-Output ('launched ' + $target)
+  exit 0
 }
 ${catalogueBlock}
 $windowMatch = if (-not $isPath -and $target -match '\\s') {
@@ -1094,7 +1127,19 @@ try {
   $launched = Start-Process -FilePath $target${argSuffix} -PassThru
   Show-SightlineFront $frontLeaf $launched.Id
 } catch {
-  throw ('Cannot launch "' + $target + '": it is not an executable, path or installed app. For a window title, use focusWindow. ' + $_.Exception.Message)
+  # Windows 11's Notepad is an App Execution Alias under WindowsApps: the alias
+  # opens, but Start-Process cannot read the process it would create and reports
+  # "cannot find all the information required". Hand the same target to the
+  # shell, then look for the window exactly as a normal launch would.
+  $launchError = $_.Exception.Message
+  ${shellLine}
+  & cmd.exe /d /s /c $shellLine | Out-Null
+  Show-SightlineFront $frontLeaf $null
+  $appeared = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -like ('*' + $frontLeaf + '*') })
+  if ($appeared.Count) { Write-Output ('opened through the shell: ' + $launchError) }
+  if (-not $appeared.Count) {
+    throw ('Cannot launch "' + $target + '": it is not an executable, path or installed app. For a window title, use focusWindow. ' + $launchError)
+  }
 }
 Write-Output ('launched ' + $target)`;
     }
@@ -2273,9 +2318,20 @@ if ($parts.Count -eq 0) {
   $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsControlElementProperty, $true)
   foreach ($el in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
     $name = [string]$el.Current.Name
-    if (-not $name) { continue }
-    $parts.Add($name)
-    $total += $name.Length
+    if ($name) {
+      $parts.Add($name)
+      $total += $name.Length
+    }
+    # A dialog's text field carries what was typed in its value, not its name.
+    # Reading the value is how typing into a Save/Open box is proven at all.
+    try {
+      $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+      $value = [string]$vp.Current.Value
+      if ($value -and $value -ne $name) {
+        $parts.Add($value)
+        $total += $value.Length
+      }
+    } catch { }
     if ($total -ge ${maxChars}) { break }
   }
 }

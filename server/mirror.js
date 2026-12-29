@@ -350,40 +350,7 @@ export function detectPopup(profiles = []) {
 /* -------------------------------------------------------------------- OCR */
 
 function ocrScript() {
-  return `param([string]$Path)
-$ErrorActionPreference = 'Stop'
-$Path = ($Path -replace '/', '\\')
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-[Windows.Storage.StorageFile, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
-[Windows.Storage.Streams.IRandomAccessStream, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
-[Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
-[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
-  $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1'
-})[0]
-function Await($op, $type) {
-  $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
-  $task.Wait(20000) | Out-Null
-  $task.Result
-}
-$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-if (-not $engine) { Write-Output '{"ok":false,"error":"No OCR language is installed for this user."}'; exit 0 }
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bitmap = Await ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied)) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-$lines = @()
-foreach ($line in $result.Lines) {
-  $words = @()
-  foreach ($w in $line.Words) {
-    $words += [pscustomobject]@{ text = ($w.Text -replace '\p{Cc}', ' '); x = [math]::Round($w.BoundingRect.X); y = [math]::Round($w.BoundingRect.Y); w = [math]::Round($w.BoundingRect.Width); h = [math]::Round($w.BoundingRect.Height) }
-  }
-  $lines += [pscustomobject]@{ text = ($line.Text -replace '\p{Cc}', ' '); words = $words }
-}
-[pscustomobject]@{ ok = $true; width = $decoder.PixelWidth; height = $decoder.PixelHeight; lang = $engine.RecognizerLanguage.LanguageTag; lines = $lines } | ConvertTo-Json -Depth 5 -Compress -ErrorAction Stop
-`;
+  return "param([string]$Path)\n# Read one screenshot and report what is written on it, as JSON:\n#   { ok, width, height, lang, lines: [{ text, x, y, w, h, words: [...] }] }\n#\n# Every WinRT call here is awaited with GetAwaiter().GetResult(). Calling\n# Task.Wait() instead deadlocks against the WinRT operation's own thread: it\n# threw \"Exception calling Wait ... One or more errors occurred\" and failed the\n# whole read, which is why every frame came back with no text at all.\n$ErrorActionPreference = 'Stop'\n$Path = ([System.IO.Path]::GetFullPath(($Path -replace '/', '\\')))\n# An absolute path with forward slashes: WinRT resolves a relative path against\n# the process folder and fails with UNABLE_TO_MASK_PATH.\nAdd-Type -AssemblyName System.Runtime.WindowsRuntime\n[Windows.Storage.StorageFile, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null\n[Windows.Storage.Streams.IRandomAccessStream, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null\n[Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null\n[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null\n\n$methods = [System.WindowsRuntimeSystemExtensions].GetMethods()\n$asTask = @($methods | Where-Object {\n  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and\n  $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'\n})\nif ($asTask.Count -eq 0) { throw 'AsTask was not found on this runtime.' }\n\nfunction Await($op, $type) {\n  $task = $asTask[0].MakeGenericMethod($type).Invoke($null, @($op))\n  $task.GetAwaiter().GetResult()\n}\n\ntry {\n  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n  if (-not $engine) {\n    [pscustomobject]@{ ok = $false; error = 'No OCR language is installed for this user.' } | ConvertTo-Json -Compress\n    exit 0\n  }\n  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])\n  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n  $bitmap = Await ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied)) ([Windows.Graphics.Imaging.SoftwareBitmap])\n  $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])\n\n  $all = @()\n  foreach ($line in $result.Lines) {\n    foreach ($w in $line.Words) {\n      $all += [pscustomobject]@{\n        text = ($w.Text -replace '[\\x00-\\x1f\\x7f]', ' ')\n        x = [int][math]::Round($w.BoundingRect.X)\n        y = [int][math]::Round($w.BoundingRect.Y)\n        w = [int][math]::Round($w.BoundingRect.Width)\n        h = [int][math]::Round($w.BoundingRect.Height)\n      }\n    }\n  }\n\n  # Words on the same row, left to right, become one line. Rows are matched on\n  # the middle of the word with a tolerance that scales with the picture, so a\n  # frame with text on it never reports nothing.\n  $tolerance = [math]::Max(8, [int]($decoder.PixelHeight * 0.012))\n  $rows = New-Object System.Collections.ArrayList\n  foreach ($word in ($all | Sort-Object y)) {\n    $centre = $word.y + ($word.h / 2)\n    $found = $null\n    foreach ($row in $rows) {\n      if ([math]::Abs($row.centre - $centre) -le $tolerance) { $found = $row; break }\n    }\n    if ($found) {\n      [void]$found.words.Add($word)\n      $found.centre = ($found.centre * ($found.words.Count - 1) + $centre) / $found.words.Count\n    } else {\n      $row = [pscustomobject]@{ centre = $centre; words = (New-Object System.Collections.ArrayList) }\n      [void]$row.words.Add($word)\n      [void]$rows.Add($row)\n    }\n  }\n  $lines = @()\n  foreach ($row in $rows) {\n    $sorted = @($row.words | Sort-Object x)\n    $text = (($sorted | ForEach-Object { $_.text }) -join ' ') -replace '\\s+', ' '\n    $x = ($sorted | Measure-Object -Property x -Minimum).Minimum\n    $y = ($sorted | Measure-Object -Property y -Minimum).Minimum\n    $right = ($sorted | ForEach-Object { $_.x + $_.w } | Measure-Object -Maximum).Maximum\n    $bottom = ($sorted | ForEach-Object { $_.y + $_.h } | Measure-Object -Maximum).Maximum\n    $lines += [pscustomobject]@{\n      text = $text.Trim()\n      x = [int]$x\n      y = [int]$y\n      w = [int]($right - $x)\n      h = [int]($bottom - $y)\n      words = $sorted\n    }\n  }\n\n  [pscustomobject]@{\n    ok = $true\n    width = $decoder.PixelWidth\n    height = $decoder.PixelHeight\n    lang = $engine.RecognizerLanguage.LanguageTag\n    lines = @($lines | Where-Object { $_.text })\n    words = @($all)\n  } | ConvertTo-Json -Depth 6 -Compress -ErrorAction Stop\n} catch {\n  [pscustomobject]@{ ok = $false; error = ($_.Exception.Message -replace '[\\x00-\\x1f\\x7f]', ' ') } | ConvertTo-Json -Compress\n}\n"
 }
 
 /** JSON.parse, but tolerant of a raw control character inside a string.
@@ -459,15 +426,19 @@ export function ocrImage(file) {
     });
     child.on('error', (error) => done({ ok: false, width: 0, height: 0, lines: [], words: [], error: error.message }));
     child.on('close', () => {
-      const text = out.trim();
-      if (!text) {
+      const raw = out.trim();
+      if (!raw) {
         return done({ ok: false, width: 0, height: 0, lines: [], words: [], error: str(err || 'OCR returned nothing.', 300) });
       }
       try {
-        const parsed = parseOcrJson(text);
+        const parsed = parseOcrJson(raw);
         if (!parsed.ok) return done({ ok: false, width: 0, height: 0, lines: [], words: [], error: str(parsed.error || 'OCR failed.', 300) });
         const lines = (parsed.lines || []).map((line) => ({
           text: line.text,
+          x: Number(line.x) || 0,
+          y: Number(line.y) || 0,
+          w: Number(line.w) || 0,
+          h: Number(line.h) || 0,
           words: line.words || [],
         }));
         const flat = [];
@@ -485,14 +456,14 @@ export function ocrImage(file) {
 // Every control character inside a JSON string becomes its escape sequence,
 // and the string structure is left alone. A raw \u0007 or \u001b in a
 // recognised line used to fail the whole frame with "Bad control character in
-// string literal"; escaping it first keeps the frame readable.
-function escapeControlChars(text) {
+// string literal"; escaping it first keeps the read.
+export function escapeControlChars(text) {
   let out = '';
   let inString = false;
   let escaped = false;
-  for (const char of String(text || '')) {
-    const code = char.charCodeAt(0);
+  for (const char of String(text ?? '')) {
     if (inString) {
+      const code = char.codePointAt(0);
       if (code < 0x20 || code === 0x7f) {
         // A raw control immediately after a backslash is still invalid JSON.
         // Preserve that backslash as text, then encode the control itself.
@@ -502,27 +473,24 @@ function escapeControlChars(text) {
         continue;
       }
       if (escaped) {
-        escaped = false;
         out += char;
+        escaped = false;
         continue;
       }
       if (char === '\\') {
-        escaped = true;
         out += char;
+        escaped = true;
         continue;
       }
       if (char === '"') {
-        inString = false;
         out += char;
+        inString = false;
         continue;
       }
       out += char;
       continue;
     }
     if (char === '"') inString = true;
-    // Whitespace between tokens is fine; any other control character out here
-    // came from a broken write and would only stop the parse.
-    if (code < 0x20 && char !== '\n' && char !== '\r' && char !== '\t') continue;
     out += char;
   }
   return out;

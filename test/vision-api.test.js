@@ -9,14 +9,34 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
-import { registerVisionRoutes, __visionCaches, __sessionControllerWiring } from '../server/vision-api.js';
-import { createVisionController } from '../server/vision-control.js';
-import { vision } from '../server/vision-engine.js';
-import { visionSessions, SESSION_DIR, IDLE_MS } from '../server/vision-sessions.js';
-import { visionBus } from '../server/vision-bus.js';
-import { DATA } from '../server/store.js';
+import test, { after } from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+// A store of its own: the session directories these tests open and remove used
+// to live in the project's data/, the same folder the console serving this
+// machine writes its own vision frames to. On Windows that raced the console's
+// handles (EPERM), so the suite was only reliable one vision test at a time.
+const root = process.cwd();
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-api-test-'));
+process.chdir(tempRoot);
+const load = (name) => import(pathToFileURL(path.join(root, name)).href);
+const { registerVisionRoutes, __visionCaches, __sessionControllerWiring } = await load('server/vision-api.js');
+const { createVisionController } = await load('server/vision-control.js');
+const { vision } = await load('server/vision-engine.js');
+const { visionSessions, SESSION_DIR, IDLE_MS } = await load('server/vision-sessions.js');
+const { visionBus } = await load('server/vision-bus.js');
+const { DATA, flush } = await load('server/store.js');
+
+after(() => {
+  try {
+    flush();
+  } finally {
+    process.chdir(root);
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
 
 const routes = [];
 let body = {};
