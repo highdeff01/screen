@@ -1611,7 +1611,7 @@ foreach ($e in $all) {
   } catch { }
 }
 if (-not $best) { Write-Output '{"found":false,"reason":"element not present"}'; exit 0 }
-if (${invoke ? '$true' : '$false'}) {
+if (${invoke ? '$true' : '$false'} -and $best.controlType -match 'Button|MenuItem') {
   try {
     $pattern = $bestElement.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
     $pattern.Invoke()

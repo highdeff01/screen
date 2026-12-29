@@ -60,6 +60,55 @@ test('run summaries retain why requested live control fell back', () => {
   assert.equal(engine.summary(run).liveFallback, 'No X11 display.');
 });
 
+test('a failed required clipboard read cannot be repaired around or reach later saves', async () => {
+  const d = resetDb();
+  let saveAttempts = 0;
+  const workflow = {
+    id: 'wf_engine_required_clipboard',
+    name: 'Required clipboard read',
+    description: 'Save only a verified fresh clipboard value.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'continue', maxRetries: 0 },
+    steps: [
+      {
+        id: 'stp_required_read',
+        type: 'clipboard',
+        name: 'Read verified clipboard value',
+        params: { action: 'read', outputVar: 'freshValue', minChars: 20, expectText: 'Fresh reply:', foreground: 'Kiro', stopRunOnFailure: true },
+      },
+      {
+        id: 'stp_save_value',
+        type: 'writeTextFile',
+        name: 'Save verified clipboard value',
+        params: { path: 'diamond.txt', textVar: 'freshValue', location: 'desktop' },
+      },
+    ],
+  };
+  d.workflows = [workflow];
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    repair: true,
+    aiReplan: false,
+    probe: {
+      executeStep: async (step) => {
+        if (step.type === 'clipboard') throw new Error('Clipboard did not contain a fresh reply.');
+        if (step.type === 'writeTextFile') saveAttempts += 1;
+        return { output: 'done', evidence: [] };
+      },
+      captureScreenSignature: async () => ({ at: new Date().toISOString(), cells: [] }),
+      readFocusedElement: async () => ({ found: false }),
+      findUiElement: async () => ({ found: false }),
+      inspectWindowState: async ({ title } = {}) => ({ state: 'foreground', foreground: { title: title || '' } }),
+    },
+  });
+  const finished = await settle(run.id);
+  assert.notEqual(finished.status, 'passed');
+  assert.equal(finished.steps[0].status, 'failed');
+  assert.equal(finished.steps[0].repairStartedAt, undefined, 'automatic repair cannot replace a required read');
+  assert.equal(finished.steps[1].status, 'skipped');
+  assert.equal(saveAttempts, 0);
+});
+
 test('an unguarded type step with no window named is skipped, never typed anywhere', async () => {
   const d = resetDb();
   const workflow = {
