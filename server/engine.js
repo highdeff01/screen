@@ -4225,6 +4225,21 @@ async function executeRun(runId) {
       }
       recordRunStepGoalCheck(run, workflow, step);
 
+      // Data gates such as a fresh clipboard read can mark later output as
+      // untrustworthy. Do not let autonomous repair or keep-running save an
+      // old variable after one of these steps fails.
+      if (step.params?.stopRunOnFailure === true) {
+        for (const rest of run.steps.slice(run.steps.indexOf(step) + 1)) {
+          if (rest.status !== 'pending') continue;
+          rest.status = 'skipped';
+          rest.output = `Skipped because required step “${step.name}” failed.`;
+          recordLedger(run, rest);
+        }
+        pushLog(run, 'error', `Run stopped because required step “${step.name}” failed.`, step.id);
+        persist();
+        break;
+      }
+
       // When the step itself cannot be repaired, replace the whole remainder
       // from the current screen. Action steps become superseded (the goal may
       // still be reached), but failed verification stays failed so a pass is

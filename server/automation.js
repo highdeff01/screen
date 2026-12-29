@@ -1524,7 +1524,7 @@ $best | ConvertTo-Json -Compress`;
   };
 }
 
-export async function findUiElement({ window = '', name = '', controlType = '', preferLast = false, preferRight = false } = {}) {
+export async function findUiElement({ window = '', name = '', controlType = '', preferLast = false, preferRight = false, invoke = false } = {}) {
   const needle = str(name).trim();
   if (!needle) throw new Error('An element name is required.');
   const windowNeedle = str(window).trim();
@@ -1551,6 +1551,7 @@ $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.
     $best = $null
     $bestScore = -1
     $bestX = -1
+    $bestElement = $null
 $needle = ${psQuote(needle)}
 $needleLower = $needle.ToLowerInvariant()
 $tokens = @($needleLower -split '[^a-z0-9]+' | Where-Object { $_.Length -gt 1 })
@@ -1561,20 +1562,27 @@ foreach ($e in $all) {
   try {
     $ct = [string]$e.Current.ControlType.ProgrammaticName
     $n = [string]$e.Current.Name
-    if (-not $n -or $n.Length -gt 240) { continue }
+    $help = ''
+    try { $help = [string]$e.Current.HelpText } catch { }
+    if ((-not $n -or $n.Length -gt 240) -and (-not $help -or $help.Length -gt 240)) { continue }
     ${typeCheck}
     if ($e.Current.IsOffscreen) { continue }
     $r = $e.Current.BoundingRectangle
     if ($r.Width -le 0 -or $r.Height -le 0) { continue }
-    $nl = $n.ToLowerInvariant()
     $score = 0
-    if ($nl -eq $needleLower) { $score = 120 }
-    elseif ($nl.StartsWith($needleLower)) { $score = 100 }
-    elseif ($nl.Contains($needleLower)) { $score = 80 }
-    elseif ($tokens.Count -gt 0) {
-      $matched = @($tokens | Where-Object { $nl.Contains($_) }).Count
-      if ($matched -eq $tokens.Count) { $score = 60 }
-      elseif ($matched -gt 0) { $score = 20 + (10 * $matched) }
+    foreach ($candidate in @($n, $help)) {
+      if (-not $candidate) { continue }
+      $nl = $candidate.ToLowerInvariant()
+      $candidateScore = 0
+      if ($nl -eq $needleLower) { $candidateScore = 120 }
+      elseif ($nl.StartsWith($needleLower)) { $candidateScore = 100 }
+      elseif ($nl.Contains($needleLower)) { $candidateScore = 80 }
+      elseif ($tokens.Count -gt 0) {
+        $matched = @($tokens | Where-Object { $nl.Contains($_) }).Count
+        if ($matched -eq $tokens.Count) { $candidateScore = 60 }
+        elseif ($matched -gt 0) { $candidateScore = 20 + (10 * $matched) }
+      }
+      if ($candidateScore -gt $score) { $score = $candidateScore }
     }
     if ($score -le 0) { continue }
     if ($ct -match 'Button') { $score += 4 }
@@ -1590,6 +1598,7 @@ foreach ($e in $all) {
       found = $true
       title = [string]$target.MainWindowTitle
       name = $n
+      helpText = $help
       controlType = $ct
       x = [math]::Round($r.X + ($r.Width / 2))
       y = [math]::Round($r.Y + ($r.Height / 2))
@@ -1598,9 +1607,20 @@ foreach ($e in $all) {
       scale = [math]::Round($dpi / 96.0, 2)
       score = $score
     }
+    $bestElement = $e
   } catch { }
 }
 if (-not $best) { Write-Output '{"found":false,"reason":"element not present"}'; exit 0 }
+if (${invoke ? '$true' : '$false'}) {
+  try {
+    $pattern = $bestElement.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $pattern.Invoke()
+    $best | Add-Member -NotePropertyName invoked -NotePropertyValue $true -Force
+  } catch {
+    $best | Add-Member -NotePropertyName invoked -NotePropertyValue $false -Force
+    $best | Add-Member -NotePropertyName invokeError -NotePropertyValue $_.Exception.Message -Force
+  }
+}
 $best | ConvertTo-Json -Compress`;
   const res = await runPowerShell(script, 20000);
   if (!res.ok) throw new Error(res.stderr || res.stdout || 'Could not inspect UI elements.');
@@ -1616,6 +1636,7 @@ $best | ConvertTo-Json -Compress`;
     found: true,
     title: str(parsed.title),
     name: str(parsed.name, needle),
+    helpText: str(parsed.helpText),
     controlType: str(parsed.controlType),
     x: Number(parsed.x) || 0,
     y: Number(parsed.y) || 0,
@@ -1623,6 +1644,7 @@ $best | ConvertTo-Json -Compress`;
     height: Number(parsed.height) || 0,
     scale: Number(parsed.scale) || 1,
     score: Number(parsed.score) || 0,
+    invoked: parsed.invoked === true,
   };
 }
 
@@ -4760,6 +4782,9 @@ try {
       return { output: `Wrote ${String(text).length} characters to the clipboard.`, evidence: [] };
     }
     if (action === 'read') {
+      // A failed read must not leave a previous run's value available to a
+      // later save step. Treat outputVar as this read's result, not a cache.
+      if (ctx.run?.variables) delete ctx.run.variables[outputVar];
       // Some apps (notably Electron/VS Code derivatives) acknowledge a copy
       // click before the clipboard actually changes. Poll briefly instead of
       // failing on the first empty read.
@@ -4767,7 +4792,7 @@ try {
       const retryMs = Math.max(100, Math.min(3000, num(p.retryMs, 400)));
       let text = '';
       for (let attempt = 1; attempt <= attempts; attempt++) {
-        text = remember(await readClipboardText());
+        text = await readClipboardText();
         if (text.length >= minChars) break;
         if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, retryMs));
       }
@@ -4779,6 +4804,7 @@ try {
           `Clipboard has ${text.length} characters but not the expected text “${expectedText.slice(0, 120)}”: “${text.slice(0, 120).replace(/\s+/g, ' ')}”`
         );
       }
+      remember(text);
       return { output: `Read ${text.length} characters from the clipboard: ${text.slice(0, 180).replace(/\s+/g, ' ')}`, evidence: [] };
     }
     if (action === 'clear') {
@@ -5716,7 +5742,8 @@ try {
     await executeStep({ type: 'focusWindow', name: 'Focus target window', params: { title }, timeoutMs: 15000 }, ctx);
 
     const labels = elementLabels(requested);
-    const controlTypes = [...new Set([str(p.controlType).trim(), ''])];
+    const requestedType = str(p.controlType).trim();
+    const controlTypes = requestedType ? [requestedType] : [''];
     let el = { found: false, reason: 'not searched' };
     let matchedLabel = '';
     let matchedType = '';
@@ -5781,6 +5808,30 @@ try {
       const x = Math.round(el.x);
       const y = Math.round(el.y);
       el.name = el.name || matchedLabel;
+      // Invoke accessible buttons directly when they expose InvokePattern.
+      // This works for webview controls whose UI Automation hit target is not
+      // the visible button center (for example Kiro's Copy message button).
+      if (/Button|MenuItem/i.test(el.controlType || '')) {
+        try {
+          const invoked = await findUiElement({
+            window: title,
+            name: matchedLabel || requested,
+            controlType: matchedType || requestedType,
+            preferLast: p.preferLast === true,
+            preferRight: p.preferRight === true,
+            invoke: true,
+          });
+          if (invoked.found && invoked.invoked) {
+            return {
+              output: `Clicked “${el.name || requested}” via UI Automation InvokePattern.`,
+              clickPoint: { x, y, method: 'UI Automation InvokePattern', name: String(el.name || requested).slice(0, 80), window: title },
+              evidence: [],
+            };
+          }
+        } catch {
+          // A control without a working InvokePattern falls back to its point.
+        }
+      }
       return clickFound(
         x,
         y,
