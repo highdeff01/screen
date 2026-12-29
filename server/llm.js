@@ -4,6 +4,7 @@ import { DATA, HISTORY_FILE, db, persist, recordUsage, ROOT, uid, now, writeFile
 import { buildChatContext, estimateTokens, extractiveSummary } from './context.js';
 import { ensureGateway } from './gateway.js';
 import { DEFAULT_LOCAL_VISION_MODEL, localChat } from './local-model.js';
+import { fastChatApiSettings, resolveFastChatModel } from './fast-chat-lan.js';
 
 const LEGACY_HISTORY = path.join(ROOT, 'conversation_history.txt');
 let cachedHistory = null;
@@ -83,6 +84,11 @@ function useOpenAi(settings) {
   return settings.apiStyle === 'openai' || /\/v1\//.test(String(settings.chatPath || ''));
 }
 
+function directApiKey(settings = {}) {
+  const name = String(settings.apiKeyEnv || settings.gatewayKeyEnv || '').trim();
+  return /^[a-z_][a-z0-9_]{0,127}$/i.test(name) ? String(process.env[name] || '').trim() : '';
+}
+
 /** A chat endpoint is local only when it points directly at a loopback host. */
 export function localModelEndpoint(settings = {}) {
   if (settings.gatewayEnabled) return false;
@@ -98,9 +104,10 @@ export function localModelEndpoint(settings = {}) {
 
 /** Validate a bounded image before it can leave the console in a model request. */
 export function validateChatImage(image, settings = {}) {
-  const usesLocalOllamaVision = settings.visionModelSource === 'local-ollama';
-  if (!usesLocalOllamaVision && !localModelEndpoint(settings)) {
-    return { ok: false, error: 'Images need a direct local vision model with the gateway disabled.' };
+  const source = settings.visionModelSource || 'configured';
+  const usesDedicatedVisionRoute = ['local-ollama', 'fast-chat-lan', 'cloud'].includes(source);
+  if (!usesDedicatedVisionRoute && !localModelEndpoint(settings)) {
+    return { ok: false, error: 'Choose Local Ollama, Fast Chat LAN, Cloud/API, or a direct local vision endpoint for images.' };
   }
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(String(image || ''));
   if (!match) return { ok: false, error: 'Choose a valid PNG, JPEG or WebP image.' };
@@ -224,12 +231,34 @@ export async function chat(messages, options = {}) {
       model: settings.localVisionModelName || DEFAULT_LOCAL_VISION_MODEL,
     });
   }
+  // Fast Chat LAN runs its dedicated OpenAI-compatible vision server on port
+  // 11437. It is a separate route from the text runner on 11435, and never
+  // falls back to the configured cloud endpoint when it is unavailable.
+  if (options.images?.length && settings.visionModelSource === 'fast-chat-lan') {
+    try {
+      const endpoint = settings.fastChatVisionEndpoint;
+      const selected = await resolveFastChatModel(endpoint, settings.fastChatVisionModelName || '');
+      const routeSettings = {
+        ...settings,
+        ...fastChatApiSettings(endpoint, selected.model),
+        model: selected.model,
+        visionModelSource: 'configured',
+        localModelEnabled: false,
+        apiKeyEnv: '',
+        gatewayKeyEnv: '',
+      };
+      return await chat(messages, { ...options, settings: routeSettings, model: selected.model });
+    } catch (error) {
+      return { ok: false, error: `Fast Chat LAN vision unavailable: ${error.message}`, model: settings.fastChatVisionModelName || '' };
+    }
+  }
   const model = options.model || settings.model;
   const timeoutMs = options.timeoutMs || 120000;
   // When a local model is installed it is the fallback for every call, so a
   // remote endpoint that is not answering must not hold the turn: its own
   // timeout is capped, and the local model answers the rest.
-  const remoteTimeoutMs = options.remoteTimeoutMs || Math.min(timeoutMs, 20000);
+  const fastChatStallRescue = settings.localModelProvider === 'fast-chat-lan' && !options.images?.length && !options.onToken && !options.stream;
+  const remoteTimeoutMs = options.remoteTimeoutMs || Math.min(timeoutMs, fastChatStallRescue ? 6000 : 20000);
   // The local Respan Gateway fronts the console's own provider when it is
   // enabled; a gateway that cannot start falls back to the direct endpoint so
   // the assistant keeps working.
@@ -318,18 +347,22 @@ export async function chat(messages, options = {}) {
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), remoteTimeoutMs);
+    const apiKey = viaGateway || !openAi || localModelEndpoint(settings) ? '' : directApiKey(settings);
     const abortFromCaller = () => controller.abort(options.signal?.reason);
     if (options.signal?.aborted) abortFromCaller();
     else options.signal?.addEventListener('abort', abortFromCaller, { once: true });
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        },
         body: JSON.stringify(body),
         signal: controller.signal,
         // A screenshot is private desktop content. Never let an endpoint
         // redirect its upload to another host.
-        ...(options.images?.length ? { redirect: 'error' } : {}),
+        ...(options.images?.length || apiKey ? { redirect: 'error' } : {}),
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -385,7 +418,10 @@ export async function chat(messages, options = {}) {
   // Local backup: the configured endpoint could not answer, so a GGUF model on
   // this machine (llama.cpp) or a local Ollama takes the call instead. Its time
   // budget is the caller's: a stalled remote call must not eat the local turn.
-  if (db().settings.localModelEnabled !== false) {
+  if (
+    db().settings.localModelEnabled !== false &&
+    !(options.images?.length && ['local-ollama', 'fast-chat-lan'].includes(settings.visionModelSource))
+  ) {
     const local = await localChat(messages, { ...options, timeoutMs: options.localTimeoutMs || 300000 }).catch(() => null);
     if (options.signal?.aborted) {
       return { ok: false, error: String(options.signal.reason?.message || 'Request cancelled.').slice(0, 300), ms: Date.now() - started, model };
@@ -573,7 +609,12 @@ export async function listModels(force = false, { store = true, settings = db().
   try {
     const controller = new AbortController();
     timer = setTimeout(() => controller.abort(), 12000);
-    const res = await fetch(url, { signal: controller.signal });
+    const key = openAi && !localModelEndpoint(settings) ? directApiKey(settings) : '';
+    const res = await fetch(url, {
+      signal: controller.signal,
+      redirect: 'error',
+      ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}),
+    });
     if (!res.ok) return { ok: false, error: `Models route returned ${res.status}`, url };
     const data = await res.json();
     const models = (openAi ? data.data || [] : data.models || [])
@@ -621,8 +662,8 @@ export async function health() {
     model: settings.model,
     modelPresent: res.models.some((m) => m.name === settings.model),
     local: localModelEndpoint(settings),
-    vision: settings.visionModelSource === 'local-ollama' || Boolean(selected?.capabilities?.includes('vision')),
-    visionSource: settings.visionModelSource === 'local-ollama' ? 'local-ollama' : 'configured',
+    vision: ['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource) || Boolean(selected?.capabilities?.includes('vision')),
+    visionSource: ['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource) ? settings.visionModelSource : 'configured',
     models: res.models.length,
     url: res.url,
     ms: Date.now() - started,

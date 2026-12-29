@@ -106,7 +106,7 @@ async function inspectScreenshot(workflow, audit) {
   const target = visualFor(audit);
   if (!target) return { visual: null, note: 'No screenshot was available for visual inspection.' };
   if (target.unavailable) return { visual: null, note: target.unavailable };
-  if (db().settings.visionModelSource !== 'local-ollama') {
+  if (!['local-ollama', 'fast-chat-lan', 'cloud'].includes(db().settings.visionModelSource)) {
     const models = await listModels();
     const info = models.ok ? models.models.find((model) => model.name === db().settings.model) : null;
     if (!info || !info.capabilities?.includes('vision')) {

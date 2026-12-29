@@ -10,6 +10,8 @@ process.chdir(tempRoot);
 
 const store = await import('../server/store.js');
 const local = await import('../server/local-model.js');
+const llm = await import('../server/llm.js');
+const fastChat = await import('../server/fast-chat-lan.js');
 
 test('the catalog only offers GGUF files over https with a license', () => {
   assert.ok(local.MODEL_CATALOG.length >= 2);
@@ -92,6 +94,143 @@ test('the local chat answers through Ollama on the OpenAI route', async () => {
   assert.equal(seen[0].url, 'http://127.0.0.1:11434/v1/chat/completions');
   assert.equal(seen[0].body.model, 'qwen2.5:0.5b');
   assert.deepEqual(tokens, ['hello from the backup']);
+});
+
+test('Fast Chat LAN text backup discovers its model and calls the 11435 runner', async () => {
+  const settings = store.db().settings;
+  settings.localModelEnabled = true;
+  settings.localModelProvider = 'fast-chat-lan';
+  settings.fastChatTextEndpoint = fastChat.DEFAULT_FAST_CHAT_TEXT_ENDPOINT;
+  settings.fastChatTextModelName = '';
+  fastChat.clearFastChatModelCache();
+  const seen = [];
+  const result = await local.localChat(
+    [{ role: 'user', content: 'Answer fast.' }],
+    {},
+    { fetch: async (url, init) => {
+      seen.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
+      return url.endsWith('/models')
+        ? { ok: true, status: 200, json: async () => ({ data: [{ id: 'qwen3-fast' }] }) }
+        : { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Fast answer.' } }] }) };
+    } }
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.content, 'Fast answer.');
+  assert.equal(seen[0].url, 'http://127.0.0.1:11435/v1/models');
+  assert.equal(seen[1].url, 'http://127.0.0.1:11435/v1/chat/completions');
+  assert.equal(seen[1].body.model, 'qwen3-fast');
+  assert.equal(seen[1].body.chat_template_kwargs, undefined);
+  assert.equal(seen[1].init.redirect, 'error');
+});
+
+test('Fast Chat LAN vision uses the dedicated 11437 OpenAI image route', async () => {
+  const originalFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), init, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Two windows are visible.' } }] }) };
+  };
+  try {
+    const result = await llm.chat([{ role: 'user', content: 'Compare these screen details.' }], {
+      images: ['c2NyZWVuc2hvdA=='],
+      imageMime: 'image/png',
+      settings: {
+        visionModelSource: 'fast-chat-lan',
+        fastChatVisionEndpoint: fastChat.DEFAULT_FAST_CHAT_VISION_ENDPOINT,
+        fastChatVisionModelName: 'smolvlm-fast',
+        endpoint: 'https://cloud.example/v1/chat/completions',
+        baseUrl: 'https://cloud.example/v1',
+        chatPath: '/chat/completions',
+        apiStyle: 'openai',
+        gatewayEnabled: false,
+        localModelEnabled: false,
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.content, 'Two windows are visible.');
+    assert.equal(seen.length, 1, 'the configured cloud endpoint is not called');
+    assert.equal(seen[0].url, 'http://127.0.0.1:11437/v1/chat/completions');
+    assert.equal(seen[0].body.model, 'smolvlm-fast');
+    assert.equal(seen[0].body.messages[0].content[1].image_url.url, 'data:image/png;base64,c2NyZWVuc2hvdA==');
+    assert.equal(seen[0].init.redirect, 'error');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Fast Chat LAN vision failure does not send screenshot to the cloud endpoint', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEnabled = store.db().settings.localModelEnabled;
+  const seen = [];
+  store.db().settings.localModelEnabled = false;
+  globalThis.fetch = async (url) => {
+    seen.push(String(url));
+    throw new Error('runner offline');
+  };
+  try {
+    const result = await llm.chat([{ role: 'user', content: 'Read the screen.' }], {
+      images: ['c2NyZWVuc2hvdA=='],
+      settings: {
+        visionModelSource: 'fast-chat-lan',
+        fastChatVisionEndpoint: fastChat.DEFAULT_FAST_CHAT_VISION_ENDPOINT,
+        fastChatVisionModelName: 'smolvlm-fast',
+        endpoint: 'https://cloud.example/v1/chat/completions',
+        apiStyle: 'openai',
+        gatewayEnabled: false,
+        localModelEnabled: false,
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.deepEqual(seen, ['http://127.0.0.1:11437/v1/chat/completions']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    store.db().settings.localModelEnabled = originalEnabled;
+  }
+});
+
+test('cloud vision sends the image only to the configured API endpoint', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalKey = process.env.SIGHTLINE_TEST_VISION_API_KEY;
+  process.env.SIGHTLINE_TEST_VISION_API_KEY = 'test-only-key';
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), init, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'A diamond is visible.' } }] }) };
+  };
+  try {
+    const result = await llm.chat([{ role: 'user', content: 'What is in the image?' }], {
+      images: ['c2NyZWVuc2hvdA=='],
+      imageMime: 'image/png',
+      settings: {
+        visionModelSource: 'cloud',
+        endpoint: 'https://api.example.test/v1/chat/completions',
+        baseUrl: 'https://api.example.test/v1',
+        chatPath: '/chat/completions',
+        model: 'vision-cloud-model',
+        apiKeyEnv: 'SIGHTLINE_TEST_VISION_API_KEY',
+        apiStyle: 'openai',
+        gatewayEnabled: false,
+        localModelEnabled: false,
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.content, 'A diamond is visible.');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].url, 'https://api.example.test/v1/chat/completions');
+    assert.equal(seen[0].init.headers.Authorization, 'Bearer test-only-key');
+    assert.equal(seen[0].body.messages[0].content[1].image_url.url, 'data:image/png;base64,c2NyZWVuc2hvdA==');
+    assert.equal(seen[0].init.redirect, 'error');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.SIGHTLINE_TEST_VISION_API_KEY;
+    else process.env.SIGHTLINE_TEST_VISION_API_KEY = originalKey;
+  }
+});
+
+test('Fast Chat LAN endpoint is constrained to a private network runner', () => {
+  assert.equal(fastChat.normalizeFastChatEndpoint('http://192.168.1.20:11437/v1/chat/completions'), 'http://192.168.1.20:11437/v1/chat/completions');
+  assert.throws(() => fastChat.normalizeFastChatEndpoint('https://vision.example/v1/chat/completions'), /private LAN host/);
+  assert.throws(() => fastChat.normalizeFastChatEndpoint('http://127.0.0.1/api/chat'), /end in \/v1\/chat\/completions/);
 });
 
 test('a missing runtime and a disabled switch are reported, not guessed', async () => {

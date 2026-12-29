@@ -1873,7 +1873,7 @@ function renderChat() {
     )}</textarea></label>
     <input id="chat-image-file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
     ${ui.chatImage ? `<div class="row wrap" style="gap:8px;margin:5px 0"><img src="${esc(ui.chatImage)}" alt="Attached screenshot" style="width:64px;height:48px;object-fit:cover;border:1px solid var(--line);border-radius:4px" /><span class="small dim">${esc(ui.chatImageName || 'Image attached')}</span><button class="btn btn-ghost btn-sm" data-act="chat-image-clear">Remove image</button></div>` : ''}
-    <p class="muted small" style="margin:4px 0">${ui.data?.settings?.visionModelSource === 'local-ollama' ? 'Screenshot attachments stay on this PC and use your local Ollama vision model.' : 'Screenshot attachments use the configured direct local vision endpoint; they are not sent through a gateway.'}</p>
+    <p class="muted small" style="margin:4px 0">${ui.data?.settings?.visionModelSource === 'local-ollama' ? 'Screenshots stay on this PC and use local Ollama vision.' : ui.data?.settings?.visionModelSource === 'fast-chat-lan' ? 'Screenshots go only to the Fast Chat LAN vision runner on port 11437. There is no cloud fallback.' : ui.data?.settings?.visionModelSource === 'cloud' ? 'Screenshots are sent to the configured cloud/API endpoint and may leave this PC.' : 'Screenshots use the configured direct local vision endpoint.'}</p>
     <div class="row">
       <button class="btn btn-sm" data-act="chat-send" ${ui.chatBusy ? 'disabled' : ''}>${ui.chatBusy ? 'Thinking…' : 'Send'}</button>
       ${ui.chatBusy ? '<button class="btn btn-sm btn-ghost" data-act="chat-cancel">Cancel reply</button>' : ''}
@@ -5717,14 +5717,18 @@ function renderLocalModelCard() {
     .join('');
   const dl = lm.download || {};
   const pct = dl.total ? Math.min(100, Math.round((dl.received / dl.total) * 100)) : 0;
-  const provider = (settings.localModelProvider || lm.provider) === 'ollama' ? 'Ollama' : 'llama.cpp';
-  const visionSource = (settings.visionModelSource || lm.visionModelSource) === 'local-ollama' ? 'local-ollama' : 'configured';
+  const providerValue = settings.localModelProvider || lm.provider;
+  const provider = providerValue === 'ollama' ? 'Ollama' : providerValue === 'fast-chat-lan' ? 'Fast Chat LAN' : 'llama.cpp';
+  const sourceValue = settings.visionModelSource || lm.visionModelSource;
+  const visionSource = ['local-ollama', 'fast-chat-lan', 'cloud'].includes(sourceValue) ? sourceValue : 'configured';
   const visionModel = settings.localVisionModelName || lm.localVisionModelName || 'qwen3-vl:2b-instruct-q4_K_M';
+  const fastTextEndpoint = settings.fastChatTextEndpoint || 'http://127.0.0.1:11435/v1/chat/completions';
+  const fastVisionEndpoint = settings.fastChatVisionEndpoint || 'http://127.0.0.1:11437/v1/chat/completions';
   const visionDownloaded = Boolean(lm.localVisionModelDownloaded && lm.localVisionModelName === visionModel);
   const serving = lm.server?.running ? `, serving ${esc(lm.server.file)} on port ${lm.server.port}` : '';
   return `<div class="hint-box" style="margin:4px 0 12px">
     <strong>Local backup model</strong>
-    <div class="small" style="margin-top:4px">${lm.ready ? `Ready — ${provider}${serving}` : 'Not ready — download a model and a runtime; the console falls back to it when the endpoint above cannot answer.'}</div>
+    <div class="small" style="margin-top:4px">${providerValue === 'fast-chat-lan' ? `Selected — Fast Chat LAN text runner at ${esc(fastTextEndpoint)}; the runner is checked when a backup call is needed.` : lm.ready ? `Ready — ${provider}${serving}` : 'Not ready — download a model and a runtime; the console falls back to it when the endpoint above cannot answer.'}</div>
     <div class="small dim" style="margin-top:3px">llama.cpp: ${lm.llama.found ? 'installed' : 'not installed'} · Ollama: ${lm.ollama.found ? 'installed' : 'not installed'} · GGUF models: ${(lm.models || []).length}</div>
     ${(lm.models || []).length ? `<ul style="margin:6px 0 0 16px">${models}</ul>` : ''}
     ${dl.id && !dl.doneAt && !dl.error ? `<div class="small" style="margin-top:6px">Downloading ${esc(dl.file)} — ${pct}% (${size(dl.received)} of ${size(dl.total)})</div>` : ''}
@@ -5737,8 +5741,12 @@ function renderLocalModelCard() {
       <button class="btn btn-sm btn-ghost" data-act="local-model-stop" ${lm.server?.running ? '' : 'disabled'}>Stop</button>
     </div>
     ${(lm.models || []).length > 1 ? `<label class="field" style="margin-top:6px"><span>Model file</span><select data-scope="settings" data-key="localModelFile">${(lm.models || []).map((m) => `<option value="${esc(m.file)}" ${m.file === lm.file ? 'selected' : ''}>${esc(m.file)}</option>`).join('')}</select><span class="help">Any .gguf copied into data/models is listed here; the first one is used when nothing is chosen.</span></label>` : ''}
-    <label class="field" style="margin-top:6px"><span>Local text backup runtime</span><select data-scope="settings" data-key="localModelProvider"><option value="llamacpp" ${(settings.localModelProvider || lm.provider) !== 'ollama' ? 'selected' : ''}>llama.cpp — GGUF file, no Ollama</option><option value="ollama" ${(settings.localModelProvider || lm.provider) === 'ollama' ? 'selected' : ''}>Ollama — local daemon</option></select><span class="help">Used for text backup. Screenshot vision is configured separately below.</span></label>
-    <label class="field" style="margin-top:6px"><span>Screenshot vision source</span><select data-scope="settings" data-key="visionModelSource"><option value="configured" ${visionSource === 'configured' ? 'selected' : ''}>Configured endpoint</option><option value="local-ollama" ${visionSource === 'local-ollama' ? 'selected' : ''}>Local Ollama (private)</option></select><span class="help">When local is selected, screenshot pixels go only to Ollama on this PC. There is no remote fallback.</span></label>
+    <label class="field" style="margin-top:6px"><span>Local text backup runtime</span><select data-scope="settings" data-key="localModelProvider"><option value="llamacpp" ${providerValue !== 'ollama' && providerValue !== 'fast-chat-lan' ? 'selected' : ''}>llama.cpp — GGUF file</option><option value="ollama" ${providerValue === 'ollama' ? 'selected' : ''}>Ollama — local daemon</option><option value="fast-chat-lan" ${providerValue === 'fast-chat-lan' ? 'selected' : ''}>Fast Chat LAN — text runner</option></select><span class="help">Used when the main chat endpoint cannot answer. The LAN runner is on port 11435 by default.</span></label>
+    <label class="field" style="margin-top:6px"><span>Fast Chat LAN text endpoint</span><input type="text" value="${esc(fastTextEndpoint)}" data-scope="settings" data-key="fastChatTextEndpoint" /><span class="help">Private network OpenAI-compatible endpoint. Leave the model blank to read its id from /v1/models.</span></label>
+    <label class="field"><span>Fast Chat LAN text model (optional)</span><input type="text" value="${esc(settings.fastChatTextModelName || '')}" data-scope="settings" data-key="fastChatTextModelName" placeholder="auto-detect from runner" /></label>
+    <label class="field" style="margin-top:6px"><span>Screenshot vision source</span><select data-scope="settings" data-key="visionModelSource"><option value="configured" ${visionSource === 'configured' ? 'selected' : ''}>Configured local endpoint</option><option value="local-ollama" ${visionSource === 'local-ollama' ? 'selected' : ''}>Local Ollama on this PC</option><option value="fast-chat-lan" ${visionSource === 'fast-chat-lan' ? 'selected' : ''}>Fast Chat LAN image runner</option><option value="cloud" ${visionSource === 'cloud' ? 'selected' : ''}>Cloud/API endpoint</option></select><span class="help">Fast Chat LAN uses port 11437 and never falls back to cloud. Cloud/API sends image pixels to the endpoint configured below, which may be outside this PC.</span></label>
+    <label class="field"><span>Fast Chat LAN vision endpoint</span><input type="text" value="${esc(fastVisionEndpoint)}" data-scope="settings" data-key="fastChatVisionEndpoint" /><span class="help">Private network OpenAI-compatible runner. Leave the model blank to detect it from /v1/models.</span></label>
+    <label class="field"><span>Fast Chat LAN vision model (optional)</span><input type="text" value="${esc(settings.fastChatVisionModelName || '')}" data-scope="settings" data-key="fastChatVisionModelName" placeholder="auto-detect from runner" /></label>
     <label class="field" style="margin-top:6px"><span>Local vision model</span><input type="text" value="${esc(visionModel)}" data-scope="settings" data-key="localVisionModelName" placeholder="qwen3-vl:2b-instruct-q4_K_M" /><span class="help">Recommended for this PC: Qwen3-VL 2B Q4, about 1.9 GB. Ollama 0.12.7 or newer is required.</span></label>
     <div class="small ${visionDownloaded ? 'ok' : 'dim'}" style="margin-top:6px">${visionDownloaded ? `Download completed before · model ${esc(visionModel)} · use repair if it was removed from Ollama` : 'Vision model not downloaded on this PC'}</div>
     <div class="row wrap" style="margin-top:6px;gap:6px"><button class="btn btn-sm btn-primary" data-act="local-vision-install" data-model="${esc(visionModel)}" ${busy || !lm.ollama.found ? 'disabled' : ''}>${busy === 'vision' ? 'Downloading vision model…' : visionDownloaded ? 'Check / restore local vision' : 'Download and enable local vision'}</button><span class="small dim">${lm.ollama.found ? (visionDownloaded ? `Selected model: ${esc(visionModel)}. Check or restore it before use.` : (visionModel === 'qwen3-vl:2b-instruct-q4_K_M' ? 'First download is about 1.9 GB and may take a few minutes.' : 'Download size depends on the selected Ollama tag.')) : 'Install Ollama first, then download the model.'}</span></div>
@@ -5782,6 +5790,7 @@ function settingsFields(s) {
     <label class="field"><span>Server base URL</span><input type="text" value="${esc(s.baseUrl || '')}" data-scope="settings" data-key="baseUrl" placeholder="https://quantumclaw.net/ollama" />
       <span class="help">Model server root; the console derives /api/tags and the chat route from it.</span></label>
     <label class="field"><span>Chat route</span><input type="text" value="${esc(s.chatPath || '/api/chat')}" data-scope="settings" data-key="chatPath" placeholder="/api/chat" /></label>
+    <label class="field"><span>Cloud API key environment variable (optional)</span><input type="text" value="${esc(s.apiKeyEnv || '')}" data-scope="settings" data-key="apiKeyEnv" placeholder="OPENAI_API_KEY" /><span class="help">Store the secret in this process environment. Sightline sends it only to a remote OpenAI-compatible endpoint; it never saves the secret value.</span></label>
     <div class="row" style="margin:-4px 0 11px;gap:8px">
       <span class="dim small mono">${esc(endpointPreview)}</span>
       <span class="spacer"></span>
@@ -11164,8 +11173,14 @@ async function runAction(name, ds, el) {
         endpoint: settings.endpoint,
         model: settings.model,
         apiStyle: settings.apiStyle === 'openai' ? 'openai' : 'ollama',
-        visionModelSource: settings.visionModelSource === 'local-ollama' ? 'local-ollama' : 'configured',
+        visionModelSource: ['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource) ? settings.visionModelSource : 'configured',
+        apiKeyEnv: settings.apiKeyEnv || '',
         localVisionModelName: settings.localVisionModelName || 'qwen3-vl:2b-instruct-q4_K_M',
+        localModelProvider: ['ollama', 'fast-chat-lan'].includes(settings.localModelProvider) ? settings.localModelProvider : 'llamacpp',
+        fastChatTextEndpoint: settings.fastChatTextEndpoint || 'http://127.0.0.1:11435/v1/chat/completions',
+        fastChatTextModelName: settings.fastChatTextModelName || '',
+        fastChatVisionEndpoint: settings.fastChatVisionEndpoint || 'http://127.0.0.1:11437/v1/chat/completions',
+        fastChatVisionModelName: settings.fastChatVisionModelName || '',
         dryRun: settings.dryRun === true || settings.dryRun === 'true',
         agentTickMs: Number(settings.agentTickMsSeconds || 5) * 1000,
         parallelRuns: Number(settings.parallelRuns || 3),

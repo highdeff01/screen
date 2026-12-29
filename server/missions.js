@@ -401,7 +401,7 @@ export async function visionPayload(mission, run, deps = {}) {
     return {};
   }
   const settings = db().settings;
-  if (settings.visionModelSource !== 'local-ollama') {
+  if (!['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource)) {
     const models = await (deps.listModels || listModels)();
     const info = models.ok ? models.models.find((model) => model.name === settings.model) : null;
     // Only an endpoint that actually describes capabilities can rule vision out.
@@ -739,12 +739,14 @@ export async function observeMission(mission, run, trigger = 'progress') {
     if (!workflow) throw new Error('Workflow was deleted while observing');
     setSub(mission, 'observer', 'Missed-step hunter', 'working');
     const shots = await observerImages(mission, run, fresh);
-    const models = await listModels();
     const settings = db().settings;
+    const models = ['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource)
+      ? { ok: false, models: [] }
+      : await listModels();
     const preferred = settings.observerModel || settings.replanModel || settings.model;
     let model = preferred;
-    let vision = settings.visionModelSource === 'local-ollama';
-    if (models.ok && settings.visionModelSource !== 'local-ollama') {
+    let vision = ['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource);
+    if (models.ok && !vision) {
       const info = models.models.find((entry) => entry.name === preferred);
       vision = Boolean(info?.capabilities?.includes('vision'));
       if (!vision) {

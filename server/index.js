@@ -36,6 +36,7 @@ import {
   startLlamaServer,
   stopLlamaServer,
 } from './local-model.js';
+import { DEFAULT_FAST_CHAT_TEXT_ENDPOINT, DEFAULT_FAST_CHAT_VISION_ENDPOINT, normalizeFastChatEndpoint } from './fast-chat-lan.js';
 import { loopStatus, reviewPendingVerifications, startVerificationLoop, stopVerificationLoop } from './verification-loop.js';
 import {
   aiResolveConflicts,
@@ -5516,7 +5517,7 @@ async function checkedChatImage(image) {
   const settings = { ...db().settings };
   const checked = validateChatImage(image, settings);
   if (!checked.ok) return checked;
-  if (settings.visionModelSource === 'local-ollama') {
+  if (['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource)) {
     return { ok: true, image: checked.base64, imageMime: checked.mime, settings };
   }
   const available = await listModels(true, { store: false, settings });
@@ -5637,9 +5638,14 @@ route('PATCH', /^\/api\/settings$/, async (req, res) => {
     s.targetPlatform = targetPlatform;
   }
   if (body.apiStyle !== undefined) s.apiStyle = body.apiStyle === 'openai' ? 'openai' : 'ollama';
+  if (body.apiKeyEnv !== undefined) {
+    const keyEnv = String(body.apiKeyEnv || '').trim();
+    if (keyEnv && !/^[a-z_][a-z0-9_]{0,127}$/i.test(keyEnv)) return fail(res, 400, 'apiKeyEnv must be an environment variable name');
+    s.apiKeyEnv = keyEnv;
+  }
   if (body.localModelEnabled !== undefined) s.localModelEnabled = Boolean(body.localModelEnabled);
   if (body.localModelProvider !== undefined) {
-    s.localModelProvider = body.localModelProvider === 'ollama' ? 'ollama' : 'llamacpp';
+    s.localModelProvider = ['ollama', 'fast-chat-lan'].includes(body.localModelProvider) ? body.localModelProvider : 'llamacpp';
   }
   if (body.localModelFile !== undefined) s.localModelFile = String(body.localModelFile || '').trim();
   if (body.localModelName !== undefined) s.localModelName = String(body.localModelName || '').trim();
@@ -5650,9 +5656,25 @@ route('PATCH', /^\/api\/settings$/, async (req, res) => {
     }
     s.localVisionModelName = modelName;
   }
+  if (body.fastChatTextEndpoint !== undefined) {
+    try { s.fastChatTextEndpoint = normalizeFastChatEndpoint(body.fastChatTextEndpoint, DEFAULT_FAST_CHAT_TEXT_ENDPOINT); }
+    catch (error) { return fail(res, 400, error.message); }
+  }
+  if (body.fastChatVisionEndpoint !== undefined) {
+    try { s.fastChatVisionEndpoint = normalizeFastChatEndpoint(body.fastChatVisionEndpoint, DEFAULT_FAST_CHAT_VISION_ENDPOINT); }
+    catch (error) { return fail(res, 400, error.message); }
+  }
+  for (const key of ['fastChatTextModelName', 'fastChatVisionModelName']) {
+    if (body[key] === undefined) continue;
+    const modelName = String(body[key] || '').trim();
+    if (modelName && !/^[a-z0-9][a-z0-9._:/-]{0,159}$/i.test(modelName)) return fail(res, 400, `${key} contains unsupported characters`);
+    s[key] = modelName;
+  }
   if (body.visionModelSource !== undefined) {
     const source = String(body.visionModelSource);
-    if (!['configured', 'local-ollama'].includes(source)) return fail(res, 400, 'visionModelSource must be configured or local-ollama');
+    if (!['configured', 'local-ollama', 'fast-chat-lan', 'cloud'].includes(source)) {
+      return fail(res, 400, 'visionModelSource must be configured, local-ollama, fast-chat-lan, or cloud');
+    }
     s.visionModelSource = source;
   }
   if (body.localModelPort !== undefined) {

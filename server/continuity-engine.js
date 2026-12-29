@@ -1141,7 +1141,7 @@ export async function aiReviewContinuity(runId = null) {
       if (abs) images = [fs.readFileSync(abs).toString('base64')];
     } catch {}
   }
-  let vision = images.length > 0 && db().settings?.visionModelSource === 'local-ollama';
+  let vision = images.length > 0 && ['local-ollama', 'fast-chat-lan', 'cloud'].includes(db().settings?.visionModelSource);
   if (images.length) {
     if (!vision) {
       try {
