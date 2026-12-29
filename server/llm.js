@@ -237,7 +237,7 @@ export async function chat(messages, options = {}) {
   if (options.images?.length && settings.visionModelSource === 'fast-chat-lan') {
     try {
       const endpoint = settings.fastChatVisionEndpoint;
-      const selected = await resolveFastChatModel(endpoint, settings.fastChatVisionModelName || '');
+      const selected = await resolveFastChatModel(endpoint, settings.fastChatVisionModelName || '', { signal: options.signal });
       const routeSettings = {
         ...settings,
         ...fastChatApiSettings(endpoint, selected.model),
@@ -249,6 +249,9 @@ export async function chat(messages, options = {}) {
       };
       return await chat(messages, { ...options, settings: routeSettings, model: selected.model });
     } catch (error) {
+      if (options.signal?.aborted) {
+        return { ok: false, error: String(options.signal.reason?.message || 'Request cancelled.').slice(0, 300) };
+      }
       return { ok: false, error: `Fast Chat LAN vision unavailable: ${error.message}`, model: settings.fastChatVisionModelName || '' };
     }
   }
@@ -257,7 +260,13 @@ export async function chat(messages, options = {}) {
   // When a local model is installed it is the fallback for every call, so a
   // remote endpoint that is not answering must not hold the turn: its own
   // timeout is capped, and the local model answers the rest.
-  const fastChatStallRescue = settings.localModelProvider === 'fast-chat-lan' && !options.images?.length && !options.onToken && !options.stream;
+  const localBackupEnabled = settings.localModelEnabled !== false && db().settings.localModelEnabled !== false;
+  const fastChatStallRescue =
+    localBackupEnabled &&
+    settings.localModelProvider === 'fast-chat-lan' &&
+    !options.images?.length &&
+    !options.onToken &&
+    !options.stream;
   const remoteTimeoutMs = options.remoteTimeoutMs || Math.min(timeoutMs, fastChatStallRescue ? 6000 : 20000);
   // The local Respan Gateway fronts the console's own provider when it is
   // enabled; a gateway that cannot start falls back to the direct endpoint so
@@ -419,7 +428,7 @@ export async function chat(messages, options = {}) {
   // this machine (llama.cpp) or a local Ollama takes the call instead. Its time
   // budget is the caller's: a stalled remote call must not eat the local turn.
   if (
-    db().settings.localModelEnabled !== false &&
+    localBackupEnabled &&
     !(options.images?.length && ['local-ollama', 'fast-chat-lan'].includes(settings.visionModelSource))
   ) {
     const local = await localChat(messages, { ...options, timeoutMs: options.localTimeoutMs || 300000 }).catch(() => null);
