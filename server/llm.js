@@ -83,6 +83,42 @@ function useOpenAi(settings) {
   return settings.apiStyle === 'openai' || /\/v1\//.test(String(settings.chatPath || ''));
 }
 
+/** A chat endpoint is local only when it points directly at a loopback host. */
+export function localModelEndpoint(settings = {}) {
+  if (settings.gatewayEnabled) return false;
+  try {
+    const url = new URL(String(settings.endpoint || ''));
+    const host = url.hostname.toLowerCase();
+    const loopback = host === 'localhost' || host === '::1' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host);
+    return url.protocol === 'http:' && loopback;
+  } catch {
+    return false;
+  }
+}
+
+/** Validate a bounded image before it can leave the console in a model request. */
+export function validateChatImage(image, settings = {}) {
+  if (!localModelEndpoint(settings)) {
+    return { ok: false, error: 'Images can only be sent to a direct local model endpoint with the gateway disabled.' };
+  }
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(String(image || ''));
+  if (!match) return { ok: false, error: 'Choose a valid PNG, JPEG or WebP image.' };
+  const mime = match[1].toLowerCase();
+  const base64 = match[2];
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.length > 1_500_000) return { ok: false, error: 'Images must be 1.5 MB or smaller.' };
+  if (bytes.toString('base64').replace(/=+$/, '') !== base64.replace(/=+$/, '')) {
+    return { ok: false, error: 'The image data is not valid base64.' };
+  }
+  const signatures = {
+    'image/png': bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+    'image/jpeg': bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff,
+    'image/webp': bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP',
+  };
+  if (!signatures[mime]) return { ok: false, error: 'The file contents do not match the selected image type.' };
+  return { ok: true, mime, base64, bytes: bytes.length };
+}
+
 /**
  * Consume a streamed completion (Ollama NDJSON or OpenAI SSE) and return the
  * assembled text plus the only timing that changes how a call feels: how long
@@ -99,6 +135,8 @@ async function readCompletionStream(res, options = {}) {
   const started = Date.now();
   const state = { content: '', chunks: 0, ttftMs: null };
   let buffer = '';
+  let terminal = false;
+  let eventName = '';
   const emit = (piece) => {
     if (!piece) return;
     if (state.ttftMs === null) state.ttftMs = Date.now() - started;
@@ -110,15 +148,32 @@ async function readCompletionStream(res, options = {}) {
   };
   const handleLine = (raw) => {
     const line = String(raw || '').trim();
-    if (!line) return;
+    if (!line) {
+      eventName = '';
+      return;
+    }
+    if (line.startsWith(':')) return;
+    if (line.startsWith('event:')) {
+      eventName = line.slice(6).trim().toLowerCase();
+      return;
+    }
     const payload = line.startsWith('data:') ? line.slice(5).trim() : line;
-    if (!payload || payload === '[DONE]') return;
+    if (!payload) return;
+    if (payload === '[DONE]') {
+      terminal = true;
+      return;
+    }
     let data;
     try {
       data = JSON.parse(payload);
-    } catch {
-      return;
+    } catch (error) {
+      throw new Error(`Model stream sent invalid JSON: ${error.message}`);
     }
+    if (eventName === 'error' || data?.error) {
+      const detail = typeof data?.error === 'string' ? data.error : data?.error?.message || JSON.stringify(data.error || data);
+      throw new Error(`Model stream error: ${String(detail).slice(0, 300)}`);
+    }
+    if (data?.done === true || data?.choices?.some?.((choice) => choice?.finish_reason != null)) terminal = true;
     emit(
       String(
         data?.choices?.[0]?.delta?.content ??
@@ -129,19 +184,27 @@ async function readCompletionStream(res, options = {}) {
       )
     );
   };
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let index;
-    while ((index = buffer.indexOf('\n')) >= 0) {
-      handleLine(buffer.slice(0, index));
-      buffer = buffer.slice(index + 1);
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        handleLine(buffer.slice(0, index));
+        buffer = buffer.slice(index + 1);
+      }
+      if (terminal) break;
     }
+    buffer += decoder.decode();
+    if (buffer.trim()) handleLine(buffer);
+    if (!terminal) throw new Error('Model stream ended before its completion marker.');
+    await reader.cancel().catch(() => {});
+    return { content: state.content, ttftMs: state.ttftMs, chunks: state.chunks };
+  } catch (error) {
+    await reader.cancel(error).catch(() => {});
+    throw error;
   }
-  buffer += decoder.decode();
-  if (buffer.trim()) handleLine(buffer);
-  return { content: state.content, ttftMs: state.ttftMs, chunks: state.chunks };
 }
 
 /**
@@ -149,7 +212,7 @@ async function readCompletionStream(res, options = {}) {
  * options: { format, timeoutMs, kind, maxTokens, images, onToken, stream }
  */
 export async function chat(messages, options = {}) {
-  const settings = db().settings;
+  const settings = options.settings || db().settings;
   const model = options.model || settings.model;
   const timeoutMs = options.timeoutMs || 120000;
   // When a local model is installed it is the fallback for every call, so a
@@ -211,7 +274,7 @@ export async function chat(messages, options = {}) {
             { type: 'text', text: message.content || '' },
             ...images.map((image) => ({
               type: 'image_url',
-              image_url: { url: /^data:/.test(image) ? image : `data:image/png;base64,${image}` },
+              image_url: { url: /^data:/.test(image) ? image : `data:${options.imageMime || 'image/png'};base64,${image}` },
             })),
           ],
         };
@@ -244,12 +307,18 @@ export async function chat(messages, options = {}) {
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), remoteTimeoutMs);
+    const abortFromCaller = () => controller.abort(options.signal?.reason);
+    if (options.signal?.aborted) abortFromCaller();
+    else options.signal?.addEventListener('abort', abortFromCaller, { once: true });
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: controller.signal,
+        // A screenshot is private desktop content. Never let an endpoint
+        // redirect its upload to another host.
+        ...(options.images?.length ? { redirect: 'error' } : {}),
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -294,7 +363,12 @@ export async function chat(messages, options = {}) {
       break;
     } finally {
       clearTimeout(timeout);
+      options.signal?.removeEventListener('abort', abortFromCaller);
     }
+  }
+
+  if (options.signal?.aborted) {
+    return { ok: false, error: String(options.signal.reason?.message || lastError).slice(0, 300), ms: Date.now() - started, model };
   }
 
   // Local backup: the configured endpoint could not answer, so a GGUF model on
@@ -302,6 +376,9 @@ export async function chat(messages, options = {}) {
   // budget is the caller's: a stalled remote call must not eat the local turn.
   if (db().settings.localModelEnabled !== false) {
     const local = await localChat(messages, { ...options, timeoutMs: options.localTimeoutMs || 300000 }).catch(() => null);
+    if (options.signal?.aborted) {
+      return { ok: false, error: String(options.signal.reason?.message || 'Request cancelled.').slice(0, 300), ms: Date.now() - started, model };
+    }
     if (local?.ok) return local;
     if (local?.error) console.warn(`[llm] local backup unavailable: ${local.error}`);
   }
@@ -319,9 +396,9 @@ export async function chat(messages, options = {}) {
   return { ok: false, error: lastError, ms, model };
 }
 
-export async function chatWithProjectMemory(userMessage) {
+export async function chatWithProjectMemory(userMessage, options = {}) {
   const history = getHistory();
-  const settings = db().settings;
+  const settings = options.settings || db().settings;
   const memory = memoryState();
   let screenProfileMemory = '';
   try {
@@ -368,9 +445,17 @@ export async function chatWithProjectMemory(userMessage) {
   }));
   const context = buildChatContext(history, userMessage, [...memory.conversation.summaries, ...documentMemories]);
   const messages = [system, ...context.messages, { role: 'user', content: userMessage }];
-  const reply = await chat(messages, { kind: 'chat', timeoutMs: 90000 });
+  const reply = await chat(messages, {
+    settings,
+    kind: 'chat',
+    timeoutMs: 90000,
+    ...(options.image ? { images: [options.image], imageMime: options.imageMime || 'image/png' } : {}),
+    ...(typeof options.onToken === 'function' ? { onToken: options.onToken } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
   if (reply.ok) {
-    saveHistory([...history, { role: 'user', content: userMessage }, { role: 'assistant', content: reply.content }]);
+    const savedUserMessage = options.image ? `${userMessage}\n[Image attached]` : userMessage;
+    saveHistory([...history, { role: 'user', content: savedUserMessage }, { role: 'assistant', content: reply.content }]);
     if (history.length + 2 - (memory.conversation.covered || 0) >= 18) {
       summarizeConversation({ maxChunks: 2 }).catch((err) => console.warn('[memory] summary failed:', err.message));
     }
@@ -448,8 +533,8 @@ export function summarizeConversation(options = {}) {
   return summaryBusy;
 }
 
-export function tagsUrl() {
-  const s = db().settings;
+export function tagsUrl(settings = db().settings) {
+  const s = settings;
   if (useOpenAi(s)) {
     const base = String(s.baseUrl || s.endpoint || '')
       .replace(/\/+$/, '')
@@ -467,17 +552,17 @@ let modelCache = { at: 0, models: [], url: '' };
  * The configured server's models. `store:false` keeps a read from filling the
  * cache: only a mutation route or the console's own work updates it.
  */
-export async function listModels(force = false, { store = true } = {}) {
-  const openAi = useOpenAi(db().settings);
-  const url = tagsUrl();
+export async function listModels(force = false, { store = true, settings = db().settings } = {}) {
+  const openAi = useOpenAi(settings);
+  const url = tagsUrl(settings);
   if (!force && modelCache.url === url && Date.now() - modelCache.at < 60000 && modelCache.models.length) {
     return { ok: true, models: modelCache.models, url, cached: true };
   }
+  let timer;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    timer = setTimeout(() => controller.abort(), 12000);
     const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
     if (!res.ok) return { ok: false, error: `Models route returned ${res.status}`, url };
     const data = await res.json();
     const models = (openAi ? data.data || [] : data.models || [])
@@ -489,7 +574,7 @@ export async function listModels(force = false, { store = true } = {}) {
               family: m.owned_by || 'local',
               parameterSize: '',
               contextLength: null,
-              capabilities: [],
+              capabilities: Array.isArray(m.capabilities) ? m.capabilities : [],
             }
           : {
               name: m.name,
@@ -509,6 +594,8 @@ export async function listModels(force = false, { store = true } = {}) {
       error: err.name === 'AbortError' ? 'Timed out reaching the model server' : err.message,
       url,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -517,10 +604,13 @@ export async function health() {
   const started = Date.now();
   const res = await listModels();
   if (!res.ok) return { online: false, error: res.error, url: res.url };
+  const selected = res.models.find((model) => model.name === settings.model);
   return {
     online: true,
     model: settings.model,
     modelPresent: res.models.some((m) => m.name === settings.model),
+    local: localModelEndpoint(settings),
+    vision: Boolean(selected?.capabilities?.includes('vision')),
     models: res.models.length,
     url: res.url,
     ms: Date.now() - started,

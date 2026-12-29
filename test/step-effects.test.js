@@ -1,7 +1,9 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { removeTempTree } from './support/temp-cleanup.js';
 import { pathToFileURL } from 'node:url';
 import {
   expectsScreenChange,
@@ -177,7 +179,7 @@ test('resumeSteps starts at the failed step and keeps the rest', () => {
 });
 
 const root = process.cwd();
-const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-step-effects-'));
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-step-effects-'));
 process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
@@ -191,14 +193,14 @@ async function settle(runId) {
   }
 }
 
-after(() => {
+after(async () => {
   try {
     store.flush();
   } finally {
     process.chdir(root);
     // Windows can hold a handle on a file that was just renamed into place, so
     // removing the temp root right after flush occasionally returns EPERM.
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    await removeTempTree(tempRoot);
   }
 });
 

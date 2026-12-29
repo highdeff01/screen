@@ -66,8 +66,11 @@ export function catalogEntry(id) {
 
 /** A model file is a plain name in models/ — never a path from a request. */
 export function safeModelFile(name) {
-  const base = path.basename(String(name || '').trim());
-  if (!base || base !== String(name || '').trim()) return '';
+  const value = String(name || '').trim();
+  // Settings may be moved between Windows and POSIX installs. Both path
+  // separators must be rejected before a name reaches the models folder.
+  const base = value.split(/[\\/]/).pop();
+  if (!base || base !== value) return '';
   if (!/\.gguf$/i.test(base)) return '';
   return base;
 }
@@ -488,6 +491,7 @@ export function localModelStatus(deps = {}) {
  * look would turn a clear failure into a confident wrong answer.
  */
 export async function localChat(messages, options = {}, deps = {}) {
+  if (options.signal?.aborted) return { ok: false, error: 'Request cancelled.' };
   const settings = db().settings;
   if (settings.localModelEnabled === false) return { ok: false, error: 'The local backup model is disabled.' };
   // A plain GGUF has no vision projector. Answering a screen check blind would
@@ -538,7 +542,11 @@ export async function localChat(messages, options = {}, deps = {}) {
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const abortFromCaller = () => controller.abort(options.signal?.reason);
+  if (options.signal?.aborted) abortFromCaller();
+  else options.signal?.addEventListener('abort', abortFromCaller, { once: true });
   try {
+    if (options.signal?.aborted) return { ok: false, error: 'Request cancelled.' };
     const res = await fetchImpl(`${base}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -560,6 +568,7 @@ export async function localChat(messages, options = {}, deps = {}) {
       throw new Error(`Local model ${res.status}: ${text.slice(0, 200)}`);
     }
     const data = await res.json();
+    if (options.signal?.aborted) return { ok: false, error: 'Request cancelled.' };
     const content = String(data?.choices?.[0]?.message?.content ?? '').trim();
     if (!content) throw new Error('Local model returned nothing');
     const ms = Date.now() - started;
@@ -578,7 +587,9 @@ export async function localChat(messages, options = {}, deps = {}) {
     return { ok: true, content, ms, model: `local:${model}`, via: 'local' };
   } catch (err) {
     const ms = Date.now() - started;
-    const error = err.name === 'AbortError' ? 'Local model timed out' : err.message;
+    const error = options.signal?.aborted
+      ? String(options.signal.reason?.message || 'Request cancelled.')
+      : err.name === 'AbortError' ? 'Local model timed out' : err.message;
     recordUsage({
       kind: options.kind || 'chat',
       model: `local:${model || 'unknown'}`,
@@ -590,6 +601,7 @@ export async function localChat(messages, options = {}, deps = {}) {
     return { ok: false, error, ms, model: `local:${model || 'unknown'}` };
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abortFromCaller);
   }
 }
 

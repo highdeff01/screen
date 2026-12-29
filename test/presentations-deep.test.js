@@ -12,7 +12,13 @@ const store = await load('server/store.js');
 const deep = await load('server/presentations-deep.js');
 const deepFocus = await load('server/deep-focus.js');
 
-after(() => {
+after(async () => {
+  for (const id of ['r2', 'r3']) {
+    if (deepFocus.isRunning(id)) deepFocus.stopDeepFocus(id);
+  }
+  while (['r2', 'r3'].some((id) => deepFocus.isRunning(id))) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   try {
     store.flush();
   } finally {

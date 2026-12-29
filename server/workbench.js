@@ -1487,7 +1487,6 @@ function runOnce(command, args, { timeoutMs = 20000, cwd = ROOT } = {}) {
       }
       done({ code: -1, out: 'check timed out' });
     }, timeoutMs);
-    timer.unref?.();
   });
 }
 
@@ -1500,12 +1499,22 @@ async function checkDraftSyntax(file, content) {
   }
   const draftDir = path.join(DATA, 'drafts');
   fs.mkdirSync(draftDir, { recursive: true });
-  const draft = path.join(draftDir, `draft-${process.pid}${ext}`);
-  fs.writeFileSync(draft, String(content ?? ''));
-  const result =
-    language === 'python'
-      ? await runOnce(pythonExe(), ['-m', 'py_compile', draft], { timeoutMs: 20000 })
+  const draft = path.join(draftDir, `draft-${process.pid}-${crypto.randomBytes(5).toString('hex')}${ext}`);
+  let result;
+  try {
+    fs.writeFileSync(draft, String(content ?? ''));
+    result = language === 'python'
+      ? await runOnce(pythonExe(), ['-c', 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())', draft], { timeoutMs: 20000 })
       : await runOnce(process.execPath, ['--check', draft], { timeoutMs: 20000 });
+  } catch (error) {
+    result = { code: -1, out: error.message };
+  } finally {
+    try {
+      fs.unlinkSync(draft);
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.warn('[workbench] could not remove syntax draft', error.message);
+    }
+  }
   return {
     checked: true,
     ok: result.code === 0,

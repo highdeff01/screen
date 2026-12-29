@@ -1,27 +1,40 @@
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { removeTempTree, waitForEngineIdle } from './support/temp-cleanup.js';
 
 const root = process.cwd();
-const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-live-fallback-'));
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-live-fallback-'));
 process.chdir(tempRoot);
-// Force Android targeting with an empty PATH so no attached device can change the fallback path.
+// Force Android targeting with no adb on PATH; Windows still needs PowerShell for its host probe.
+const previousPath = process.env.PATH;
+const previousTarget = process.env.SIGHTLINE_TARGET;
 process.env.SIGHTLINE_TARGET = 'android';
-process.env.PATH = tempRoot;
+const windowsPowerShell = process.platform === 'win32'
+  ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0')
+  : '';
+process.env.PATH = [tempRoot, windowsPowerShell].filter(Boolean).join(path.delimiter);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
 const engine = await load('server/engine.js');
 const platform = await load('server/platform.js');
 
-after(() => {
+after(async () => {
+  await waitForEngineIdle(engine);
+  await new Promise((resolve) => setTimeout(resolve, 150));
   platform.setProbeOverride(null);
   try {
     store.flush();
   } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    if (previousTarget === undefined) delete process.env.SIGHTLINE_TARGET;
+    else process.env.SIGHTLINE_TARGET = previousTarget;
     process.chdir(root);
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    await removeTempTree(tempRoot);
   }
 });
 

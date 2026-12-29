@@ -7,6 +7,7 @@ import net from 'node:net';
 import http from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { removeTempTree } from './support/temp-cleanup.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -94,7 +95,7 @@ test('GET /api/state, /api/ambient/refresh and /api/models no longer write', { t
       await exited;
     }
     // Windows releases the temp folder's handles a moment after the server exits.
-    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await removeTempTree(cwd);
   });
 
   const getState = async () => (await fetch(`${base}/api/state`)).json();

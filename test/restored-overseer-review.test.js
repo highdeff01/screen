@@ -49,11 +49,55 @@ test('the overseer turns a repeated window stall into a reviewable workflow step
   assert.ok(suggestion);
   assert.equal(suggestion.action.params.element, 'Search');
 
-  store.db().workflows = [{ id: 'wf_overseer_test', name: 'Test workflow', steps: [] }];
+  store.db().workflows = [{
+    id: 'wf_overseer_test',
+    name: 'Test workflow',
+    steps: [run.steps[0], { id: 'step_wait', type: 'waitFor', name: 'Wait for results', params: {} }],
+  }];
   const applied = overseer.applyOverseerSuggestion(suggestion.id, 'wf_overseer_test');
-  assert.equal(applied.workflow.steps.length, 1);
-  assert.equal(applied.workflow.steps[0].type, 'click');
-  assert.equal(applied.workflow.steps[0].params.foreground, title);
+  assert.equal(applied.workflow.steps.length, 3);
+  assert.equal(applied.workflow.steps[0].type, 'clickElement');
+  assert.equal(applied.workflow.steps[0].params.name, 'Search');
+  assert.equal(applied.workflow.steps[0].params.window, title);
+  assert.equal(applied.workflow.steps[1].id, 'step_search', 'the repair is before the dependent stalled step');
+  const duplicate = overseer.applyOverseerSuggestion(suggestion.id, 'wf_overseer_test');
+  assert.equal(duplicate.note, 'already applied to this workflow');
+  assert.equal(applied.workflow.steps.length, 3, 'repeat application does not add a second click');
+  applied.workflow.steps.splice(applied.workflow.steps.findIndex((step) => step.id === applied.step.id), 1);
+  const restored = overseer.applyOverseerSuggestion(suggestion.id, 'wf_overseer_test');
+  assert.notEqual(restored.step.id, applied.step.id, 'a deleted workflow repair can be applied again');
+  assert.equal(applied.workflow.steps.length, 3);
+  overseer.dismissOverseerSuggestion(suggestion.id);
+  const again = overseer.overseerSample({ run, monitor: { current: { title, process: 'chrome' } }, history });
+  assert.equal(again.suggestions.some((entry) => entry.key === suggestion.key), false, 'dismissed suggestions stay dismissed on later samples');
+});
+
+test('the overseer places a screenshot after its source and reissues an active evicted suggestion', () => {
+  overseer.resetOverseer();
+  const makeRun = (id) => ({
+    id: `run_${id}`,
+    status: 'running',
+    currentStepId: id,
+    steps: [{ id, type: 'wait', name: `Wait ${id}`, status: 'running', params: {} }],
+    log: [],
+  });
+  const sampleFor = (id) => overseer.overseerSample({
+    run: makeRun(id),
+    monitor: { current: { title: `Window ${id}`, process: 'app' } },
+    history: [{ frame: { title: `Window ${id}`, process: 'app' } }],
+  });
+  const first = sampleFor('step_0').suggestions.find((entry) => entry.kind === 'improve');
+  assert.ok(first);
+  const source = makeRun('step_0').steps[0];
+  store.db().workflows = [{ id: 'wf_overseer_after', name: 'After test', steps: [source, { id: 'next', type: 'wait', name: 'Next', params: {} }] }];
+  const applied = overseer.applyOverseerSuggestion(first.id, 'wf_overseer_after');
+  assert.equal(applied.at, 1, 'the screenshot follows the step it documents');
+  assert.equal(applied.workflow.steps[1].type, 'screenshot');
+
+  for (let index = 1; index <= 40; index += 1) sampleFor(`step_${index}`);
+  const reissued = sampleFor('step_0').suggestions.find((entry) => entry.kind === 'improve');
+  assert.ok(reissued, 'an active suggestion returns after its bounded cache entry is evicted');
+  assert.equal(reissued.appliedTo?.[0]?.workflowId, 'wf_overseer_after', 'workflow application history survives cache eviction');
 });
 
 test('the final consistency review changes a contradictory pass to needs_review', () => {

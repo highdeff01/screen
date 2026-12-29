@@ -907,7 +907,6 @@ export function waitApproval(id, { timeoutMs = 25000 } = {}) {
       resolve(value);
     };
     const timer = setTimeout(() => finish({ ok: true, status: 'pending', approval, waited: true }), Math.max(1000, Math.min(timeoutMs, 120000)));
-    timer.unref?.();
     waiters.set(id, { resolve: (value) => finish(value) });
   });
 }

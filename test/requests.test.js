@@ -30,7 +30,18 @@ test('the matcher covers every expectancy type, with reasons on a miss', () => {
   assert.equal(requests.matchExpectancy({ type: 'boolean' }, 'confirm').matched, true);
   assert.equal(requests.matchExpectancy({ type: 'boolean' }, 'maybe').matched, false);
   assert.equal(requests.matchExpectancy({ type: 'tokens', pattern: 'deploy build staging' }, 'we deploy the build to staging now').matched, true);
+  assert.equal(requests.matchExpectancy({ type: 'tokens', pattern: 'Deploy Build Staging' }, 'we deploy the build to staging now').matched, true);
   assert.equal(requests.matchExpectancy({ type: 'tokens', pattern: 'deploy build staging' }, 'we had lunch').matched, false);
+  const repeatedAlternation = requests.matchExpectancy({ type: 'regex', pattern: '^(a|aa)+$' }, 'aaaaaaaaaaaaaaaaaaaa!');
+  assert.equal(repeatedAlternation.reason, 'invalid regex', 'catastrophic repeated alternation is rejected before execution');
+  const repeatedAtoms = requests.matchExpectancy({ type: 'regex', pattern: '^a*a*a*a*b$' }, `${'a'.repeat(1000)}!`);
+  assert.equal(repeatedAtoms.reason, 'invalid regex', 'overlapping adjacent unbounded atoms are rejected before execution');
+  for (const pattern of ['^(a|aa){0,1000}$', '^(a+){1,1000}$']) {
+    assert.equal(requests.matchExpectancy({ type: 'regex', pattern }, `${'a'.repeat(30)}!`).reason, 'invalid regex', `nested ambiguity in ${pattern} is rejected`);
+  }
+  assert.equal(requests.matchExpectancy({ type: 'regex', pattern: '^(ab)+$' }, 'abab').matched, true, 'safe repeated groups remain available');
+  assert.equal(requests.matchExpectancy({ type: 'regex', pattern: '^a*b*$' }, 'aaabb').matched, true, 'disjoint repeated literals remain available');
+  assert.equal(requests.matchExpectancy({ type: 'regex', pattern: 'build\\s+#?\\d+' }, 'ship build #42').matched, true, 'bounded linear patterns remain available');
   const miss = requests.matchExpectancy({ type: 'contains', pattern: 'deploy' }, 'all clear');
   assert.equal(miss.matched, false);
   assert.match(miss.reason, /not found/);
@@ -67,8 +78,69 @@ test('a request loops on misses, falls back, then exhausts — and habits learn'
   assert.equal(habit.asks, 1);
   assert.equal(habit.matchRate, 100);
   assert.equal(habit.bestFallback, 1, 'the fallback that finally matched is remembered');
+  assert.equal(habit.avgAttempts, 3, 'fallback transitions do not erase prior attempts');
+  assert.equal(requests.replicationCheck(first.id).ok, true, 'a primary answer still replicates after a fallback became active');
 
   assert.throws(() => requests.answerAiRequest(first.id, '42'), /matched, not accepting/);
+});
+
+test('answers cannot skip ahead to a later fallback', () => {
+  const request = requests.askAiRequest({
+    question: 'Which deploy label is correct?',
+    requester: 'Order checker',
+    expectancy: { type: 'number', max: 10 },
+    fallbacks: [{ type: 'contains', pattern: 'build' }, { type: 'exact', pattern: 'ship it' }],
+    recheck: { maxAttempts: 1 },
+  });
+  const first = requests.answerAiRequest(request.id, 'ship it');
+  assert.equal(first.status, 'fallback');
+  assert.equal(first.activeFallback, 1);
+  const second = requests.answerAiRequest(request.id, 'ship it');
+  assert.equal(second.status, 'fallback', 'the second fallback is not accepted before the first one finishes');
+  assert.equal(second.activeFallback, 2);
+  const third = requests.answerAiRequest(request.id, 'ship it');
+  assert.equal(third.status, 'matched', 'the ordered chain advances and accepts the second fallback');
+  assert.equal(requests.replicationCheck(request.id).ok, true);
+});
+
+test('matched answers stay intact and overlong answers are rejected before matching', () => {
+  const request = requests.askAiRequest({ question: 'Return the full report', expectancy: { type: 'contains', pattern: 'needle-at-the-end' } });
+  const answer = `${'x'.repeat(1200)} needle-at-the-end`;
+  const matched = requests.answerAiRequest(request.id, answer);
+  assert.equal(matched.answers[0].value, answer);
+  assert.equal(requests.replicationCheck(request.id).ok, true);
+  const tooLong = requests.askAiRequest({ question: 'Return a bounded answer', expectancy: { type: 'contains', pattern: 'ok' } });
+  assert.throws(() => requests.answerAiRequest(tooLong.id, 'x'.repeat(10001)), /at most 10000/);
+  assert.equal(tooLong.attempts, 0, 'oversized values do not affect attempts or matching');
+});
+
+test('workflow apply requires current element checks and revokes stale settled plans', () => {
+  const store2 = store;
+  store2.db().workflows = [{ id: 'wf_req_guard', name: 'Guarded workflow', steps: [{ id: 'step_guard', type: 'wait', name: 'Wait', params: { ms: 10 } }] }];
+  const request = requests.askAiRequest({
+    question: 'Confirm the Save button is present.',
+    expectancy: { type: 'boolean' },
+    elements: [{ name: 'Save button' }],
+    workflowId: 'wf_req_guard',
+    stepId: 'step_guard',
+    paramKey: 'confirmed',
+  });
+  requests.answerAiRequest(request.id, 'yes');
+  assert.equal(requests.settlePlan(request.id).verdict, 'not-ready', 'declared elements must be checked before settlement');
+  requests.verifyElements(request.id, [{ name: 'Save button', present: true }]);
+  assert.equal(requests.settlePlan(request.id).verdict, 'not-ready', 'replication must pass before settlement');
+  requests.replicationCheck(request.id);
+  assert.equal(requests.settlePlan(request.id).verdict, 'good');
+  requests.verifyElements(request.id, [{ name: 'Save button', present: false }]);
+  assert.equal(request.plan.settledAt, null, 'a later failed element check invalidates the earlier settlement');
+  assert.throws(() => requests.applyAnswerToWorkflow(request.id), /Settle the plan/);
+  requests.verifyElements(request.id, [{ name: 'Save button', present: true }]);
+  requests.replicationCheck(request.id);
+  requests.settlePlan(request.id);
+  request.matchedSpec = { type: 'contains', pattern: 'never matches' };
+  assert.equal(requests.replicationCheck(request.id).ok, false);
+  assert.equal(request.plan.settledAt, null, 'a failed replication invalidates the earlier settlement');
+  assert.throws(() => requests.applyAnswerToWorkflow(request.id), /Settle the plan/);
 });
 
 test('live rechecks feed observed values through the same matcher', () => {
@@ -85,6 +157,20 @@ test('live rechecks feed observed values through the same matcher', () => {
   assert.equal(hit.status, 'matched');
   assert.equal(hit.answers[0].via, 'live');
   assert.throws(() => requests.recheckAiRequest(request.id, 'yes'), /nothing to recheck/);
+});
+
+test('legacy request attempt totals include answers saved before the totalAttempts field existed', () => {
+  const answered = requests.askAiRequest({ question: 'Choose a build', expectancy: { type: 'number', min: 1 } });
+  answered.totalAttempts = undefined;
+  answered.answers = [{ value: 'nope', matched: false }];
+  requests.answerAiRequest(answered.id, '42');
+  assert.equal(answered.totalAttempts, 2);
+
+  const observed = requests.askAiRequest({ question: 'Is setup ready?', expectancy: { type: 'boolean' } });
+  observed.totalAttempts = undefined;
+  observed.answers = [{ value: 'unknown', matched: false }];
+  requests.recheckAiRequest(observed.id, 'yes');
+  assert.equal(observed.totalAttempts, 2);
 });
 
 test('element verification flags missing, early and in-use elements', () => {
@@ -145,6 +231,7 @@ test('a settled plan feeds the answer into a workflow step; an unsettled one is 
   });
   requests.answerAiRequest(wired.id, '42');
   assert.throws(() => requests.applyAnswerToWorkflow(wired.id), /Settle the plan/, 'no workflow write before the backtracking review');
+  requests.replicationCheck(wired.id);
   const plan = requests.settlePlan(wired.id);
   assert.equal(plan.verdict, 'good');
   const applied = requests.applyAnswerToWorkflow(wired.id);
@@ -159,6 +246,7 @@ test('a settled plan feeds the answer into a workflow step; an unsettled one is 
     workflowId: 'wf_reqs',
   });
   requests.answerAiRequest(appended.id, 'yes');
+  requests.replicationCheck(appended.id);
   requests.settlePlan(appended.id);
   const once = requests.applyAnswerToWorkflow(appended.id);
   assert.equal(once.created, true, 'an unwired answer becomes a new step');

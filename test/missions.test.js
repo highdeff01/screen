@@ -65,7 +65,7 @@ test('operator commands are recorded on the mission', async () => {
   assert.ok((after.commands || []).some((entry) => entry.command === 'CHECKPOINT' && entry.by === 'operator'));
 });
 
-test('retryMission starts a fresh mission for the same goal', () => {
+test('retryMission starts a fresh mission for the same goal', async () => {
   const mission = missions.createMission({ workflowId: 'wf_m', goal: 'Retry probe' });
   store.db().missions.find((entry) => entry.id === mission.id).status = 'failed';
   store.persist();
@@ -73,4 +73,10 @@ test('retryMission starts a fresh mission for the same goal', () => {
   assert.notEqual(retried.id, mission.id, 'a new mission is started, not the failed one resurrected');
   assert.equal(retried.goal, mission.goal);
   assert.equal(retried.trigger, 'retry');
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    const current = store.db().missions.find((entry) => entry.id === retried.id);
+    if (current?.endedAt) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail('the retried mission should finish before the test store is removed');
 });

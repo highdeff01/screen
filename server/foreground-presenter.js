@@ -794,11 +794,10 @@ export function listPositionMemory(limit = 12) {
 
 export function activePresenter() {
   const runs = db().runs || [];
-  return (
-    runs.find((run) => ['running', 'queued'].includes(run.status) && run.presenter) ||
-    runs.find((run) => run.presenter) ||
-    null
-  )?.presenter || null;
+  // A previous process can leave a presenter marked active after its run was
+  // settled. The foreground dock describes work happening now; completed runs
+  // remain available in the run history and tray.
+  return runs.find((run) => ['running', 'queued'].includes(run.status) && run.presenter)?.presenter || null;
 }
 
 export function presenterForRun(run) {

@@ -376,9 +376,17 @@ test('a baseline turns a draft that drops a feature into a regression', async ()
   assert.equal(draft.regression, true);
   assert.deepEqual(draft.compare.removed.map((element) => element.name), ['two']);
 
-  const broken = await wb.analyzeDraft({ file, content: 'export function one( {\n' });
-  assert.equal(broken.syntax.ok, false);
+  const broken = await wb.analyzeDraft({ file, content: 'const = ;\n' });
+  assert.equal(broken.syntax.ok, false, broken.syntax.detail);
   assert.ok(broken.syntax.detail.length > 0);
+  assert.deepEqual(fs.readdirSync(path.join(DATA, 'drafts')), [], 'syntax checks remove their scratch files');
+});
+
+test('Python draft checks parse source without leaving bytecode', async () => {
+  const draft = await wb.analyzeDraft({ file: `${relA}/src/draft.py`, content: 'def answer():\n    return 42\n' });
+  assert.equal(draft.ok, true);
+  assert.deepEqual(fs.readdirSync(path.join(DATA, 'drafts')), [], 'Python syntax checks remove their scratch files');
+  assert.equal(fs.existsSync(path.join(A, 'src', '__pycache__')), false, 'Python syntax checks do not create bytecode beside project files');
 });
 
 test('versions are listed, compared, and can be restored', () => {
@@ -432,7 +440,9 @@ test('tasks are assembled from the project and continue until one fails', { time
   assert.ok(pendingLeft.length > 0, 'tasks after the failure are left for a retry');
 });
 
-test('an app view is only offered for a tkinter file, and builds a real window', async () => {
+test('an app view is only offered for a tkinter file, and builds a real window', {
+  skip: process.platform !== 'win32' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && 'a GUI display is required',
+}, async () => {
   const notTk = await wb.previewApp({ file: `${relA}/src/a.js` });
   assert.equal(notTk.ok, false);
   assert.match(notTk.error, /python/i);
