@@ -376,8 +376,8 @@ test('a baseline turns a draft that drops a feature into a regression', async ()
   assert.equal(draft.regression, true);
   assert.deepEqual(draft.compare.removed.map((element) => element.name), ['two']);
 
-  const broken = await wb.analyzeDraft({ file, content: 'export function one( {\n' });
-  assert.equal(broken.syntax.ok, false);
+  const broken = await wb.analyzeDraft({ file, content: 'const = ;\n' });
+  assert.equal(broken.syntax.ok, false, broken.syntax.detail);
   assert.ok(broken.syntax.detail.length > 0);
 });
 
