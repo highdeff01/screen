@@ -79,6 +79,20 @@ import {
   updateLink,
 } from './connector.js';
 import { answerRequest, ask, cancelRequest, listInbox, waitRequest } from './inbox.js';
+import {
+  applyAnswerToWorkflow,
+  answerAiRequest,
+  askAiRequest,
+  cancelAiRequest,
+  decideTradeoff,
+  findAiRequest,
+  listAiRequests,
+  replicationCheck,
+  requestsStatus,
+  recheckAiRequest,
+  settlePlan,
+  verifyElements,
+} from './requests.js';
 import { drain, enqueue, pipelineStatus, pipelineSettings, registerHandler, runNow as pipelineRunNow, startPipeline, stopPipeline } from './pipeline.js';
 import { createSnapshot, diffSnapshots, restoreSnapshot, snapshotStatus, transferBetween } from './snapshots.js';
 import { addSecondOpinion, lensList } from './second-opinion.js';
@@ -177,6 +191,16 @@ import { prepareRecovery, finalizeRecoveryPack, applyRecoveryPack, listRecoveryP
 import { activePresenter, listPositionMemory, presenterUserInput } from './foreground-presenter.js';
 import { latestMonitorSuggestions, monitorState, startLiveMonitor, stopLiveMonitor } from './live-monitor.js';
 import { observerState } from './app-observer.js';
+import {
+  applyOverseerSuggestion,
+  dismissOverseerSuggestion,
+  latestOverseerSuggestions,
+  overseerSample,
+  overseerState,
+  resetOverseer,
+  startOverseer,
+  stopOverseer,
+} from './overseer.js';
 import { warmRunspace } from './runspace.js';
 import { livePreview } from './live-preview.js';
 import { vision } from './vision-engine.js';
@@ -706,6 +730,7 @@ function buildState() {
     sentinel: sentinelStatus(),
     relay: relayStatus(),
     inbox: { open: listInbox({ status: 'open', limit: 12 }), lenses: lensList() },
+    aiRequests: requestsStatus(),
     pipeline: pipelineStatus(),
     snapshots: snapshotStatus(),
     actionLog: actionLogStatus(),
@@ -731,6 +756,7 @@ function buildState() {
     presenter: activePresenter(),
     live: monitorState(),
     observer: observerState(),
+    overseer: overseerState(),
     handoff: { notes: listNotes({ limit: 12 }), commands: listCommands().slice(0, 12) },
     liveSuggestions: latestMonitorSuggestions(),
     positionMemory: listPositionMemory(8),
@@ -2095,6 +2121,99 @@ route('POST', /^\/api\/inbox\/([^/]+)\/cancel$/, async (req, res, [id]) => {
   }
 });
 
+/* ---------------- AI requests: checked answers and workflow handoff -------- */
+route('GET', /^\/api\/ai-requests$/, async (req, res, _params, url) => {
+  const status = url.searchParams.get('status');
+  const requester = url.searchParams.get('requester');
+  sendJson(res, 200, {
+    ok: true,
+    requests: listAiRequests({ status, requester, limit: 60 }),
+    status: requestsStatus(),
+  });
+});
+
+route('POST', /^\/api\/ai-requests$/, async (req, res) => {
+  try {
+    const body = await readBody(req);
+    sendJson(res, 200, { ok: true, request: askAiRequest(body) });
+  } catch (err) {
+    fail(res, 400, err.message);
+  }
+});
+
+route('GET', /^\/api\/ai-requests\/([^/]+)$/, async (req, res, [id]) => {
+  const request = findAiRequest(id);
+  if (!request) return fail(res, 404, 'Request not found');
+  sendJson(res, 200, { ok: true, request });
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/answer$/, async (req, res, [id]) => {
+  try {
+    const body = await readBody(req);
+    sendJson(res, 200, { ok: true, request: answerAiRequest(id, body) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/recheck$/, async (req, res, [id]) => {
+  try {
+    const body = await readBody(req);
+    sendJson(res, 200, { ok: true, request: recheckAiRequest(id, body.observed ?? body.value) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/verify-elements$/, async (req, res, [id]) => {
+  try {
+    const body = await readBody(req);
+    sendJson(res, 200, { ok: true, elements: verifyElements(id, body.observed || []), request: findAiRequest(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/replication$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, replication: replicationCheck(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/tradeoff$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, tradeoff: decideTradeoff(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/settle-plan$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, plan: settlePlan(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/apply$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, ...applyAnswerToWorkflow(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/cancel$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, request: cancelAiRequest(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
 /* ---------------- Pipeline: parallel workers over one queue ---------------- */
 route('GET', /^\/api\/pipeline$/, async (req, res) => {
   sendJson(res, 200, { ok: true, pipeline: pipelineStatus(), settings: pipelineSettings() });
@@ -2737,22 +2856,81 @@ route('POST', /^\/api\/live-map$/, async (req, res) => {
   return sendJson(res, 200, { ok: true, reused: result.reused, sample: result.sample, map: result.map });
 });
 
-route('GET', /^\/api\/live\/monitor$/, async (req, res) => sendJson(res, 200, { ok: true, monitor: monitorState(), observer: observerState() }));
+route('GET', /^\/api\/live\/monitor$/, async (req, res) => sendJson(res, 200, { ok: true, monitor: monitorState(), observer: observerState(), overseer: overseerState() }));
 route('POST', /^\/api\/live\/monitor$/, async (req, res) => {
   try {
     const body = await readBody(req);
     const action = String(body.action || 'start').toLowerCase();
-    if (action === 'stop') return sendJson(res, 200, { ok: true, monitor: stopLiveMonitor() });
+    if (action === 'stop') {
+      const monitor = stopLiveMonitor();
+      const overseer = stopOverseer();
+      return sendJson(res, 200, { ok: true, monitor, overseer });
+    }
     if (action !== 'start') return fail(res, 400, 'action must be start or stop');
     const monitor = startLiveMonitor({
       intervalMs: body.intervalMs,
       capture: body.capture,
       captureMinMs: body.captureMinMs,
     });
+    const overseer = monitor.running ? startOverseer() : overseerState();
     logActivity('monitor', `Live watch ${monitor.running ? 'started' : 'unavailable'} (${monitor.intervalMs}ms, ${monitor.capture ? 'captures on' : 'captures off'})`);
-    sendJson(res, 200, { ok: true, monitor });
+    sendJson(res, 200, { ok: true, monitor, overseer });
   } catch (err) {
     fail(res, 500, err.message);
+  }
+});
+
+route('GET', /^\/api\/overseer$/, async (req, res) =>
+  sendJson(res, 200, { ok: true, overseer: overseerState(), suggestions: latestOverseerSuggestions(8) })
+);
+route('POST', /^\/api\/overseer$/, async (req, res) => {
+  let body;
+  try {
+    body = await readBody(req);
+  } catch {
+    return fail(res, 400, 'Invalid request body');
+  }
+  const action = String(body?.action || 'sample').toLowerCase();
+  try {
+    if (action === 'start') {
+      let monitor = monitorState();
+      if (!monitor.running) monitor = startLiveMonitor();
+      if (!monitor.running) return fail(res, 503, monitor.error || 'Live monitoring is unavailable.');
+      const overseer = startOverseer({ intervalMs: body.intervalMs });
+      logActivity('overseer', `Screen overseer started (${overseer.intervalMs}ms)`);
+      return sendJson(res, 200, { ok: true, overseer, monitor });
+    }
+    if (action === 'stop') return sendJson(res, 200, { ok: true, overseer: stopOverseer() });
+    if (action === 'reset') return sendJson(res, 200, { ok: true, overseer: resetOverseer() });
+    if (action === 'sample') {
+      const sample = overseerSample({ monitor: monitorState() });
+      return sendJson(res, 200, { ok: true, overseer: overseerState(), sample });
+    }
+    return fail(res, 400, 'action must be start, stop, reset or sample');
+  } catch (err) {
+    fail(res, 500, err.message);
+  }
+});
+route('POST', /^\/api\/overseer\/([^/]+)\/dismiss$/, async (req, res, [id]) => {
+  const suggestion = dismissOverseerSuggestion(id);
+  if (!suggestion) return fail(res, 404, 'Overseer suggestion not found');
+  persist();
+  sendJson(res, 200, { ok: true, suggestion, overseer: overseerState() });
+});
+route('POST', /^\/api\/overseer\/([^/]+)\/apply$/, async (req, res, [id]) => {
+  let body;
+  try {
+    body = await readBody(req);
+  } catch {
+    body = {};
+  }
+  try {
+    const applied = applyOverseerSuggestion(id, body?.workflowId);
+    persist();
+    logActivity('overseer', `Applied overseer suggestion to “${applied.workflow.name}”`, { workflowId: applied.workflow.id });
+    sendJson(res, 200, { ok: true, ...applied, overseer: overseerState() });
+  } catch (err) {
+    fail(res, 400, err.message);
   }
 });
 
