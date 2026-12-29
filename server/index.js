@@ -2784,7 +2784,7 @@ route('POST', /^\/api\/local-model\/vision\/install$/, async (req, res) => {
   try {
     const result = await installLocalVisionModel(String(body?.model || 'qwen3-vl:2b-instruct-q4_K_M'));
     db().settings.localVisionModelName = result.model;
-    db().settings.localVisionModelInstalledName = result.model;
+    db().settings.localVisionModelDownloadedName = result.model;
     db().settings.visionModelSource = 'local-ollama';
     persist();
     return sendJson(res, 200, { ok: true, ...result, settings: db().settings });

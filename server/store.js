@@ -73,7 +73,7 @@ function seed() {
       localModelFile: '',
       localModelName: 'qwen2.5:0.5b',
       localVisionModelName: 'qwen3-vl:2b-instruct-q4_K_M',
-      localVisionModelInstalledName: '',
+      localVisionModelDownloadedName: '',
       visionModelSource: 'configured',
       localModelPort: 8399,
       localModelAutoStart: true,

@@ -488,7 +488,11 @@ export function localModelStatus(deps = {}) {
     ready: Boolean((llama && chosen) || ollama),
     visionModelSource: settings.visionModelSource === 'local-ollama' ? 'local-ollama' : 'configured',
     localVisionModelName: validOllamaModelName(settings.localVisionModelName) || DEFAULT_LOCAL_VISION_MODEL,
-    localVisionModelInstalled: validOllamaModelName(settings.localVisionModelInstalledName) === validOllamaModelName(settings.localVisionModelName),
+    localVisionModelDownloaded: Boolean(
+      validOllamaModelName(settings.localVisionModelDownloadedName) &&
+      validOllamaModelName(settings.localVisionModelDownloadedName) ===
+        (validOllamaModelName(settings.localVisionModelName) || DEFAULT_LOCAL_VISION_MODEL)
+    ),
   };
 }
 
@@ -509,6 +513,7 @@ export async function ensureOllamaServer(deps = {}) {
   const bin = deps.bin || ollamaPath();
   if (!bin) throw new Error('Ollama is not installed. Install Ollama before using a local vision model.');
   if (await ollamaResponding(fetchImpl)) return { ok: true, started: false };
+  let launchError = null;
   if (!ollamaServerChild || ollamaServerChild.exitCode !== null || ollamaServerChild.killed) {
     const child = (deps.spawn || spawn)(bin, ['serve'], {
       windowsHide: true,
@@ -516,6 +521,10 @@ export async function ensureOllamaServer(deps = {}) {
       env: { ...process.env, OLLAMA_HOST: '127.0.0.1:11434' },
     });
     ollamaServerChild = child;
+    child.on?.('error', (err) => {
+      launchError = err;
+      if (ollamaServerChild === child) ollamaServerChild = null;
+    });
     child.on?.('exit', () => {
       if (ollamaServerChild === child) ollamaServerChild = null;
     });
@@ -523,6 +532,7 @@ export async function ensureOllamaServer(deps = {}) {
   }
   const deadline = Date.now() + Math.max(1000, Number(deps.timeoutMs) || 15000);
   while (Date.now() < deadline) {
+    if (launchError) throw new Error(`Could not launch Ollama: ${launchError.message}`);
     if (await ollamaResponding(fetchImpl)) return { ok: true, started: true };
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
@@ -573,6 +583,9 @@ export async function localChat(messages, options = {}, deps = {}) {
       error: 'The selected local text model cannot inspect screenshots. Select Local Ollama vision or use the configured vision endpoint.',
     };
   }
+  if (images.length && !(messages || []).some((message) => message?.role === 'user')) {
+    return { ok: false, error: 'A local vision request needs a user message to attach the screenshot to.' };
+  }
   // A reasoning model thinks before it answers, and the callers' own timeout is
   // the budget: taking the shorter of the two cut every answer off mid-thought.
   const timeoutMs = Number(options.timeoutMs) || 300000;
@@ -590,7 +603,11 @@ export async function localChat(messages, options = {}, deps = {}) {
       else if (!deps.hasOllama) await ensureOllamaServer({ fetch: fetchImpl });
       nativeOllamaVision = localVisionSelected && images.length > 0;
       base = nativeOllamaVision ? `${OLLAMA_URL}/api` : `${OLLAMA_URL}/v1`;
-      model = String(options.model || (nativeOllamaVision ? settings.localVisionModelName || DEFAULT_LOCAL_VISION_MODEL : settings.localModelName || 'qwen2.5:0.5b'));
+      model = String(
+        nativeOllamaVision
+          ? options.model || settings.localVisionModelName || DEFAULT_LOCAL_VISION_MODEL
+          : settings.localModelName || 'qwen2.5:0.5b'
+      );
     } else {
       if (!hasLlama) return { ok: false, error: 'llama-server is not installed.' };
       const status = llamaServerStatus();
@@ -661,6 +678,7 @@ export async function localChat(messages, options = {}, deps = {}) {
               ...(options.format === 'json' ? { response_format: { type: 'json_object' } } : {}),
             }
       ),
+      redirect: nativeOllamaVision ? 'error' : 'follow',
       signal: controller.signal,
     });
     if (!res.ok) {

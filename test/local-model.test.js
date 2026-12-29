@@ -62,6 +62,7 @@ test('status reports what is installed without touching the network', () => {
   assert.equal(status.models.length, 1);
   assert.equal(status.ready, true, 'a runtime and a model are enough');
   assert.equal(status.provider, 'llamacpp');
+  assert.equal(status.localVisionModelDownloaded, false, 'an empty download record does not mean the default vision model is installed');
 });
 
 test('the local chat answers through Ollama on the OpenAI route', async () => {
@@ -82,7 +83,7 @@ test('the local chat answers through Ollama on the OpenAI route', async () => {
   const tokens = [];
   const result = await local.localChat(
     [{ role: 'user', content: 'hi' }],
-    { onToken: (piece) => tokens.push(piece) },
+    { model: 'remote-planner-model', onToken: (piece) => tokens.push(piece) },
     { fetch: fakeFetch, hasOllama: () => true }
   );
   assert.equal(result.ok, true);
@@ -134,7 +135,7 @@ test('local vision sends screenshot bytes only to the native Ollama vision route
     {
       hasOllama: () => true,
       fetch: async (url, init) => {
-        seen.push({ url, body: JSON.parse(init.body) });
+        seen.push({ url, body: JSON.parse(init.body), redirect: init.redirect });
         return { ok: true, status: 200, json: async () => ({ message: { content: 'A settings window is open.' } }) };
       },
     }
@@ -146,6 +147,19 @@ test('local vision sends screenshot bytes only to the native Ollama vision route
   assert.equal(seen[0].body.model, 'qwen3-vl:2b-instruct-q4_K_M');
   assert.equal(seen[0].body.messages[1].images[0], 'c2NyZWVuc2hvdA==');
   assert.equal(seen[0].body.stream, false);
+  assert.equal(seen[0].redirect, 'error', 'a local service cannot redirect screenshot bytes away from this PC');
+});
+
+test('a local vision request without a user message fails before contacting Ollama', async () => {
+  let called = false;
+  const result = await local.localChat(
+    [{ role: 'system', content: 'Inspect the screenshot.' }],
+    { provider: 'ollama', settings: { visionModelSource: 'local-ollama' }, images: ['base64pixels'] },
+    { hasOllama: () => true, fetch: async () => { called = true; } }
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.error, /needs a user message/);
+  assert.equal(called, false);
 });
 
 test('local vision model installation pulls the selected Ollama model explicitly', async () => {
