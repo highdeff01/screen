@@ -54,6 +54,7 @@ import {
   screenReviewCheck,
   shouldReviewStep,
 } from './screen-review.js';
+import { finalConsistencyReview } from './step-review.js';
 import { diffRegion, diffSignatures, signatureHash, shouldAuditVisual, visualChangeMatters } from './visual.js';
 import { adaptiveAdvice, gateDecision, gateSummary } from './gate.js';
 import { optionsFor, positionLine, positionOf, referenceCompare, whereToNext } from './navigate.js';
@@ -4363,6 +4364,16 @@ async function executeRun(runId) {
       }.`
     );
   }
+  let finalReview = { changes: [] };
+  try {
+    finalReview = finalConsistencyReview(run);
+    if (finalReview.changes.length) {
+      run.reviewNeeded = true;
+      pushLog(run, 'warn', `Final consistency review found ${finalReview.changes.length} contradictory passed result(s).`);
+    }
+  } catch (err) {
+    pushLog(run, 'warn', `Final consistency review skipped: ${err.message}`);
+  }
   for (const step of run.steps) recordLedger(run, step);
   const failedEntries = failedStepEntries(run);
   run.failedSteps = failedEntries;
@@ -4410,6 +4421,10 @@ async function executeRun(runId) {
     run.status = policy === 'continue' || onlyOptional || (run.keptRunning || []).length ? 'needs_review' : 'failed';
   } else {
     run.status = 'passed';
+  }
+  if (run.status === 'passed' && finalReview.changes.length) {
+    run.status = 'needs_review';
+    run.errorSummary = `Final consistency review found ${finalReview.changes.length} step result(s) that disagree with their own evidence.`;
   }
   // A step nothing could read is not a step that passed: the run keeps its
   // unverified checks in front of the operator instead of claiming a clean pass.

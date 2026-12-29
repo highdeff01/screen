@@ -852,7 +852,11 @@ function renderHeader() {
     sentinelBadge.className = s.openFailures ? 'warnbadge' : '';
   }
   const relayBadge = $('#badge-relay');
-  if (relayBadge) relayBadge.textContent = ui.data?.relay?.openReviews ? String(ui.data.relay.openReviews) : '';
+  if (relayBadge) {
+    const pendingRelay = Number(ui.data?.relay?.openReviews || 0) + Number(ui.data?.aiRequests?.open || 0) + (ui.data?.inbox?.open || []).length;
+    relayBadge.textContent = pendingRelay ? String(pendingRelay) : '';
+    relayBadge.title = `${Number(ui.data?.relay?.openReviews || 0)} review(s), ${Number(ui.data?.aiRequests?.open || 0)} checked AI request(s), ${(ui.data?.inbox?.open || []).length} agent question(s)`;
+  }
   const adminBtn = $('#admin-btn');
   if (adminBtn) {
     adminBtn.textContent = ui.auth?.authenticated ? `Admin · ${ui.auth.username}` : 'Admin sign-in';
@@ -2181,10 +2185,12 @@ function renderLiveWatch() {
   const current = live.current || null;
   const event = (live.events || [])[0] || null;
   const suggestions = event?.suggestions || ui.data?.liveSuggestions || [];
+  const overseer = ui.data?.overseer || {};
+  const workflowId = ui.selectedWorkflow || ui.data?.workflows?.[0]?.id || '';
   return `<div class="side-card section-gap" id="live-watch-card">
     <div class="side-card-head"><h3>Live watch</h3>${running ? '<span class="pill live">watching</span>' : '<span class="pill simulated">idle</span>'}</div>
     <div class="side-card-body">
-      <p class="muted small" style="margin-bottom:8px">A read-only background watcher polls the foreground window, captures it when it changes and proposes the next sub-step. Nothing is clicked or typed.</p>
+      <p class="muted small" style="margin-bottom:8px">A read-only background watcher polls the foreground window and captures changes. Starting it also starts the overseer, which checks the active workflow for stalls. Nothing is clicked or typed.</p>
       <div class="row wrap" style="gap:6px;align-items:center">
         <button class="btn btn-sm ${running ? 'btn-ghost' : 'btn-primary'}" data-act="live-watch" data-mode="${running ? 'stop' : 'start'}">${running ? 'Stop watching' : 'Start watching'}</button>
         <span class="dim small">${running ? `every ${live.intervalMs || 500}ms · ${(live.events || []).length} change(s)` : 'not running'}</span>
@@ -2192,6 +2198,12 @@ function renderLiveWatch() {
       ${current ? `<div class="section-gap small"><strong>${esc(current.process || 'window')}</strong> · ${esc(current.title || '(no title)')}<br><span class="dim">${esc(current.at || '')}${current.capture ? ` · ${esc(current.capture)}` : ''}</span></div>` : running ? '<p class="dim small section-gap">Waiting for the first foreground change…</p>' : ''}
       ${suggestions.length ? `<div class="section-gap"><span class="dim small">Next sub-steps</span><ul class="small" style="margin:4px 0 0;padding-left:16px">${suggestions.map((s) => `<li><strong>${esc(s.type)}</strong> — ${esc(s.name)}${s.why ? `<br><span class="dim">${esc(s.why)}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
       ${(live.errors || []).length ? `<pre class="console-out err section-gap">${esc(live.errors[0].message || '')}</pre>` : ''}
+      <div class="section-gap" style="border-top:1px solid var(--line);padding-top:10px">
+        <div class="row wrap" style="gap:6px;align-items:center"><strong>Overseer</strong><span class="badge ${overseer.running ? 'okbadge' : ''}">${overseer.running ? `watching · every ${Number(overseer.intervalMs || 2000)}ms` : 'idle'}</span><span class="spacer"></span><button class="btn btn-sm ${overseer.running ? 'btn-ghost' : 'btn-primary'}" data-act="overseer-toggle" data-mode="${overseer.running ? 'stop' : 'start'}">${overseer.running ? 'Stop overseer' : 'Start overseer'}</button><button class="btn btn-sm btn-ghost" data-act="overseer-sample">Sample now</button></div>
+        <p class="dim small" style="margin:5px 0 0">It reads the run and foreground window for stalls, then suggests a workflow change. It never clicks or types on its own.</p>
+        ${(overseer.suggestions || []).length ? `<div class="stack" style="gap:7px;margin-top:8px">${overseer.suggestions.slice(0, 5).map((item) => `<div class="hint-box small"><div class="row wrap" style="gap:6px"><strong>${esc(item.title)}</strong><span class="badge">${esc(item.kind)}</span></div><div class="dim" style="margin-top:3px">${esc(item.why)}</div><div class="row" style="gap:6px;margin-top:6px">${workflowId ? `<button class="btn btn-sm" data-act="overseer-apply" data-id="${esc(item.id)}" data-wf="${esc(workflowId)}">Add to workflow</button>` : ''}<button class="btn btn-sm btn-ghost" data-act="overseer-dismiss" data-id="${esc(item.id)}">Dismiss</button></div></div>`).join('')}</div>` : '<p class="dim small" style="margin:7px 0 0">No suggestions yet. Keep the watcher on during a live run to catch repeated stalls.</p>'}
+        ${(overseer.errors || []).length ? `<p class="small preview-error" style="margin:6px 0 0">${esc(overseer.errors.at(-1).error)}</p>` : ''}
+      </div>
     </div>
   </div>`;
 }
@@ -5550,6 +5562,8 @@ function renderPython() {
           <tr><td class="mono">POST /api/workflows/:id/runs</td><td>Queue a run: <span class="mono">{ "mode": "dry" | "live" }</span>.</td></tr>
           <tr><td class="mono">GET /api/runs/:id</td><td>Step statuses, errors, evidence and diagnosis.</td></tr>
           <tr><td class="mono">GET /api/models</td><td>List models from the configured server.</td></tr>
+          <tr><td class="mono">POST /api/ai-requests</td><td>Ask a checked question; answer and recheck routes keep the result tied to its expected shape.</td></tr>
+          <tr><td class="mono">GET /api/overseer</td><td>Read live overseer status and reviewable workflow suggestions.</td></tr>
           <tr><td class="mono">GET /api/examples</td><td>Refined workflow templates.</td></tr>
           <tr><td class="mono">GET /api/files/raw?path=…</td><td>Download a capture or note.</td></tr>
         </tbody>
@@ -6859,6 +6873,51 @@ function renderSentinel() {
 }
 
 /* ------------------------------------------------------------------ relay */
+function renderAiRequestsCard() {
+  const summary = ui.data?.aiRequests || {};
+  const requests = Array.isArray(ui.aiRequestList) ? ui.aiRequestList : [];
+  const workflowId = ui.selectedWorkflow || ui.data?.workflows?.[0]?.id || '';
+  const openStatuses = new Set(['open', 'recheck', 'fallback']);
+  return `<section class="card" id="ai-requests-card">
+    <div class="card-head"><h3>AI requests</h3><span class="dim small">${Number(summary.open || 0)} waiting · ${Number(summary.matched || 0)} matched · ${Number(summary.total || 0)} total</span></div>
+    <div class="card-body">
+      <p class="small dim" style="margin-top:0">Agents can ask the desk a question with an expected answer shape. Answers are checked, can be rechecked against live evidence, and can be added to a workflow after review.</p>
+      <div class="row wrap" style="gap:7px;align-items:end">
+        <label class="field" style="margin:0;flex:2;min-width:210px"><span>Question</span><input id="ai-request-question" class="input" placeholder="What detail is missing?" /></label>
+        <label class="field" style="margin:0;min-width:110px"><span>Answer type</span><select id="ai-request-type" class="input"><option value="contains">contains</option><option value="exact">exact</option><option value="regex">pattern</option><option value="number">number</option><option value="boolean">yes or no</option><option value="tokens">key details</option></select></label>
+        <label class="field" style="margin:0;flex:1;min-width:150px"><span>Expected value</span><input id="ai-request-pattern" class="input" placeholder="optional for number / yes or no" /></label>
+        <label class="field" style="margin:0;min-width:150px"><span>Workflow</span><select id="ai-request-workflow" class="input"><option value="">Record only</option>${(ui.data?.workflows || []).map((workflow) => `<option value="${esc(workflow.id)}" ${workflow.id === workflowId ? 'selected' : ''}>${esc(workflow.name)}</option>`).join('')}</select></label>
+        <button class="btn btn-sm btn-primary" data-act="ai-request-create">Ask</button>
+      </div>
+      ${requests.length ? `<div class="stack" style="gap:8px;margin-top:12px">${requests.slice(0, 12).map((request) => `<div class="cc-note">
+        <div class="row wrap" style="gap:6px;align-items:center"><strong class="small">${esc(request.requester)}</strong><span class="badge ${openStatuses.has(request.status) ? 'warnbadge' : request.status === 'matched' ? 'okbadge' : ''}">${esc(request.status)}</span><span class="small dim">${fmtTime(request.at)} · ${request.risk} risk</span><span class="spacer"></span><span class="small dim">${request.attempts || 0} tries</span></div>
+        <p class="small" style="margin:5px 0">${esc(request.question)}</p>
+        <div class="small dim">expects ${esc(request.expectancy?.type || 'answer')}${request.expectancy?.pattern ? ` · ${esc(request.expectancy.pattern)}` : ''}${request.workflowId ? ` · workflow ${esc(request.workflowId)}` : ''}</div>
+        ${(request.answers || []).length ? `<div class="small" style="margin-top:5px">Latest: “${esc(request.answers[0].value)}” · ${request.answers[0].matched ? 'matched' : esc(request.answers[0].reason || 'not matched')}</div>` : ''}
+        <div class="row wrap" style="gap:6px;margin-top:7px">
+          ${openStatuses.has(request.status) ? `<input id="ai-request-answer-${esc(request.id)}" class="input" placeholder="answer or observed value" style="flex:1;min-width:190px" /><button class="btn btn-sm btn-primary" data-act="ai-request-answer" data-id="${esc(request.id)}">Answer</button><button class="btn btn-sm" data-act="ai-request-recheck" data-id="${esc(request.id)}">Recheck</button><button class="btn btn-sm btn-ghost" data-act="ai-request-cancel" data-id="${esc(request.id)}">Cancel</button>` : ''}
+          <button class="btn btn-sm btn-ghost" data-act="ai-request-tradeoff" data-id="${esc(request.id)}">Tradeoff</button>
+          ${request.status === 'matched' ? `<button class="btn btn-sm btn-ghost" data-act="ai-request-replication" data-id="${esc(request.id)}">Check replication</button><button class="btn btn-sm" data-act="ai-request-settle" data-id="${esc(request.id)}">Settle plan</button>${request.plan?.settledAt ? `<button class="btn btn-sm btn-primary" data-act="ai-request-apply" data-id="${esc(request.id)}">Apply answer</button>` : ''}` : ''}
+          ${request.tradeoff ? `<span class="badge">${esc(request.tradeoff.mode)} · ${esc(request.tradeoff.reason)}</span>` : ''}
+          ${request.plan ? `<span class="badge ${request.plan.verdict === 'good' ? 'okbadge' : 'warnbadge'}">plan ${esc(request.plan.verdict)}</span>` : ''}
+        </div>
+      </div>`).join('')}</div>` : '<p class="muted small" style="margin:10px 0 0">No AI requests yet. Connected agents can create one through <span class="mono">POST /api/ai-requests</span>.</p>'}
+    </div>
+  </section>`;
+}
+
+async function loadAiRequests({ repaint = true } = {}) {
+  const res = await api('/api/ai-requests');
+  if (!res.ok) return res;
+  ui.aiRequestList = res.requests || [];
+  if (res.status) ui.data.aiRequests = res.status;
+  if (repaint && ui.view === 'relay') {
+    const card = document.getElementById('ai-requests-card');
+    if (card) card.outerHTML = renderAiRequestsCard();
+  }
+  return res;
+}
+
 function renderRelay() {
   const relay = ui.data?.relay || {};
   const links = relay.links || [];
@@ -6866,6 +6925,7 @@ function renderRelay() {
   const exchanges = relay.exchanges || [];
   const requests = ui.data?.inbox?.open || [];
   const pipeline = ui.data?.pipeline || {};
+  if (!Array.isArray(ui.aiRequestList)) void loadAiRequests({ repaint: false });
 
   return `
   <div class="page-head">
@@ -6959,6 +7019,8 @@ function renderRelay() {
           </div>`).join('')}</div>` : '<p class="muted small" style="margin-top:10px">No open requests.</p>'}
       </div>
     </section>
+
+    ${renderAiRequestsCard()}
 
     <section class="card">
       <div class="card-head"><h3>Pipeline</h3><span class="dim small">${pipeline.busy ? `${pipeline.busy} running` : 'idle'} · ${pipeline.queued?.length || 0} queued</span></div>
@@ -8149,6 +8211,65 @@ async function runAction(name, ds, el) {
       render();
       break;
     }
+    case 'ai-request-create': {
+      const question = $('#ai-request-question')?.value?.trim();
+      const type = $('#ai-request-type')?.value || 'contains';
+      const pattern = $('#ai-request-pattern')?.value?.trim() || '';
+      const workflowId = $('#ai-request-workflow')?.value || null;
+      if (!question) return toast('Enter a question first.', 'error');
+      const body = {
+        question,
+        requester: 'operator',
+        audience: 'user',
+        workflowId,
+        risk: 'medium',
+        expectancy: { type, pattern },
+      };
+      const res = await api('/api/ai-requests', { method: 'POST', body });
+      if (!res.ok) return toast(res.error || 'Could not create the AI request.', 'error');
+      if ($('#ai-request-question')) $('#ai-request-question').value = '';
+      if ($('#ai-request-pattern')) $('#ai-request-pattern').value = '';
+      toast('AI request added to the desk.', 'ok');
+      await loadAiRequests();
+      break;
+    }
+    case 'ai-request-answer':
+    case 'ai-request-recheck': {
+      const value = $(`#ai-request-answer-${CSS.escape(ds.id)}`)?.value?.trim();
+      if (!value) return toast('Enter an answer or observed value first.', 'error');
+      const recheck = act === 'ai-request-recheck';
+      const res = await api(`/api/ai-requests/${encodeURIComponent(ds.id)}/${recheck ? 'recheck' : 'answer'}`, {
+        method: 'POST',
+        body: recheck ? { observed: value } : { value },
+      });
+      if (!res.ok) return toast(res.error || 'The answer could not be checked.', 'error');
+      toast(res.request?.status === 'matched' ? 'Answer matched the expected shape.' : `Answer recorded · ${res.request?.status || 'updated'}.`, res.request?.status === 'matched' ? 'ok' : '');
+      await loadAiRequests();
+      break;
+    }
+    case 'ai-request-cancel':
+    case 'ai-request-replication':
+    case 'ai-request-tradeoff':
+    case 'ai-request-settle':
+    case 'ai-request-apply': {
+      const suffix = {
+        'ai-request-cancel': 'cancel',
+        'ai-request-replication': 'replication',
+        'ai-request-tradeoff': 'tradeoff',
+        'ai-request-settle': 'settle-plan',
+        'ai-request-apply': 'apply',
+      }[act];
+      const res = await api(`/api/ai-requests/${encodeURIComponent(ds.id)}/${suffix}`, { method: 'POST', body: {} });
+      if (!res.ok) return toast(res.error || 'The AI request action failed.', 'error');
+      if (act === 'ai-request-apply') {
+        toast(res.created ? 'The answer was added as a workflow step.' : 'The answer was applied to the workflow.', 'ok');
+        await refresh();
+      } else {
+        if (act === 'ai-request-settle') toast(res.plan?.verdict === 'good' ? 'Request plan is ready to apply.' : 'Request plan needs more evidence.', res.plan?.verdict === 'good' ? 'ok' : '');
+        await loadAiRequests();
+      }
+      break;
+    }
     case 'inbox-answer': {
       const text = $(`#inbox-answer-${CSS.escape(ds.id)}`)?.value?.trim();
       if (!text) return toast('Write the answer first', 'error');
@@ -8916,9 +9037,44 @@ async function runAction(name, ds, el) {
         render();
         break;
       }
-      ui.controlOut = mode === 'start' ? `Live watch running every ${res.monitor.intervalMs}ms with captures ${res.monitor.capture ? 'on' : 'off'}.` : 'Live watch stopped.';
+      ui.controlOut = mode === 'start' ? `Live watch running every ${res.monitor.intervalMs}ms with captures ${res.monitor.capture ? 'on' : 'off'}; overseer ${res.overseer?.running ? 'on' : 'unavailable'}.` : 'Live watch stopped.';
       ui.controlErr = false;
       await refresh();
+      break;
+    }
+    case 'overseer-toggle': {
+      const mode = ds.mode === 'stop' ? 'stop' : 'start';
+      const res = await api('/api/overseer', { method: 'POST', body: { action: mode } });
+      if (!res.ok) {
+        ui.controlOut = res.error || 'The overseer could not be updated.';
+        ui.controlErr = true;
+        render();
+        break;
+      }
+      ui.controlOut = mode === 'start' ? 'Overseer is watching the live workflow.' : 'Overseer stopped.';
+      ui.controlErr = false;
+      await refresh();
+      break;
+    }
+    case 'overseer-sample': {
+      const res = await api('/api/overseer', { method: 'POST', body: { action: 'sample' } });
+      if (!res.ok) return toast(res.error || 'Overseer sample failed.', 'error');
+      ui.data.overseer = res.overseer || ui.data.overseer;
+      render();
+      break;
+    }
+    case 'overseer-apply': {
+      const res = await api(`/api/overseer/${encodeURIComponent(ds.id)}/apply`, { method: 'POST', body: { workflowId: ds.wf } });
+      if (!res.ok) return toast(res.error || 'Could not add the overseer suggestion.', 'error');
+      toast(`Added “${res.step?.name || 'overseer step'}” to the workflow.`, 'ok');
+      await refresh();
+      break;
+    }
+    case 'overseer-dismiss': {
+      const res = await api(`/api/overseer/${encodeURIComponent(ds.id)}/dismiss`, { method: 'POST' });
+      if (!res.ok) return toast(res.error || 'Could not dismiss the suggestion.', 'error');
+      ui.data.overseer = res.overseer || ui.data.overseer;
+      render();
       break;
     }
     case 'policy-set':
@@ -11637,13 +11793,15 @@ async function boot() {
   // rebuilding the whole view.
   setInterval(() => { if (ui.vision?.running || ui.visionReview?.enabled) loadVision(); }, 1500);
   setInterval(loadHealth, 60000);
+  setInterval(() => { if (ui.view === 'relay') loadAiRequests().catch(() => {}); }, 4000);
   setInterval(async () => {
-    if (!ui.data?.live?.running) return;
+    if (!ui.data?.live?.running && !ui.data?.overseer?.running) return;
     const card = document.getElementById('live-watch-card');
     if (!card) return;
     const res = await api('/api/live/monitor');
     if (!res.ok || !res.monitor) return;
     ui.data.live = res.monitor;
+    ui.data.overseer = res.overseer || ui.data.overseer || {};
     ui.data.liveSuggestions = (res.monitor.events || [])[0]?.suggestions || [];
     const fresh = document.getElementById('live-watch-card');
     if (fresh) fresh.outerHTML = renderLiveWatch();
