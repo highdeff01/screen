@@ -276,7 +276,6 @@ export function createCaptureStream({
         stop();
         failure = `The capture worker did not answer within ${timeoutMs} ms.`;
       }, timeoutMs);
-      waiter.timer.unref?.();
       waiters.push(waiter);
       try {
         child.stdin.write('\n');

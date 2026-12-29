@@ -12,12 +12,16 @@ const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
 const presenter = await load('server/foreground-presenter.js');
 
-after(() => {
+after(async () => {
+  // A run settles its visible status just before its final queued bookkeeping
+  // finishes. Let that work cross the store's short debounce window before
+  // flushing and removing this file-backed test database.
+  await new Promise((resolve) => setTimeout(resolve, 100));
   try {
     store.flush();
   } finally {
     process.chdir(root);
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 
@@ -65,6 +69,12 @@ test('the presenter reports app, AI action, verification and learned position', 
   presenter.presenterFinish(run, workflow, { passed: true });
   assert.equal(run.presenter.summary.goalMet, true);
   assert.equal(presenter.activePresenter().runId, run.id);
+  // A stale persisted active flag must not resurrect a presenter after its run
+  // has settled; the finished run remains visible through the run history.
+  run.status = 'needs_review';
+  run.presenter.active = true;
+  run.presenter.ai = { status: 'acting', action: 'key', detail: 'stale step' };
+  assert.equal(presenter.activePresenter(), null);
   store.flush();
 });
 

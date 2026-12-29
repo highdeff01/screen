@@ -1487,7 +1487,6 @@ function runOnce(command, args, { timeoutMs = 20000, cwd = ROOT } = {}) {
       }
       done({ code: -1, out: 'check timed out' });
     }, timeoutMs);
-    timer.unref?.();
   });
 }
 
@@ -1500,7 +1499,7 @@ async function checkDraftSyntax(file, content) {
   }
   const draftDir = path.join(DATA, 'drafts');
   fs.mkdirSync(draftDir, { recursive: true });
-  const draft = path.join(draftDir, `draft-${process.pid}${ext}`);
+  const draft = path.join(draftDir, `draft-${process.pid}-${crypto.randomBytes(5).toString('hex')}${ext}`);
   fs.writeFileSync(draft, String(content ?? ''));
   const result =
     language === 'python'

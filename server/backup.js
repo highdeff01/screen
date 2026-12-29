@@ -249,7 +249,13 @@ async function syncMirror({ git, dir, branch, maxDeletes }) {
     }
     const add = await git(['add', '-A'], dir);
     if (!add.ok) return { ok: false, error: add.stderr || 'git add failed in the backup folder.' };
-    const commit = await git(['commit', '-m', `Backup changes to ${parsed.modified.concat(parsed.deletions).slice(0, 8).join(', ')}`], dir);
+    // A clone does not inherit this machine's git identity. Give the automated
+    // commit a stable, local identity instead of relying on global git config.
+    const commit = await git([
+      '-c', 'user.name=Sightline Backup',
+      '-c', 'user.email=sightline-backup@localhost',
+      'commit', '-m', `Backup changes to ${parsed.modified.concat(parsed.deletions).slice(0, 8).join(', ')}`,
+    ], dir);
     if (!commit.ok && !/nothing to commit|no changes added/i.test(`${commit.stdout}\n${commit.stderr}`)) {
       return { ok: false, error: commit.stderr || commit.stdout || 'git commit failed in the backup folder.' };
     }

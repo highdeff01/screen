@@ -1,62 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import net from 'node:net';
-import { once } from 'node:events';
 import { writeFrame } from '../server/runspace.js';
 
-// The host answers a write only once it reads the pipe. A host that stalls
-// before reading leaves the write callback uncalled, so ask() used to wait on
-// it forever (the 180 s hang) instead of failing and starting a fresh host.
-// The pipe is used rather than a socket because a loopback TCP write callback
-// returns at once; only a pipe the reader never drains can stall one.
-const windowsOnly = { skip: process.platform !== 'win32' && 'named pipes are Windows only' };
-
-let counter = 0;
-
-function pipeName(label) {
-  counter += 1;
-  return `\\\\.\\pipe\\sightline-test-${process.pid}-${label}-${counter}-${Date.now().toString(36)}`;
-}
-
-/** A named pipe whose connections are accepted and never read. */
-function stalledPipe(name) {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer(() => {
-      // The host that never reads: no 'data' listener is ever attached.
-    });
-    server.once('error', reject);
-    server.listen(name, () => resolve(server));
-  });
-}
-
-/** A named pipe that drains whatever is written. */
-function drainingPipe(name) {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer((socket) => {
-      socket.on('data', () => {});
-      socket.on('error', () => {});
-    });
-    server.once('error', reject);
-    server.listen(name, () => resolve(server));
-  });
-}
-
-async function connect(name) {
-  const socket = net.connect(name);
-  socket.on('error', () => {});
-  await once(socket, 'connect');
-  return socket;
-}
-
-/** Stop listening; a server whose pipe was never read may not end, so this is not awaited. */
-function close(server) {
-  try {
-    server.close();
-  } catch {
-    // already closed
-  }
-}
-
+// A host that never drains a framed script leaves the write callback uncalled,
+// so ask() must fail on its own deadline instead of waiting forever.
 /** A framed script big enough to fill the pipe's buffering. */
 function bigFrame(bytes) {
   const payload = Buffer.alloc(bytes, 0x61);
@@ -66,10 +13,8 @@ function bigFrame(bytes) {
   return frame;
 }
 
-test('a write to a stalled runspace pipe gives up on its own deadline', windowsOnly, async () => {
-  const name = pipeName('stalled');
-  const server = await stalledPipe(name);
-  const socket = await connect(name);
+test('a write that never drains gives up on its own deadline', async () => {
+  const socket = { write: () => true, destroy() {} };
   let tornDown = 0;
   const started = Date.now();
   try {
@@ -83,14 +28,11 @@ test('a write to a stalled runspace pipe gives up on its own deadline', windowsO
     assert.ok(elapsed < 5000, `the write is bounded, gave up after ${elapsed} ms`);
   } finally {
     socket.destroy();
-    close(server);
   }
 });
 
-test('a write to a draining runspace pipe resolves and calls no timeout hook', windowsOnly, async () => {
-  const name = pipeName('drained');
-  const server = await drainingPipe(name);
-  const socket = await connect(name);
+test('a drained write resolves and calls no timeout hook', async () => {
+  const socket = { write: (_frame, done) => { queueMicrotask(done); return true; }, destroy() {} };
   let tornDown = 0;
   const started = Date.now();
   try {
@@ -99,6 +41,5 @@ test('a write to a draining runspace pipe resolves and calls no timeout hook', w
     assert.ok(Date.now() - started < 2000, 'a drained write resolves at once');
   } finally {
     socket.destroy();
-    close(server);
   }
 });

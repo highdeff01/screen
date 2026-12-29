@@ -92,7 +92,7 @@ test('a live run runs the declared hand-off steps after its verdict', async () =
   const wf = workflow('wf_handoff_live', { enabled: true, steps: RESTORE_STEPS });
   d.workflows = [wf];
 
-  const run = engine.createRun(wf, { dryRun: false, repair: false, aiReplan: false });
+  const run = engine.createRun(wf, { dryRun: false, probe: stubProbe(), repair: false, aiReplan: false });
   const finished = await engine.waitForRun(run.id, { timeoutMs: 90000, intervalMs: 20 });
 
   assert.equal(finished.dryRun, false, 'the live run was not downgraded to a simulation');
@@ -325,7 +325,7 @@ test('a failing hand-off step is reported but never changes the verdict', async 
   });
   d.workflows = [wf];
 
-  const run = engine.createRun(wf, { dryRun: false, repair: false, aiReplan: false });
+  const run = engine.createRun(wf, { dryRun: false, probe: stubProbe(), repair: false, aiReplan: false });
   const finished = await engine.waitForRun(run.id, { timeoutMs: 90000, intervalMs: 20 });
 
   assert.equal(finished.dryRun, false, 'the live run was not downgraded to a simulation');

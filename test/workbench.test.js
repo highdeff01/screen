@@ -432,7 +432,9 @@ test('tasks are assembled from the project and continue until one fails', { time
   assert.ok(pendingLeft.length > 0, 'tasks after the failure are left for a retry');
 });
 
-test('an app view is only offered for a tkinter file, and builds a real window', async () => {
+test('an app view is only offered for a tkinter file, and builds a real window', {
+  skip: process.platform !== 'win32' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && 'a GUI display is required',
+}, async () => {
   const notTk = await wb.previewApp({ file: `${relA}/src/a.js` });
   assert.equal(notTk.ok, false);
   assert.match(notTk.error, /python/i);

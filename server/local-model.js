@@ -66,8 +66,11 @@ export function catalogEntry(id) {
 
 /** A model file is a plain name in models/ — never a path from a request. */
 export function safeModelFile(name) {
-  const base = path.basename(String(name || '').trim());
-  if (!base || base !== String(name || '').trim()) return '';
+  const value = String(name || '').trim();
+  // Settings may be moved between Windows and POSIX installs. Both path
+  // separators must be rejected before a name reaches the models folder.
+  const base = value.split(/[\\/]/).pop();
+  if (!base || base !== value) return '';
   if (!/\.gguf$/i.test(base)) return '';
   return base;
 }

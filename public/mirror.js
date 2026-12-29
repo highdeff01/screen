@@ -130,6 +130,7 @@ function renderControls() {
   $('#tab-approvals').textContent = ui.state.pending || '';
   $('#tab-notes').textContent = ui.state.notes.length || '';
   $('#tab-log').textContent = (lane()?.thoughts || []).length || '';
+  updateDeckControls();
 }
 
 /* ------------------------------------------------------------------ lanes */
@@ -233,12 +234,28 @@ function recall(key, fallback = '') {
 }
 
 function mirrorSignal(live = Boolean(ui.stream)) {
-  const signal = { at: Date.now(), live, owner: ui.owner };
+  const at = Date.now();
+  lastSignalAt = at;
+  const signal = { at, live, owner: ui.owner };
   try {
     localStorage.setItem('sightline-mirror-session', JSON.stringify(signal));
     localStorage.setItem('sightline-mirror-signal', JSON.stringify(signal));
   } catch {
     /* the capture still works without cross-tab notifications */
+  }
+}
+
+let lastSignalAt = 0;
+function mirrorHeartbeat() {
+  if (!ui.stream || Date.now() - lastSignalAt < 5000) return;
+  lastSignalAt = Date.now();
+  try {
+    // The console uses this timestamp to show whether the browser capture is
+    // still alive. Keep its heartbeat current even when the screen is static;
+    // don't fan out a full mirror refresh unless a frame or setting changed.
+    localStorage.setItem('sightline-mirror-session', JSON.stringify({ at: lastSignalAt, live: true, owner: ui.owner }));
+  } catch {
+    /* the mirror keeps sampling without cross-tab status */
   }
 }
 
@@ -359,7 +376,10 @@ function stopMirror() {
 
 function scheduleSampling() {
   clearInterval(ui.sampler);
-  ui.sampler = setInterval(() => readFrame(), Number($('#interval').value) || 1500);
+  ui.sampler = setInterval(() => {
+    mirrorHeartbeat();
+    readFrame();
+  }, Number($('#interval').value) || 1500);
 }
 
 async function readFrame({ force = false } = {}) {
@@ -760,6 +780,12 @@ document.querySelectorAll('.tab').forEach((tab) => {
 
 let lastSlides = null;
 
+function updateDeckControls() {
+  const hasFrames = (ui.state?.recentFrames || []).length > 0;
+  $('#create-video').disabled = recording || !hasFrames;
+  $('#record-video').disabled = recording || !lastSlides?.length;
+}
+
 $('#build-deck').addEventListener('click', async () => {
   try {
     const out = await api('/api/mirror/decks', { method: 'POST', body: { laneId: ui.lane, title: lane()?.name || '', frames: (ui.state?.recentFrames || []).map((frame) => frame.id) } });
@@ -770,7 +796,7 @@ $('#build-deck').addEventListener('click', async () => {
     const link = $('#open-deck');
     link.href = out.url;
     link.hidden = false;
-  $('#record-video').disabled = false;
+    updateDeckControls();
     toast('Deck built from the current mirror.');
   } catch (error) {
     toast(error.message, 'bad');
@@ -875,56 +901,75 @@ async function recordDeck({ label = 'mirror-deck' } = {}) {
   if (recording) return toast('A video is already recording.', 'bad');
   if (!lastSlides?.length) return toast('Build a deck first.', 'bad');
   if (typeof MediaRecorder === 'undefined') return toast('This browser cannot record video.', 'bad');
-  const board = document.createElement('canvas');
-  board.width = 1280;
-  board.height = 720;
-  const context = board.getContext('2d');
-  const stream = board.captureStream(30);
-  const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((type) => MediaRecorder.isTypeSupported(type));
-  const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2500000 } : undefined);
-  const chunks = [];
-  recorder.ondataavailable = (event) => {
-    if (event.data.size) chunks.push(event.data);
-  };
-  const finished = new Promise((resolve) => {
-    recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
-  });
-
   recording = true;
   el.recordBar.hidden = false;
-  $('#record-video').disabled = true;
-  $('#create-video').disabled = true;
-  recorder.start(200);
-  const holdMs = 2600;
+  updateDeckControls();
+  let stream = null;
+  let recorder = null;
   try {
+    const board = document.createElement('canvas');
+    board.width = 1280;
+    board.height = 720;
+    const context = board.getContext('2d');
+    if (!context) throw new Error('The browser could not open a video canvas.');
+    stream = board.captureStream(30);
+    const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((type) => MediaRecorder.isTypeSupported(type));
+    recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2500000 } : undefined);
+    const chunks = [];
+    let recordingError = null;
+    recorder.ondataavailable = (event) => {
+      if (event.data.size) chunks.push(event.data);
+    };
+    const finished = new Promise((resolve) => {
+      recorder.onerror = (event) => {
+        recordingError = event.error || new Error('The browser stopped recording unexpectedly.');
+        try {
+          if (recorder.state !== 'inactive') recorder.stop();
+        } catch {
+          // The recorder can already be stopping after an error event.
+        }
+      };
+      recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
+    });
+    recorder.start(200);
+    const holdMs = 2600;
     for (let index = 0; index < lastSlides.length; index += 1) {
       const started = performance.now();
       await drawSlide(context, lastSlides[index], index, lastSlides.length);
       el.recordLabel.textContent = `recording slide ${index + 1} / ${lastSlides.length}`;
       while (performance.now() - started < holdMs) {
+        if (recordingError) throw recordingError;
         await drawSlide(context, lastSlides[index], index, lastSlides.length);
         el.recordProgress.value = (index + (performance.now() - started) / holdMs) / lastSlides.length;
         await sleep(1000 / 30);
       }
     }
-  } finally {
     if (recorder.state !== 'inactive') recorder.stop();
+    const blob = await finished;
+    if (recordingError) throw recordingError;
+    if (!blob.size) throw new Error('The browser produced an empty video.');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${label}-${Date.now().toString(36)}.webm`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    toast(`Recorded ${lastSlides.length} slides (${Math.round(blob.size / 1024)} KB).`);
+    return { ok: true, bytes: blob.size };
+  } finally {
+    try {
+      if (recorder && recorder.state !== 'inactive') recorder.stop();
+    } catch {
+      // The recorder may already have stopped after a browser error.
+    }
+    for (const track of stream?.getTracks?.() || []) track.stop();
+    el.recordBar.hidden = true;
+    recording = false;
+    updateDeckControls();
   }
-  const blob = await finished;
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${label}-${Date.now().toString(36)}.webm`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
-  el.recordBar.hidden = true;
-  recording = false;
-  $('#record-video').disabled = false;
-  $('#create-video').disabled = false;
-  toast(`Recorded ${lastSlides.length} slides (${Math.round(blob.size / 1024)} KB).`);
 }
 
-$('#record-video').addEventListener('click', () => recordDeck({ label: 'mirror-deck' }));
+$('#record-video').addEventListener('click', () => recordDeck({ label: 'mirror-deck' }).catch((error) => toast(`Video could not be recorded: ${error.message}`, 'bad')));
 
 // Create video: the deck is built from this lane and the frames the mirror
 // actually read, so the video is made of the screens behind the labels rather
@@ -932,7 +977,7 @@ $('#record-video').addEventListener('click', () => recordDeck({ label: 'mirror-d
 $('#create-video').addEventListener('click', async () => {
   if (recording) return toast('A video is already recording.', 'bad');
   try {
-  $('#create-video').disabled = true;
+    $('#create-video').disabled = true;
     const frames = (ui.state?.recentFrames || []).map((frame) => frame.id);
     const out = await api('/api/mirror/decks', {
       method: 'POST',
@@ -946,13 +991,13 @@ $('#create-video').addEventListener('click', async () => {
     const link = $('#open-deck');
     link.href = out.url;
     link.hidden = false;
-  $('#record-video').disabled = false;
+    updateDeckControls();
     toast(shots ? `Video built from ${shots} frame${shots === 1 ? '' : 's'} the mirror read.` : 'Video built. Start the mirror first to include the screens.');
     await recordDeck({ label: 'sightline-video' });
   } catch (error) {
     toast(error.message, 'bad');
   } finally {
-  $('#create-video').disabled = false;
+    updateDeckControls();
   }
 });
 

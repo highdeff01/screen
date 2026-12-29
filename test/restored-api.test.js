@@ -49,11 +49,14 @@ test('restored AI request and overseer routes are connected to the console state
   });
 
   const get = async (route) => fetch(`${base}${route}`).then((res) => res.json());
-  const post = async (route, body = {}) => fetch(`${base}${route}`, {
-    method: 'POST',
-    headers: { origin: base, 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  }).then((res) => res.json());
+  const post = async (route, body = {}) => {
+    const response = await fetch(`${base}${route}`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { ...(await response.json()), httpStatus: response.status };
+  };
 
   let state = null;
   for (let attempt = 0; attempt < 120 && !state?.ok; attempt += 1) {
@@ -81,7 +84,7 @@ test('restored AI request and overseer routes are connected to the console state
 
   const started = await post('/api/overseer', { action: 'start', intervalMs: 1000 });
   if (process.platform !== 'win32') {
-    assert.equal(started.status, 503, 'unsupported desktops report that live monitoring cannot start');
+    assert.equal(started.httpStatus, 503, 'unsupported desktops report that live monitoring cannot start');
     assert.equal(started.overseer, undefined);
     return;
   }

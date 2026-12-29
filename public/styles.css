@@ -106,9 +106,9 @@ a:hover { text-decoration: underline; }
   display: flex; flex-direction: column; gap: 22px;
   padding: 20px 14px; border-right: 1px solid var(--line);
   background: rgba(11, 15, 20, 0.6);
-  position: sticky; top: 60px; height: calc(100vh - 60px);
+  position: sticky; top: 60px; height: calc(100vh - 60px); overflow-y: auto; overflow-x: hidden;
 }
-.rail-group { display: flex; flex-direction: column; gap: 3px; }
+.rail-group { display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; }
 .rail-label { color: var(--dim); font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; padding: 4px 10px 6px; }
 .nav-item {
   display: flex; align-items: center; gap: 10px;
@@ -742,7 +742,7 @@ details.code-wrap summary { cursor: pointer; font-size: 11px; color: var(--dim);
 }
 @media (max-width: 1000px) {
   .shell { grid-template-columns: 1fr; }
-  .rail { position: static; height: auto; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 10px; }
+  .rail { position: static; height: auto; flex-direction: row; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--line); padding: 10px; }
   .rail-group { flex-direction: row; }
   .rail-label, .rail-foot { display: none; }
   .nav-item span:not(.nav-glyph) { display: none; }
@@ -783,6 +783,9 @@ details.code-wrap summary { cursor: pointer; font-size: 11px; color: var(--dim);
 
 /* Run status notification: control and progress without leaving the page. */
 .tray-root { position: fixed; left: 18px; bottom: 18px; z-index: 40; }
+/* The fixed rail occupies the same corner on wide layouts. Keep the run tray
+   in the content column so its controls cannot cover the app navigation. */
+@media (min-width: 1001px) { .tray-root { left: 250px; } }
 .tray {
   width: min(370px, calc(100vw - 36px)); display: flex; flex-direction: column; gap: 8px;
   padding: 11px 12px; border-radius: 13px; background: linear-gradient(180deg, rgba(17,22,30,.98), rgba(12,16,23,.98));

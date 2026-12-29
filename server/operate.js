@@ -235,7 +235,6 @@ async function focusWindow(title) {
 // One live run. Every step records what it did and where; a screenshot follows
 // each action so the outcome can be seen, not assumed.
 export async function operate({ window: target = '', steps = [], live = false, expect = '' } = {}) {
-  if (!IS_WINDOWS) return { ok: false, error: 'Operating a program needs Windows on this build.' };
   const list = Array.isArray(steps) ? steps.filter((step) => step && step.type) : [];
   if (!list.length) return { ok: false, error: 'No steps to run.' };
 
@@ -259,6 +258,8 @@ export async function operate({ window: target = '', steps = [], live = false, e
       error: 'Live operation is not armed. Arm it in the Operate panel first — this is what stops a stray click.',
     };
   }
+
+  if (!IS_WINDOWS) return { ok: false, blocked: true, error: 'Operating a program needs Windows on this build.' };
 
   const ran = [];
   let passed = null;

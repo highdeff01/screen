@@ -11949,6 +11949,23 @@ async function boot() {
 
 boot();
 
+function updateMirrorStatusBadge() {
+  const badge = document.querySelector('[data-mirror-status]');
+  if (!badge) return;
+  let signal = null;
+  try {
+    signal = JSON.parse(localStorage.getItem('sightline-mirror-session') || 'null');
+  } catch {
+    signal = null;
+  }
+  const at = Number(signal?.at);
+  const live = signal?.live === true && Number.isFinite(at) && at > 0 && Date.now() >= at && Date.now() - at < 10000;
+  badge.textContent = live ? 'live' : 'idle';
+  badge.dataset.mirrorStatus = live ? 'live' : 'idle';
+}
+
+updateMirrorStatusBadge();
+
 SYNC_CHANNEL?.addEventListener('message', (event) => {
   if (!event.data || event.data.tab === TAB_ID || event.data.type !== 'state') return;
   const focused = document.activeElement;
@@ -11957,6 +11974,10 @@ SYNC_CHANNEL?.addEventListener('message', (event) => {
 });
 
 window.addEventListener('storage', (event) => {
+  if (event.key === 'sightline-mirror-session' || event.key === 'sightline-mirror-signal') {
+    updateMirrorStatusBadge();
+    return;
+  }
   if (event.key !== 'sightline-state-sync' || !event.newValue) return;
   try {
     const message = JSON.parse(event.newValue);
