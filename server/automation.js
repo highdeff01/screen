@@ -1611,7 +1611,7 @@ foreach ($e in $all) {
   } catch { }
 }
 if (-not $best) { Write-Output '{"found":false,"reason":"element not present"}'; exit 0 }
-if (${invoke ? '$true' : '$false'}) {
+if (${invoke ? '$true' : '$false'} -and $best.controlType -match 'Button|MenuItem') {
   try {
     $pattern = $bestElement.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
     $pattern.Invoke()
@@ -4792,7 +4792,8 @@ try {
       const retryMs = Math.max(100, Math.min(3000, num(p.retryMs, 400)));
       let text = '';
       for (let attempt = 1; attempt <= attempts; attempt++) {
-        text = await readClipboardText();
+        const rawText = await readClipboardText();
+        text = p.trim === false ? String(rawText ?? '') : String(rawText ?? '').replace(/^\s+|\s+$/g, '');
         if (text.length >= minChars) break;
         if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, retryMs));
       }
@@ -5744,6 +5745,9 @@ try {
     const labels = elementLabels(requested);
     const requestedType = str(p.controlType).trim();
     const controlTypes = requestedType ? [requestedType] : [''];
+    const requestedButton = str(p.button, 'left').toLowerCase();
+    const requestedClicks = Math.max(1, Math.min(2, Number(p.clicks) || 1));
+    const canInvoke = requestedButton === 'left' && requestedClicks === 1;
     let el = { found: false, reason: 'not searched' };
     let matchedLabel = '';
     let matchedType = '';
@@ -5752,7 +5756,14 @@ try {
     while (true) {
       outer: for (const label of labels) {
         for (const controlType of controlTypes) {
-          el = await findUiElement({ window: title, name: label, controlType, preferLast: p.preferLast === true, preferRight: p.preferRight === true });
+          el = await findUiElement({
+            window: title,
+            name: label,
+            controlType,
+            preferLast: p.preferLast === true,
+            preferRight: p.preferRight === true,
+            invoke: canInvoke,
+          });
           if (el.found) {
             matchedLabel = label;
             matchedType = controlType;
@@ -5811,26 +5822,12 @@ try {
       // Invoke accessible buttons directly when they expose InvokePattern.
       // This works for webview controls whose UI Automation hit target is not
       // the visible button center (for example Kiro's Copy message button).
-      if (/Button|MenuItem/i.test(el.controlType || '')) {
-        try {
-          const invoked = await findUiElement({
-            window: title,
-            name: matchedLabel || requested,
-            controlType: matchedType || requestedType,
-            preferLast: p.preferLast === true,
-            preferRight: p.preferRight === true,
-            invoke: true,
-          });
-          if (invoked.found && invoked.invoked) {
-            return {
-              output: `Clicked “${el.name || requested}” via UI Automation InvokePattern.`,
-              clickPoint: { x, y, method: 'UI Automation InvokePattern', name: String(el.name || requested).slice(0, 80), window: title },
-              evidence: [],
-            };
-          }
-        } catch {
-          // A control without a working InvokePattern falls back to its point.
-        }
+      if (el.invoked) {
+        return {
+          output: `Clicked “${el.name || requested}” via UI Automation InvokePattern.`,
+          clickPoint: { x, y, method: 'UI Automation InvokePattern', name: String(el.name || requested).slice(0, 80), window: title },
+          evidence: [],
+        };
       }
       return clickFound(
         x,

@@ -4042,7 +4042,9 @@ async function executeRun(runId) {
         );
       }
       if (run.cancelRequested && !succeeded) cancelled = true;
-      if (!succeeded && !cancelled && !skipped && !unverified && repairEnabled) {
+      // A required data gate cannot be replaced by an AI repair step, because
+      // a replacement may omit the original read's freshness/content checks.
+      if (!succeeded && !cancelled && !skipped && !unverified && repairEnabled && step.params?.stopRunOnFailure !== true) {
         step.repairStartedAt = now();
         repairResult = await attemptRepair(step, lastError, think);
         if (repairResult.ok) {
