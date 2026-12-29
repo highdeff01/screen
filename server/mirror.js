@@ -48,15 +48,30 @@ const state = {
   // What the last frame was: the program it came from and where the picture
   // lives, so a viewer can show the screen it is talking about.
   lastFrame: null,
-  // The frames it read, oldest first: the succession of screens behind what it
-  // learned, which the panel shows as a strip.
+  // The frames it captured, oldest first: the succession of screens behind
+  // what it learned, including pictures OCR could not read.
   recentFrames: [],
 };
 
 // Approvals that a lane is waiting on. Kept out of the persisted state: a wait
 // is a live request, not history.
 const waiters = new Map();
+const subscribers = new Set();
+const ocrQueue = [];
+let ocrRunning = false;
 let dirty = false;
+
+export function subscribeMirror(listener) {
+  if (typeof listener !== 'function') return () => {};
+  subscribers.add(listener);
+  return () => subscribers.delete(listener);
+}
+
+function publishMirror(event) {
+  for (const listener of [...subscribers]) {
+    try { listener(event); } catch { /* one viewer cannot interrupt the mirror */ }
+  }
+}
 
 function laneTemplate(id) {
   return {
@@ -116,6 +131,7 @@ function hydrate(saved) {
 function markDirty() {
   dirty = true;
   state.rev += 1;
+  publishMirror({ type: 'changed', rev: state.rev, at: Date.now() });
 }
 
 export function persistMirror() {
@@ -337,6 +353,36 @@ function ocrScript() {
   return "param([string]$Path)\n# Read one screenshot and report what is written on it, as JSON:\n#   { ok, width, height, lang, lines: [{ text, x, y, w, h, words: [...] }] }\n#\n# Every WinRT call here is awaited with GetAwaiter().GetResult(). Calling\n# Task.Wait() instead deadlocks against the WinRT operation's own thread: it\n# threw \"Exception calling Wait ... One or more errors occurred\" and failed the\n# whole read, which is why every frame came back with no text at all.\n$ErrorActionPreference = 'Stop'\n$Path = ([System.IO.Path]::GetFullPath(($Path -replace '/', '\\')))\n# An absolute path with forward slashes: WinRT resolves a relative path against\n# the process folder and fails with UNABLE_TO_MASK_PATH.\nAdd-Type -AssemblyName System.Runtime.WindowsRuntime\n[Windows.Storage.StorageFile, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null\n[Windows.Storage.Streams.IRandomAccessStream, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null\n[Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null\n[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null\n\n$methods = [System.WindowsRuntimeSystemExtensions].GetMethods()\n$asTask = @($methods | Where-Object {\n  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and\n  $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'\n})\nif ($asTask.Count -eq 0) { throw 'AsTask was not found on this runtime.' }\n\nfunction Await($op, $type) {\n  $task = $asTask[0].MakeGenericMethod($type).Invoke($null, @($op))\n  $task.GetAwaiter().GetResult()\n}\n\ntry {\n  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n  if (-not $engine) {\n    [pscustomobject]@{ ok = $false; error = 'No OCR language is installed for this user.' } | ConvertTo-Json -Compress\n    exit 0\n  }\n  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])\n  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n  $bitmap = Await ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied)) ([Windows.Graphics.Imaging.SoftwareBitmap])\n  $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])\n\n  $all = @()\n  foreach ($line in $result.Lines) {\n    foreach ($w in $line.Words) {\n      $all += [pscustomobject]@{\n        text = ($w.Text -replace '[\\x00-\\x1f\\x7f]', ' ')\n        x = [int][math]::Round($w.BoundingRect.X)\n        y = [int][math]::Round($w.BoundingRect.Y)\n        w = [int][math]::Round($w.BoundingRect.Width)\n        h = [int][math]::Round($w.BoundingRect.Height)\n      }\n    }\n  }\n\n  # Words on the same row, left to right, become one line. Rows are matched on\n  # the middle of the word with a tolerance that scales with the picture, so a\n  # frame with text on it never reports nothing.\n  $tolerance = [math]::Max(8, [int]($decoder.PixelHeight * 0.012))\n  $rows = New-Object System.Collections.ArrayList\n  foreach ($word in ($all | Sort-Object y)) {\n    $centre = $word.y + ($word.h / 2)\n    $found = $null\n    foreach ($row in $rows) {\n      if ([math]::Abs($row.centre - $centre) -le $tolerance) { $found = $row; break }\n    }\n    if ($found) {\n      [void]$found.words.Add($word)\n      $found.centre = ($found.centre * ($found.words.Count - 1) + $centre) / $found.words.Count\n    } else {\n      $row = [pscustomobject]@{ centre = $centre; words = (New-Object System.Collections.ArrayList) }\n      [void]$row.words.Add($word)\n      [void]$rows.Add($row)\n    }\n  }\n  $lines = @()\n  foreach ($row in $rows) {\n    $sorted = @($row.words | Sort-Object x)\n    $text = (($sorted | ForEach-Object { $_.text }) -join ' ') -replace '\\s+', ' '\n    $x = ($sorted | Measure-Object -Property x -Minimum).Minimum\n    $y = ($sorted | Measure-Object -Property y -Minimum).Minimum\n    $right = ($sorted | ForEach-Object { $_.x + $_.w } | Measure-Object -Maximum).Maximum\n    $bottom = ($sorted | ForEach-Object { $_.y + $_.h } | Measure-Object -Maximum).Maximum\n    $lines += [pscustomobject]@{\n      text = $text.Trim()\n      x = [int]$x\n      y = [int]$y\n      w = [int]($right - $x)\n      h = [int]($bottom - $y)\n      words = $sorted\n    }\n  }\n\n  [pscustomobject]@{\n    ok = $true\n    width = $decoder.PixelWidth\n    height = $decoder.PixelHeight\n    lang = $engine.RecognizerLanguage.LanguageTag\n    lines = @($lines | Where-Object { $_.text })\n    words = @($all)\n  } | ConvertTo-Json -Depth 6 -Compress -ErrorAction Stop\n} catch {\n  [pscustomobject]@{ ok = $false; error = ($_.Exception.Message -replace '[\\x00-\\x1f\\x7f]', ' ') } | ConvertTo-Json -Compress\n}\n"
 }
 
+/** JSON.parse, but tolerant of a raw control character inside a string.
+ *  ConvertTo-Json escapes most of them and not all: one stray \u001b or tab in a
+ *  recognised line used to fail the whole frame with "Bad control character in
+ *  string literal". Those characters are escaped, then the object is parsed; a
+ *  trailing fragment after the object is cut off before the last attempt. */
+export function parseOcrJson(text) {
+  const raw = String(text || '');
+  const start = raw.indexOf('{');
+  if (start === -1) throw new Error('no JSON object in the OCR output');
+  const body = escapeControlChars(raw.slice(start));
+  try {
+    return JSON.parse(body);
+  } catch (firstError) {
+    // PowerShell can append a warning or stop partway through its output. Try
+    // each object boundary from the end so a trailing fragment cannot hide a
+    // complete OCR result.
+    let end = body.lastIndexOf('}');
+    while (end > 0) {
+      try {
+        return JSON.parse(body.slice(0, end + 1));
+      } catch {
+        end = body.lastIndexOf('}', end - 1);
+      }
+    }
+    throw new Error(`the OCR output is not JSON: ${firstError.message}`);
+  }
+}
+
+/** Read a PNG/JPEG with the desktop's own OCR. Windows only; the caller gets a
+ *  clear reason instead of an empty screen when it is unavailable. */
 export function ocrImage(file) {
   if (!IS_WINDOWS) return Promise.resolve({ ok: false, width: 0, height: 0, lines: [], words: [], error: 'OCR needs Windows.' });
   fs.mkdirSync(DATA, { recursive: true });
@@ -417,6 +463,15 @@ export function escapeControlChars(text) {
   let escaped = false;
   for (const char of String(text ?? '')) {
     if (inString) {
+      const code = char.codePointAt(0);
+      if (code < 0x20 || code === 0x7f) {
+        // A raw control immediately after a backslash is still invalid JSON.
+        // Preserve that backslash as text, then encode the control itself.
+        if (escaped) out = `${out.slice(0, -1)}\\\\`;
+        escaped = false;
+        out += `\\u${code.toString(16).padStart(4, '0')}`;
+        continue;
+      }
       if (escaped) {
         out += char;
         escaped = false;
@@ -432,11 +487,6 @@ export function escapeControlChars(text) {
         inString = false;
         continue;
       }
-      const code = char.codePointAt(0);
-      if (code < 0x20 || code === 0x7f) {
-        out += `\\u${code.toString(16).padStart(4, '0')}`;
-        continue;
-      }
       out += char;
       continue;
     }
@@ -444,24 +494,6 @@ export function escapeControlChars(text) {
     out += char;
   }
   return out;
-}
-
-// The OCR script prints one JSON object. Windows OCR occasionally emits a raw
-// control character inside a recognised line, so the text is escaped before it
-// is parsed, and a trailing partial line is dropped rather than failing.
-export function parseOcrJson(text) {
-  const raw = String(text ?? '').trim();
-  if (!raw) return { ok: false, error: 'OCR returned nothing.' };
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-  // A missing object is a failure; anything else is read leniently.
-  if (start < 0 || end <= start) throw new Error('OCR returned no JSON object.');
-  const body = escapeControlChars(raw.slice(start, end + 1));
-  try {
-    return { ok: true, ...JSON.parse(body) };
-  } catch (error) {
-    return { ok: false, error: `Unreadable OCR output: ${error.message}` };
-  }
 }
 
 /* --------------------------------------------------------------- ingestion */
@@ -512,100 +544,210 @@ function mergeProfiles(app, fresh, { width, height }) {
   return merged;
 }
 
-/**
- * One frame: save it, read it, profile it, note what changed, and raise an
- * approval when the screen itself is asking for a decision.
- */
-export async function ingestFrame({ dataUrl, app = 'unknown', laneId = 0, model = '' } = {}) {
-  ensureMirror();
-  const frame = decodeDataUrl(dataUrl);
-  if (!frame) {
-    return { ok: false, error: 'A PNG or JPEG data URL is required (max 8 MB).' };
+function frameView(frame) {
+  return {
+    ...frame,
+    image: `/api/mirror/frames/${encodeURIComponent(frame.id)}`,
+  };
+}
+
+function rememberFrame(frame) {
+  state.lastFrame = frame;
+  state.recentFrames.push(frame);
+  if (state.recentFrames.length > MAX_RECENT_FRAMES) {
+    state.recentFrames.splice(0, state.recentFrames.length - MAX_RECENT_FRAMES);
   }
-  const started = Date.now();
+}
+
+function updateFrame(id, patch) {
+  const index = state.recentFrames.findIndex((frame) => frame.id === id);
+  const old = index >= 0 ? state.recentFrames[index] : state.lastFrame?.id === id ? state.lastFrame : null;
+  if (!old) return null;
+  const updated = { ...old, ...patch };
+  if (index >= 0) state.recentFrames[index] = updated;
+  if (state.lastFrame?.id === id) state.lastFrame = updated;
+  return updated;
+}
+
+function saveFrame(dataUrl, app, laneId) {
+  ensureMirror();
+  const decoded = decodeDataUrl(dataUrl);
+  if (!decoded) return { error: 'A PNG or JPEG data URL is required (max 8 MB).' };
   const id = uid('frame');
-  const file = path.join(FRAMES, `${id}.${frame.type}`);
-  fs.writeFileSync(file, frame.buffer);
-  state.lastFrame = {
+  const file = path.join(FRAMES, `${id}.${decoded.type}`);
+  fs.writeFileSync(file, decoded.buffer);
+  const lane = clampLane(laneId);
+  const laneRecord = lane ? state.lanes[lane - 1] : null;
+  const frame = {
     id,
     app: appKey(app),
     label: str(app, 80),
+    laneId: lane,
+    laneName: laneRecord?.name || '',
+    project: laneRecord?.project || '',
     at: Date.now(),
     file: path.relative(ROOT, file).split(path.sep).join('/'),
-    type: frame.type,
+    type: decoded.type,
+    readOk: null,
+    readState: 'queued',
+    error: '',
   };
+  rememberFrame(frame);
+  state.stats.frames += 1;
+  return { task: { id, file, app: frame.label, lane, model: '', started: Date.now(), beforeRev: lane ? state.lanes[lane - 1].progress : 0 }, frame };
+}
 
-  const read = await ocrImage(file);
-  const lane = clampLane(laneId);
-  const before = lane ? state.lanes[lane - 1] : null;
-  const beforeRev = before ? before.progress : 0;
+/**
+ * Read and profile one saved screenshot. The frame is already visible to the
+ * other tabs, so slow OCR never holds back the screenshot timeline.
+ */
+async function processFrame(task) {
+  const { id, file, app, lane, model = '', started = Date.now(), beforeRev = 0 } = task;
+  try {
+    const reading = updateFrame(id, { readState: 'reading' });
+    if (reading) publishMirror({ type: 'frame', frame: frameView(reading) });
+    const read = await ocrImage(file);
+    const before = lane ? state.lanes[lane - 1] : null;
+    const elapsed = Date.now() - started;
 
-  if (!read.ok) {
-    state.stats.lastError = read.error;
+    if (!read.ok) {
+      const error = str(read.error, 300);
+      const updated = updateFrame(id, { readOk: false, readState: 'failed', error });
+      state.stats.ocrRuns += 1;
+      state.stats.lastOcrAt = Date.now();
+      state.stats.lastError = error;
+      markDirty();
+      schedulePersist();
+      addTimeline({ kind: 'frame', laneId: lane, text: `Frame ${id} could not be read: ${error}` });
+      const result = { ok: false, error, frame: id, file: path.relative(ROOT, file).split(path.sep).join('/'), readState: 'failed' };
+      if (updated) publishMirror({ type: 'frame', frame: frameView(updated), result });
+      return result;
+    }
+
+    state.stats.ocrRuns += 1;
+    state.stats.ocrMs = Math.round(state.stats.ocrMs * 0.8 + elapsed * 0.2);
+    state.stats.lastOcrAt = Date.now();
+    state.stats.lastError = '';
+    if (model) state.model = str(model, 120);
+    const updated = updateFrame(id, { readOk: true, readState: 'read', error: '' });
+
+    const lines = groupWordsToLines(read.words, { tolerance: Math.max(8, Math.round(read.height * 0.012)) });
+    const profiles = buildProfiles(lines, { app, width: read.width, height: read.height });
+    const elements = mergeProfiles(app, profiles, { width: read.width, height: read.height });
+    const popup = detectPopup(elements);
+    let approval = null;
+    if (popup) {
+      const already = state.approvals.find(
+        (item) => item.signature === popup.signature && item.status === 'pending' && item.laneId === lane
+      );
+      approval = already || createApproval({
+        laneId: lane,
+        question: popup.question,
+        options: popup.actions.map((action) => action.label),
+        source: 'screen',
+        signature: popup.signature,
+        frame: updated?.file || path.relative(ROOT, file).split(path.sep).join('/'),
+      });
+    }
+
+    if (before && before.status === 'watching') {
+      before.step = summarizeStep(elements, before.step);
+      if (before.progress < beforeRev) before.progress = beforeRev;
+      before.updatedAt = Date.now();
+    }
+
+    addTimeline({
+      kind: approval ? 'approval' : 'frame',
+      laneId: lane,
+      text: approval
+        ? `Asking for approval in ${appKey(app)}: ${approval.question}`
+        : `Read ${elements.length} elements in ${appKey(app)} (${read.lang || 'ocr'})`,
+    });
     markDirty();
     schedulePersist();
-    addTimeline({ kind: 'frame', laneId: lane, text: `Frame ${id} could not be read: ${read.error}` });
-    return { ok: false, error: read.error, frame: id, file: path.relative(ROOT, file).split(path.sep).join('/') };
-  }
 
-  const elapsed = Date.now() - started;
-  state.stats.frames += 1;
-  state.stats.ocrRuns += 1;
-  state.stats.ocrMs = Math.round(state.stats.ocrMs * 0.8 + elapsed * 0.2);
-  state.stats.lastOcrAt = Date.now();
-  state.stats.lastError = '';
-  if (model) state.model = str(model, 120);
-  state.recentFrames.push({ ...state.lastFrame });
-  if (state.recentFrames.length > MAX_RECENT_FRAMES) state.recentFrames.splice(0, state.recentFrames.length - MAX_RECENT_FRAMES);
-
-  const lines = groupWordsToLines(read.words, { tolerance: Math.max(8, Math.round(read.height * 0.012)) });
-  const profiles = buildProfiles(lines, { app, width: read.width, height: read.height });
-  const elements = mergeProfiles(app, profiles, { width: read.width, height: read.height });
-  const popup = detectPopup(elements);
-  let approval = null;
-  if (popup) {
-    const already = state.approvals.find(
-      (item) => item.signature === popup.signature && item.status === 'pending' && item.laneId === lane
-    );
-    approval = already || createApproval({
-      laneId: lane,
-      question: popup.question,
-      options: popup.actions.map((action) => action.label),
-      source: 'screen',
-      signature: popup.signature,
+    const result = {
+      ok: true,
       frame: path.relative(ROOT, file).split(path.sep).join('/'),
-    });
+      width: read.width,
+      height: read.height,
+      lang: read.lang,
+      ms: elapsed,
+      elements,
+      fresh: profiles,
+      popup,
+      approval,
+      lane: lane ? state.lanes[lane - 1] : null,
+    };
+    if (updated) publishMirror({ type: 'frame', frame: frameView(updated), result });
+    return result;
+  } catch (error) {
+    const message = str(error?.message || error, 300);
+    const updated = updateFrame(id, { readOk: false, readState: 'failed', error: message });
+    state.stats.ocrRuns += 1;
+    state.stats.lastOcrAt = Date.now();
+    state.stats.lastError = message;
+    markDirty();
+    schedulePersist();
+    addTimeline({ kind: 'frame', laneId: lane, text: `Frame ${id} could not be read: ${message}` });
+    const result = { ok: false, error: message, frame: id, readState: 'failed' };
+    if (updated) publishMirror({ type: 'frame', frame: frameView(updated), result });
+    return result;
   }
+}
 
-  if (before && before.status === 'watching') {
-    before.step = summarizeStep(elements, before.step);
-    if (before.progress < beforeRev) before.progress = beforeRev;
-    before.updatedAt = Date.now();
+function startOcrQueue() {
+  if (ocrRunning) return;
+  ocrRunning = true;
+  void (async () => {
+    try {
+      while (ocrQueue.length) await processFrame(ocrQueue.shift());
+    } finally {
+      ocrRunning = false;
+      if (ocrQueue.length) startOcrQueue();
+    }
+  })();
+}
+
+function enqueueFrame(task) {
+  // A live screen can change while Windows OCR is reading its last image. Keep
+  // that image and the newest one; stale queued screenshots do not block fresh
+  // information from the active app.
+  let skipped = false;
+  while (ocrQueue.length) {
+    const dropped = ocrQueue.shift();
+    const frame = updateFrame(dropped.id, { readOk: false, readState: 'skipped', error: 'OCR skipped because a newer screenshot arrived.' });
+    if (frame) {
+      skipped = true;
+      publishMirror({ type: 'frame', frame: frameView(frame) });
+    }
   }
+  if (skipped) {
+    markDirty();
+    schedulePersist();
+  }
+  ocrQueue.push(task);
+  startOcrQueue();
+}
 
-  addTimeline({
-    kind: approval ? 'approval' : 'frame',
-    laneId: lane,
-    text: approval
-      ? `Asking for approval in ${appKey(app)}: ${approval.question}`
-      : `Read ${elements.length} elements in ${appKey(app)} (${read.lang || 'ocr'})`,
-  });
+/** Save and publish a screenshot immediately, then OCR the freshest queued frame. */
+export function captureFrame({ dataUrl, app = 'unknown', laneId = 0, model = '' } = {}) {
+  const saved = saveFrame(dataUrl, app, laneId);
+  if (saved.error) return { ok: false, error: saved.error };
+  saved.task.model = model;
   markDirty();
   schedulePersist();
+  publishMirror({ type: 'frame', frame: frameView(saved.frame) });
+  enqueueFrame(saved.task);
+  return { ok: true, frame: frameView(saved.frame), readState: 'queued' };
+}
 
-  return {
-    ok: true,
-    frame: path.relative(ROOT, file).split(path.sep).join('/'),
-    width: read.width,
-    height: read.height,
-    lang: read.lang,
-    ms: elapsed,
-    elements,
-    fresh: profiles,
-    popup,
-    approval,
-    lane: lane ? state.lanes[lane - 1] : null,
-  };
+/** Backwards-compatible synchronous API used by callers that need OCR output. */
+export async function ingestFrame({ dataUrl, app = 'unknown', laneId = 0, model = '' } = {}) {
+  const saved = saveFrame(dataUrl, app, laneId);
+  if (saved.error) return { ok: false, error: saved.error };
+  saved.task.model = model;
+  return processFrame(saved.task);
 }
 
 function summarizeStep(elements, fallback) {
@@ -842,7 +984,7 @@ export function buildDeck({ laneId = 0, title = '', frames = [] } = {}) {
   // are accepted: an id that is not a frame file is dropped, never read.
   const pictures = (Array.isArray(frames) ? frames : [])
     .map((id) => String(id || '').replace(/[^\w-]/g, ''))
-    .filter((id) => id && frameFile(id))
+    .filter((id) => id && state.recentFrames.some((frame) => frame.id === id && frame.readOk !== false) && frameFile(id))
     .slice(0, 8)
     .map((id) => ({
       title: 'What the reader saw',

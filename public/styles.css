@@ -40,6 +40,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
   margin: 0;
@@ -79,6 +80,8 @@ a:hover { text-decoration: underline; }
 .brand-text small { color: var(--dim); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
 .topbar-mid { display: flex; align-items: center; gap: 10px; flex: 1; }
 .topbar-actions { display: flex; gap: 8px; }
+.run-status-pill { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-color: rgba(167, 139, 250, .42); color: #ddd3ff; }
+.run-status-pill::before { content: ''; width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--run); box-shadow: 0 0 9px rgba(167, 139, 250, .65); }
 
 .mode-pill, .ai-status, .platform-tag {
   display: inline-flex; align-items: center; gap: 7px;

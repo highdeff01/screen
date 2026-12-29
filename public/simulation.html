@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sightline — simulation</title>
+  <style>
+    :root { color-scheme: dark; font: 14px/1.5 system-ui, sans-serif; background: #0a0e15; color: #e5edf8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px; background: #111722; border-bottom: 1px solid #263244; }
+    header strong { margin-right: auto; }
+    main { max-width: 1400px; margin: 0 auto; padding: 16px; }
+    p { color: #9aaac0; }
+    button, a { font: inherit; color: inherit; text-decoration: none; background: #1a2637; border: 1px solid #34455e; border-radius: 7px; padding: 6px 10px; cursor: pointer; }
+    button:hover, a:hover { border-color: #6ea6ff; }
+    button:disabled { opacity: .55; cursor: wait; }
+    iframe { display: block; width: 100%; height: min(76vh, 850px); border: 1px solid #34455e; border-radius: 10px; background: white; }
+    img { display: block; max-width: 100%; max-height: 55vh; margin-top: 12px; border: 1px solid #34455e; border-radius: 9px; }
+    #status { font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="/workbench.html">← Workbench</a>
+    <strong id="title">Loading simulation…</strong>
+    <button id="capture" disabled>Capture PNG</button>
+    <button id="video" disabled>Create MP4</button>
+  </header>
+  <main>
+    <p id="description"></p>
+    <p id="status" aria-live="polite">Opening saved simulation…</p>
+    <iframe id="app" title="Interactive app simulation" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+    <img id="screenshot" alt="Captured screenshot of this simulation" hidden />
+  </main>
+  <script type="module">
+    const id = new URLSearchParams(location.search).get('id') || '';
+    const safeId = /^sim-[a-f0-9]{10}$/.test(id);
+    const title = document.querySelector('#title');
+    const description = document.querySelector('#description');
+    const status = document.querySelector('#status');
+    const app = document.querySelector('#app');
+    const screenshot = document.querySelector('#screenshot');
+    const capture = document.querySelector('#capture');
+    const video = document.querySelector('#video');
+    let item = null;
+
+    async function request(url, options = {}) {
+      const response = await fetch(url, { headers: { 'content-type': 'application/json' }, ...options });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
+      return data;
+    }
+
+    async function load() {
+      if (!safeId) throw new Error('Invalid simulation id.');
+      const out = await request('/api/workbench/simulations');
+      item = (out.simulations || []).find((candidate) => candidate.id === id);
+      if (!item) throw new Error('Simulation not found.');
+      title.textContent = item.title;
+      description.textContent = `${item.description || ''} · ${item.file || item.project || 'workspace root'}`;
+      app.src = item.appUrl;
+      capture.disabled = false;
+      video.disabled = false;
+      if (item.screenshotUrl) {
+        screenshot.src = `${item.screenshotUrl}?v=${item.screenshotAt}`;
+        screenshot.hidden = false;
+      }
+      status.textContent = 'Simulation is open. Its interactions are isolated from project files and the desktop.';
+    }
+
+    capture.addEventListener('click', async () => {
+      capture.disabled = true;
+      status.textContent = 'Rendering the page in a local browser and saving a PNG…';
+      try {
+        const out = await request(`/api/workbench/simulations/${encodeURIComponent(id)}/screenshot`, { method: 'POST', body: '{}' });
+        item = out.simulation;
+        screenshot.src = `${item.screenshotUrl}?v=${item.screenshotAt}`;
+        screenshot.hidden = false;
+        status.textContent = `PNG saved (${Math.round(out.bytes / 1024)} KB).`;
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        capture.disabled = false;
+      }
+    });
+
+    video.addEventListener('click', async () => {
+      video.disabled = true;
+      status.textContent = 'Preparing the simulation screenshot for MP4…';
+      try {
+        if (!item.screenshotAt) {
+          const saved = await request(`/api/workbench/simulations/${encodeURIComponent(id)}/screenshot`, { method: 'POST', body: '{}' });
+          item = saved.simulation;
+          screenshot.src = `${item.screenshotUrl}?v=${item.screenshotAt}`;
+          screenshot.hidden = false;
+        }
+        const out = await request('/api/workbench/films', {
+          method: 'POST',
+          body: JSON.stringify({ title: item.title, size: 'landscape', fps: 24, scenes: [{ title: item.title, lines: [item.description || 'Interactive app simulation'], image: item.screenshotUrl, seconds: 4, motion: 'push' }] }),
+        });
+        status.textContent = `MP4 render started (${out.job.id}). Open Film in Workbench to watch or save it.`;
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        video.disabled = false;
+      }
+    });
+
+    load().catch((error) => { status.textContent = error.message; title.textContent = 'Simulation unavailable'; });
+  </script>
+</body>
+</html>

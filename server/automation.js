@@ -2439,14 +2439,16 @@ export async function readClipboardText() {
 $text = ''
 try { $text = Get-Clipboard -Raw -ErrorAction Stop } catch { }
 if ($null -eq $text) { $text = '' }
-[pscustomobject]@{ text = [string]$text } | ConvertTo-Json -Compress`;
+$bytes = [System.Text.Encoding]::UTF8.GetBytes([string]$text)
+[System.Convert]::ToBase64String($bytes)`;
   const res = await runPowerShell(script, 10000);
   if (!res.ok) throw new Error(`Could not read the clipboard: ${res.stderr || res.stdout || 'unknown error'}`);
-  const line = res.stdout.split(/\r?\n/).filter(Boolean).pop();
+  const line = res.stdout.replace(/^\uFEFF/, '').split(/\r?\n/).map((value) => value.trim()).filter(Boolean).pop() || '';
   try {
-    return String(JSON.parse(line).text ?? '');
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(line)) throw new Error('Invalid base64');
+    return Buffer.from(line, 'base64').toString('utf8');
   } catch {
-    throw new Error('Clipboard contents were not JSON.');
+    throw new Error('Clipboard contents could not be decoded.');
   }
 }
 

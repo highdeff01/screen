@@ -267,29 +267,46 @@ export function extractionBoard() {
         id: frame.id,
         at: frame.at || null,
         image: `/api/mirror/frames/${encodeURIComponent(frame.id)}`,
+        readOk: frame.readOk === true,
+        readState: frame.readState || (frame.readOk === true ? 'read' : frame.readOk === false ? 'failed' : 'queued'),
+        error: frame.error || '',
         file: frame.file || '',
       }
     : null;
 
-  // The frames it read, newest first: the succession of screens behind the labels.
+  // Captured screenshots, oldest first, including frames that OCR could not read.
+  const lanes = (Array.isArray(mirror.lanes) ? mirror.lanes : []).map((lane) => ({
+    id: Number(lane.id) || 0,
+    name: text(lane.name, 100) || `Lane ${lane.id}`,
+    project: text(lane.project, 120),
+  }));
+  const laneById = new Map(lanes.map((lane) => [lane.id, lane]));
   const frames = (Array.isArray(mirror.recentFrames) ? mirror.recentFrames : [])
     .slice(-12)
-    .reverse()
     .map((frame) => ({
       id: frame?.id,
       app: frame?.label || frame?.app || 'unknown',
       at: frame?.at || null,
+      laneId: Number(frame?.laneId) || 0,
+      laneName: frame?.laneName || laneById.get(Number(frame?.laneId))?.name || '',
+      project: frame?.project || laneById.get(Number(frame?.laneId))?.project || '',
+      readOk: frame?.readOk === true,
+      readState: frame?.readState || (frame?.readOk === true ? 'read' : frame?.readOk === false ? 'failed' : 'queued'),
+      error: frame?.error || '',
       image: `/api/mirror/frames/${encodeURIComponent(frame?.id || '')}`,
     }))
     .filter((frame) => frame.id);
 
   const newest = [knowledge[0]?.at, sources[0]?.at, versionItems[0]?.at].map((value) => value || 0).join('-');
+  const frameRev = frames.map((frame) => `${frame.id}:${frame.readState}`).join(',');
   return {
     ok: true,
     at: now(),
-    rev: `${store.facts.length}:${store.sources.length}:${knowledge.length}:${sources.length}:${versionItems.length}:${newest}`,
+    rev: `${store.facts.length}:${store.sources.length}:${knowledge.length}:${sources.length}:${versionItems.length}:${newest}:${frameRev}`,
     screen: screenFrame,
     frames,
+    lanes,
+    activeLane: Number(mirror.activeLane) || 1,
     boxes: {
       knowledge: {
         title: 'Learned',

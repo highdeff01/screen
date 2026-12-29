@@ -2,6 +2,26 @@
 // /api/workbench. The page never edits anything the server has not backed up.
 
 const $ = (selector) => document.querySelector(selector);
+const VIEW_KEY = 'sightline-workbench-view';
+const TAB_KEY = 'sightline-workbench-tab';
+
+function readView() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(VIEW_KEY) || '{}');
+    return saved && typeof saved === 'object' ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveView(patch = {}) {
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ ...readView(), ...patch }));
+  } catch {
+    /* the current page remains usable when storage is unavailable */
+  }
+}
+
 const el = {
   projectSelect: $('#project-select'),
   files: $('#files'),
@@ -55,6 +75,8 @@ const ui = {
   analyzeToken: 0,
   liveTimer: null,
 };
+
+let activeSimulationId = '';
 
 /* -------------------------------------------------------------------- api */
 
@@ -122,6 +144,11 @@ function runHint(path, kind) {
 /* ------------------------------------------------------------------- boot */
 
 async function boot() {
+  const savedView = readView();
+  const requestedProject = new URLSearchParams(location.search).get('project');
+  const savedTab = (() => {
+    try { return localStorage.getItem(TAB_KEY) || ''; } catch { return ''; }
+  })();
   try {
     const state = await api('/api/workbench');
     ui.state = state;
@@ -136,11 +163,24 @@ async function boot() {
     renderTasks(state.tasks || []);
     el.jobPillLabel.textContent = state.jobs?.length ? `${state.jobs.length} recent run(s)` : 'no run';
     const first = state.projects[0]?.path ?? '';
-    if (!ui.project) ui.project = new URLSearchParams(location.search).get('project') || first;
+    if (!ui.project) ui.project = requestedProject ?? savedView.project ?? first;
     el.projectSelect.value = ui.project;
     await loadDir(ui.project);
+    const restoreFile = !requestedProject || requestedProject === savedView.project ? savedView.path : '';
+    const projectPrefix = ui.project ? `${ui.project}/` : '';
+    if (restoreFile && restoreFile.startsWith(projectPrefix)) {
+      await openFile(restoreFile);
+    }
+    if (savedTab) [...document.querySelectorAll('.tab')].find((tab) => tab.dataset.tab === savedTab)?.click();
+    const latestJob = (state.jobs || []).find((job) => job.project === ui.project) || null;
+    if (latestJob) {
+      setJobState(latestJob);
+      if (latestJob.status === 'running') streamJob(latestJob.id);
+      else el.console.textContent = latestJob.output || '';
+    }
     syncWatch();
     if (state.watches?.length) toast(`Watching ${state.watches.map((watch) => watch.project || 'the root').join(', ')}`);
+    loadSimulations();
   } catch (error) {
     toast(`Workbench unavailable: ${error.message}`, 'bad');
   }
@@ -174,6 +214,7 @@ async function loadDir(path) {
   try {
     const out = await api(`/api/workbench/dir?path=${encodeURIComponent(path || '')}`);
     ui.project = path || '';
+    saveView({ project: ui.project });
     renderCrumbs(out);
     el.files.innerHTML = out.entries.length
       ? out.entries
@@ -216,6 +257,8 @@ el.files.addEventListener('click', (event) => {
 el.projectSelect.addEventListener('change', (event) => {
   ui.project = event.target.value;
   loadDir(ui.project);
+  activeSimulationId = '';
+  loadSimulations();
   syncWatch();
   if (commandsVisible()) loadCommands();
 });
@@ -228,6 +271,7 @@ async function openFile(path) {
     const out = await api(`/api/workbench/file?path=${encodeURIComponent(path)}`);
     ui.file = out;
     ui.path = out.path;
+    saveView({ project: ui.project, path: ui.path });
     ui.dirty = false;
     el.fileTitle.textContent = out.path;
     el.fileMeta.textContent = `${out.language} · ${out.lines || 0} lines · ${bytes(out.size)}${out.truncated ? ' · truncated' : ''}`;
@@ -460,7 +504,7 @@ $('#run-window').addEventListener('click', async () => {
       }
     }
     toast(out.window
-      ? `Started ${out.window.process || 'the app'} in ${out.window.title || 'a window'} — open the mirror and press Start to read it.`
+      ? `Started ${out.window.process || 'the app'} in ${out.window.title || 'a window'} — the mirror will use this name on its next frame.`
       : 'Started. Its window was not up yet, so the mirror keeps the label it had.');
   } catch (error) {
     toast(error.message, 'bad');
@@ -590,6 +634,126 @@ $('#send-chat').addEventListener('click', async () => {
 });
 
 $('#build-pipe').addEventListener('click', buildPipeline);
+
+$('#build-simulation').addEventListener('click', buildSimulation);
+
+async function loadSimulations() {
+  try {
+    const out = await api('/api/workbench/simulations');
+    renderSimulations(out.simulations || []);
+  } catch (error) {
+    $('#simulation-status').textContent = `Could not load saved simulations: ${error.message}`;
+  }
+}
+
+function renderSimulations(items = []) {
+  const container = $('#simulation-results');
+  if (!container) return;
+  const active = items.find((item) => item.id === activeSimulationId);
+  const ordered = active ? [active, ...items.filter((item) => item.id !== active.id)] : items;
+  container.innerHTML = ordered.length
+    ? ordered.map((item, index) => `
+      <article class="simulation-card">
+        <div class="simulation-head"><strong>${esc(item.title)}</strong><span class="badge">${esc(item.model || 'saved simulation')}</span></div>
+        <p class="simulation-description">${esc(item.description || '')}</p>
+        <div class="row wrap">
+          <a class="btn tiny" href="/simulation.html?id=${encodeURIComponent(item.id)}" target="_blank" rel="noopener">Open simulation</a>
+          <button class="btn tiny ghost" data-simulation-action="capture" data-simulation-id="${esc(item.id)}">${item.screenshotAt ? 'Recapture PNG' : 'Capture PNG'}</button>
+          <button class="btn tiny ghost" data-simulation-action="video" data-simulation-id="${esc(item.id)}">Create video</button>
+          <span class="hint">${esc(item.file || item.project || 'workspace root')} · ${new Date(item.createdAt).toLocaleString()}</span>
+        </div>
+        ${index === 0 && item.id === activeSimulationId ? `<iframe class="simulation-frame" title="Simulation preview: ${esc(item.title)}" src="${esc(item.appUrl)}" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>` : ''}
+        ${item.screenshotUrl ? `<img class="simulation-shot" src="${esc(item.screenshotUrl)}?v=${item.screenshotAt}" alt="Screenshot of ${esc(item.title)}" />` : ''}
+        ${index === 0 && item.id === activeSimulationId ? '<p class="simulation-output-label">Simulation preview · isolated from the desktop and project files</p>' : ''}
+      </article>`).join('')
+    : '<p class="small dim">No saved simulations in this workbench yet.</p>';
+}
+
+async function buildSimulation() {
+  const goal = $('#suggest-text').value.trim();
+  if (!goal) return toast('Describe the app change or interaction to simulate first.', 'bad');
+  const button = $('#build-simulation');
+  button.disabled = true;
+  $('#simulation-status').textContent = 'Asking the configured model to build an interactive app preview…';
+  try {
+    const out = await api('/api/workbench/simulations', {
+      method: 'POST',
+      body: { goal, project: ui.project, file: ui.path },
+    });
+    activeSimulationId = out.simulation.id;
+    $('#simulation-status').textContent = 'Simulation created. Capturing a real browser screenshot…';
+    await loadSimulations();
+    const capture = await captureSimulationUi(activeSimulationId, { quiet: true });
+    if (capture.ok) {
+      $('#simulation-status').textContent = 'Simulation opened below and saved with a PNG screenshot. You can reopen it later or render a video.';
+      toast('Interactive simulation and PNG screenshot created.');
+    } else {
+      $('#simulation-status').textContent = `Simulation created; screenshot capture needs Chrome or Edge: ${capture.error}`;
+      toast('Simulation created. Screenshot capture did not finish.', 'bad');
+    }
+  } catch (error) {
+    $('#simulation-status').textContent = error.message;
+    toast(error.message, 'bad');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function captureSimulationUi(id, { quiet = false } = {}) {
+  $('#simulation-status').textContent = 'Rendering the simulation in a local browser and capturing PNG…';
+  try {
+    const out = await api(`/api/workbench/simulations/${encodeURIComponent(id)}/screenshot`, { method: 'POST', body: {} });
+    activeSimulationId = id;
+    await loadSimulations();
+    if (!quiet) toast(`PNG captured (${Math.round(out.bytes / 1024)} KB).`);
+    return { ok: true, ...out };
+  } catch (error) {
+    if (!quiet) toast(error.message, 'bad');
+    return { ok: false, error: error.message };
+  }
+}
+
+async function videoSimulation(id) {
+  let item = null;
+  try {
+    const list = await api('/api/workbench/simulations');
+    item = (list.simulations || []).find((simulation) => simulation.id === id);
+    if (!item) throw new Error('Simulation not found.');
+    if (!item.screenshotAt) {
+      const capture = await captureSimulationUi(id, { quiet: true });
+      if (!capture.ok) throw new Error(capture.error);
+      item = capture.simulation;
+    }
+    const out = await api('/api/workbench/films', {
+      method: 'POST',
+      body: {
+        title: item.title,
+        size: 'landscape',
+        fps: 24,
+        scenes: [{ title: item.title, lines: [item.description || 'Interactive app simulation'], image: item.screenshotUrl, seconds: 4, motion: 'push' }],
+      },
+    });
+    document.dispatchEvent(new CustomEvent('sightline:film-job', { detail: { id: out.job.id } }));
+    $('#simulation-status').textContent = 'Rendering an MP4 from the simulation screenshot. Open Film to watch or save it.';
+    toast('Started a real MP4 render from the simulation screenshot.');
+  } catch (error) {
+    $('#simulation-status').textContent = error.message;
+    toast(error.message, 'bad');
+  }
+}
+
+$('#simulation-results').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-simulation-action]');
+  if (!button) return;
+  const id = button.dataset.simulationId;
+  button.disabled = true;
+  try {
+    if (button.dataset.simulationAction === 'capture') await captureSimulationUi(id);
+    if (button.dataset.simulationAction === 'video') await videoSimulation(id);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 async function buildPipeline() {
   try {
@@ -1166,7 +1330,7 @@ $('#preview-app').addEventListener('click', previewCurrent);
 
 /* --------------------------------------------------------------- extraction */
 
-const extractUi = { rev: null, timer: null, loading: false };
+const extractUi = { rev: null, timer: null, loading: false, refreshQueued: false };
 
 function renderScreen(screen) {
   const strip = $('#screen-strip');
@@ -1177,6 +1341,9 @@ function renderScreen(screen) {
   strip.hidden = false;
   $('#screen-app').textContent = screen.app || 'unknown program';
   $('#screen-at').textContent = screen.at ? time(screen.at) : '';
+  $('#screen-note').textContent = screen.readOk === false
+    ? `This screenshot was kept, but OCR could not read it: ${screen.error || 'see mirror status.'}`
+    : 'The screenshot those labels were read from.';
   const image = $('#screen-shot');
   // Only reload when the frame changes, so the picture does not flicker on
   // every poll.
@@ -1217,7 +1384,10 @@ function renderBoxes(board) {
 }
 
 async function loadExtraction({ force = false } = {}) {
-  if (extractUi.loading) return;
+  if (extractUi.loading) {
+    if (force) extractUi.refreshQueued = true;
+    return;
+  }
   extractUi.loading = true;
   try {
     const out = await attempt('/api/extraction');
@@ -1233,6 +1403,10 @@ async function loadExtraction({ force = false } = {}) {
     $('#boxes').innerHTML = `<p class="empty-note">${esc(error.message)}</p>`;
   } finally {
     extractUi.loading = false;
+    if (extractUi.refreshQueued) {
+      extractUi.refreshQueued = false;
+      queueMicrotask(() => loadExtraction({ force: true }));
+    }
   }
 }
 
@@ -1791,6 +1965,7 @@ document.querySelector('.tab[data-tab="packs"]')?.addEventListener('click', () =
 
 document.querySelectorAll('.tab').forEach((tab) => {
   tab.addEventListener('click', () => {
+    try { localStorage.setItem(TAB_KEY, tab.dataset.tab); } catch { /* optional preference */ }
     document.querySelectorAll('.tab').forEach((other) => other.classList.toggle('active', other === tab));
     document.querySelectorAll('[data-panel]').forEach((panel) => {
       panel.hidden = panel.dataset.panel !== tab.dataset.tab;
@@ -1827,3 +2002,22 @@ window.addEventListener('beforeunload', (event) => {
 });
 
 boot();
+
+// Mirror screenshots and OCR results are shared with this page. Refresh the
+// extracted info boxes as the stream changes, even while another workbench tab
+// is selected; the bottom screenshot strip also listens directly for frames.
+if ('EventSource' in window) {
+  const mirrorEvents = new EventSource('/api/mirror/stream');
+  let mirrorRefreshTimer = null;
+  mirrorEvents.onmessage = (event) => {
+    try {
+      const message = JSON.parse(event.data);
+      if (!['frame', 'changed', 'snapshot'].includes(message.type)) return;
+      clearTimeout(mirrorRefreshTimer);
+      mirrorRefreshTimer = setTimeout(() => {
+        loadExtraction({ force: true });
+        window.dispatchEvent(new CustomEvent('sightline:mirror-update', { detail: message }));
+      }, 180);
+    } catch { /* the next frame event will try again */ }
+  };
+}

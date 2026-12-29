@@ -171,6 +171,38 @@ test('a no-op click that changed nothing and has no confirmation still fails', a
   assert.equal(finished.effectFailures, 1);
 });
 
+test('Enter waits briefly for an asynchronous screen response before calling it a no-op', async () => {
+  const d = resetDb();
+  const workflow = {
+    id: 'wf_engine_screen_enter_settle',
+    name: 'Engine screen submit',
+    description: 'Submit a prompt and observe its response.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'stop', maxRetries: 0 },
+    steps: [{ id: 'stp_submit', type: 'key', name: 'Send the prompt', params: { keys: '{ENTER}', foreground: 'probe app' }, timeoutMs: 8000 }],
+  };
+  d.workflows = [workflow];
+  let reads = 0;
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    probe: {
+      ...probe({ focused: { found: true, name: 'Prompt', window: 'probe app' }, output: 'keys sent' }),
+      captureScreenSignature: async () => {
+        reads += 1;
+        const screen = frame();
+        screen.cells = Array.from({ length: 32 * 18 }, () => (reads >= 4 ? '909090' : '808080'));
+        return screen;
+      },
+    },
+  });
+  const finished = await settle(run.id);
+  const step = finished.steps[0];
+  assert.equal(finished.status, 'passed');
+  assert.equal(step.status, 'passed');
+  assert.ok(reads >= 4, 'the engine sampled again while the UI had time to paint');
+  assert.equal(step.verification?.kind, 'window');
+});
+
 const SCREEN_BOUNDS = { x: 0, y: 0, width: 1920, height: 1080 };
 
 /** A 32×18 frame of the desktop, optionally with one cell a few levels lighter. */

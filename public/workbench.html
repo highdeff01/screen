@@ -27,8 +27,8 @@
     <label class="check" title="Run syntax and structural checks after the tests"><input type="checkbox" id="advanced" /> advanced</label>
   </div>
   <div class="bar-actions">
-    <a class="btn ghost" href="/mirror.html">Mirror</a>
-    <a class="btn ghost" href="/">Console</a>
+    <a class="btn ghost" href="/mirror.html" target="_blank" rel="noopener" title="Open Mirror in another tab">Mirror ↗</a>
+    <a class="btn ghost" href="/" target="_blank" rel="noopener" title="Open Console in another tab">Console ↗</a>
   </div>
 </header>
 
@@ -130,8 +130,11 @@
         <button class="btn tiny" id="interpret">What do I mean?</button>
         <button class="btn tiny ghost" id="send-chat" disabled>Send to chat</button>
         <button class="btn tiny ghost" id="build-pipe" disabled>Make pipeline</button>
+        <button class="btn tiny ghost" id="build-simulation">Build interactive simulation</button>
       </div>
       <div id="interpretation" class="interp"></div>
+      <p class="small dim" id="simulation-status">Simulations are saved per project. Their app controls run in a sandbox.</p>
+      <div id="simulation-results" class="simulation-results"></div>
     </div>
 
     <div class="tab-body" data-panel="film" hidden>
@@ -151,6 +154,7 @@
         <label class="check" title="The model reads who is in the work and what they want, and the flow of steps"><input type="checkbox" id="film-panels" checked /> characters &amp; flow</label>
       </div>
       <p class="small dim" id="film-cap">checking ffmpeg and a browser…</p>
+      <p class="small dim" id="film-sources">checking mirror screenshots…</p>
       <div id="film-progress" class="film-progress" hidden><progress id="film-bar" value="0" max="100"></progress><span id="film-note" class="hint"></span></div>
       <div id="film-player" class="film-player" hidden>
         <video id="film-video" controls playsinline></video>
@@ -404,9 +408,14 @@
   </section>
 
   <!-- the frames the mirror read ----------------------------------------- -->
-  <section class="wb-strip" aria-label="Frames the mirror read">
+  <section class="wb-strip" aria-label="Screenshots captured by the mirror">
     <div class="strip-head">
-      <h2>Screens it read</h2>
+      <h2>Screenshots captured</h2>
+      <label class="small dim">Focus
+        <select id="frame-project-filter" aria-label="Project to show in screenshot history">
+          <option value="*">All projects</option>
+        </select>
+      </label>
       <span class="hint" id="frame-strip-head">no frames yet</span>
     </div>
     <div class="strip-list" id="frame-strip-list"></div>

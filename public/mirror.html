@@ -22,8 +22,8 @@
     <label class="field-inline" title="How often a frame is read">
       <span>every</span>
       <select id="interval" aria-label="Sample interval">
-        <option value="1500">1.5s</option>
-        <option value="3000" selected>3s</option>
+        <option value="1500" selected>1.5s</option>
+        <option value="3000">3s</option>
         <option value="6000">6s</option>
         <option value="12000">12s</option>
       </select>
@@ -38,8 +38,8 @@
     </label>
   </div>
   <div class="bar-actions">
-    <a class="btn ghost" href="/workbench.html">Workbench</a>
-    <a class="btn ghost" href="/">← Console</a>
+    <a class="btn ghost" href="/workbench.html" target="_blank" rel="noopener" title="Open Workbench in another tab; keep this page open to continue mirroring">Workbench ↗</a>
+    <a class="btn ghost" href="/" target="_blank" rel="noopener" title="Open Console in another tab; keep this page open to continue mirroring">Console ↗</a>
     <button class="btn" id="start">Start mirror</button>
     <button class="btn ghost" id="stop" disabled>Stop</button>
   </div>
@@ -68,8 +68,8 @@
         <canvas id="overlay"></canvas>
         <div class="stage-empty" id="stage-empty">
           <strong>Nothing mirrored yet</strong>
-          <p>Start the mirror and pick this window, a screen or an app. The browser asks once;
-            the stream stays on this machine and frames are read by the desktop's own OCR.</p>
+          <p>Start the mirror and pick an entire screen to follow app switches. Keep this page open in a tab;
+            Workbench and Console open separately, while the desktop's own OCR reads each frame.</p>
         </div>
         <div class="stage-stats" id="stage-stats"></div>
       </div>
