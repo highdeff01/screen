@@ -1141,14 +1141,16 @@ export async function aiReviewContinuity(runId = null) {
       if (abs) images = [fs.readFileSync(abs).toString('base64')];
     } catch {}
   }
-  let vision = false;
+  let vision = images.length > 0 && db().settings?.visionModelSource === 'local-ollama';
   if (images.length) {
-    try {
-      const listed = await listModels();
-      const models = Array.isArray(listed?.models) ? listed.models : [];
-      const selected = models.find((model) => model.name === db().settings?.model);
-      vision = Boolean(selected?.vision || selected?.capabilities?.includes?.('vision'));
-    } catch {}
+    if (!vision) {
+      try {
+        const listed = await listModels();
+        const models = Array.isArray(listed?.models) ? listed.models : [];
+        const selected = models.find((model) => model.name === db().settings?.model);
+        vision = Boolean(selected?.vision || selected?.capabilities?.includes?.('vision'));
+      } catch {}
+    }
   }
   const context = {
     goal: workflowGoal(workflow, run),

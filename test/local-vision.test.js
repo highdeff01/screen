@@ -16,6 +16,7 @@ test('image input is limited to valid local-only model requests', () => {
   const local = { endpoint: 'http://127.0.0.1:11434/api/chat', gatewayEnabled: false };
   assert.equal(localModelEndpoint(local), true);
   assert.equal(validateChatImage(png, local).ok, true);
+  assert.equal(validateChatImage(png, { endpoint: 'https://configured.example/api/chat', gatewayEnabled: true, visionModelSource: 'local-ollama' }).ok, true, 'the selected local Ollama route keeps images local regardless of configured endpoint settings');
   assert.equal(validateChatImage('data:image/png;base64,YWJj', local).ok, false);
   assert.equal(validateChatImage(png, { ...local, endpoint: 'https://example.com/api/chat' }).ok, false);
   assert.equal(validateChatImage(png, { ...local, endpoint: 'http://localhost.evil.example/api/chat' }).ok, false);
