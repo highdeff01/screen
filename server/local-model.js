@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { DEFAULT_FAST_CHAT_TEXT_ENDPOINT, fastChatApiSettings, resolveFastChatModel } from './fast-chat-lan.js';
 import { DATA, db, now, persist, recordUsage } from './store.js';
 import { commandOnPath, IS_WINDOWS } from './platform.js';
 
@@ -474,7 +475,7 @@ export function localModelStatus(deps = {}) {
   const chosen = safeModelFile(settings.localModelFile) || models[0]?.file || '';
   return {
     enabled: settings.localModelEnabled !== false,
-    provider: settings.localModelProvider === 'ollama' ? 'ollama' : 'llamacpp',
+    provider: ['ollama', 'fast-chat-lan'].includes(settings.localModelProvider) ? settings.localModelProvider : 'llamacpp',
     port: Number(settings.localModelPort) || DEFAULT_PORT,
     file: chosen,
     modelsDir: MODELS_DIR,
@@ -486,7 +487,7 @@ export function localModelStatus(deps = {}) {
     download: downloadStatus(),
     server: llamaServerStatus(),
     ready: Boolean((llama && chosen) || ollama),
-    visionModelSource: settings.visionModelSource === 'local-ollama' ? 'local-ollama' : 'configured',
+    visionModelSource: ['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource) ? settings.visionModelSource : 'configured',
     localVisionModelName: validOllamaModelName(settings.localVisionModelName) || DEFAULT_LOCAL_VISION_MODEL,
     localVisionModelDownloaded: Boolean(
       validOllamaModelName(settings.localVisionModelDownloadedName) &&
@@ -575,7 +576,7 @@ export async function localChat(messages, options = {}, deps = {}) {
   const settings = options.settings || db().settings;
   if (settings.localModelEnabled === false && !options.provider) return { ok: false, error: 'The local backup model is disabled.' };
   const images = Array.isArray(options.images) ? options.images.map((image) => String(image || '').trim()).filter(Boolean) : [];
-  const wanted = options.provider || (settings.localModelProvider === 'ollama' ? 'ollama' : 'llamacpp');
+  const wanted = options.provider || (['ollama', 'fast-chat-lan'].includes(settings.localModelProvider) ? settings.localModelProvider : 'llamacpp');
   const localVisionSelected = settings.visionModelSource === 'local-ollama' && wanted === 'ollama';
   if (images.length && !localVisionSelected) {
     return {
@@ -593,11 +594,19 @@ export async function localChat(messages, options = {}, deps = {}) {
   let base = '';
   let model = '';
   let nativeOllamaVision = false;
+  let fastChatLan = false;
 
   try {
     const hasOllama = deps.hasOllama ? deps.hasOllama() : Boolean(ollamaPath());
     const hasLlama = deps.hasLlama ? deps.hasLlama() : Boolean(llamaServerPath());
-    if (wanted === 'ollama') {
+    if (wanted === 'fast-chat-lan') {
+      const endpoint = settings.fastChatTextEndpoint || DEFAULT_FAST_CHAT_TEXT_ENDPOINT;
+      const selected = await resolveFastChatModel(endpoint, settings.fastChatTextModelName || '', { fetch: fetchImpl });
+      const api = fastChatApiSettings(endpoint, selected.model);
+      base = api.baseUrl;
+      model = selected.model;
+      fastChatLan = true;
+    } else if (wanted === 'ollama') {
       if (!hasOllama) return { ok: false, error: 'Ollama is not installed.' };
       if (deps.ensureOllamaServer) await deps.ensureOllamaServer();
       else if (!deps.hasOllama) await ensureOllamaServer({ fetch: fetchImpl });
@@ -674,11 +683,11 @@ export async function localChat(messages, options = {}, deps = {}) {
               stream: false,
               // Qwen3.5 is a reasoning model: left on, it spends the whole reply budget
               // thinking and returns empty content. Callers here want the answer.
-              chat_template_kwargs: { enable_thinking: options.thinking === true },
+              ...(!fastChatLan ? { chat_template_kwargs: { enable_thinking: options.thinking === true } } : {}),
               ...(options.format === 'json' ? { response_format: { type: 'json_object' } } : {}),
             }
       ),
-      redirect: nativeOllamaVision ? 'error' : 'follow',
+      redirect: nativeOllamaVision || fastChatLan ? 'error' : 'follow',
       signal: controller.signal,
     });
     if (!res.ok) {

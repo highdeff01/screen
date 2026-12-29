@@ -12,7 +12,7 @@ import { localModelEndpoint, validateChatImage } from '../server/llm.js';
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('image input is limited to valid local-only model requests', () => {
+test('image input requires a valid image and an explicit vision route', () => {
   const local = { endpoint: 'http://127.0.0.1:11434/api/chat', gatewayEnabled: false };
   assert.equal(localModelEndpoint(local), true);
   assert.equal(validateChatImage(png, local).ok, true);
@@ -21,6 +21,8 @@ test('image input is limited to valid local-only model requests', () => {
   assert.equal(validateChatImage(png, { ...local, endpoint: 'https://example.com/api/chat' }).ok, false);
   assert.equal(validateChatImage(png, { ...local, endpoint: 'http://localhost.evil.example/api/chat' }).ok, false);
   assert.equal(validateChatImage(png, { ...local, gatewayEnabled: true }).ok, false);
+  assert.equal(validateChatImage(png, { visionModelSource: 'fast-chat-lan' }).ok, true, 'the dedicated local LAN runner is an explicit image route');
+  assert.equal(validateChatImage(png, { visionModelSource: 'cloud' }).ok, true, 'cloud image requests are allowed only after the explicit source choice');
   assert.equal(validateChatImage('x'.repeat(1500001), local).ok, false);
 });
 
