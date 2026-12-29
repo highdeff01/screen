@@ -71,13 +71,14 @@ async function waitForJson(url, timeoutMs = 20000) {
  * throwaway local server inside this process: no network, and only the
  * pictures the film names are read (by the page itself, through the console).
  */
-export async function launchFramePage({ filmPage, frameWidth = 1280, frameHeight = 720 } = {}) {
+export async function launchFramePage({ filmPage, html = '', baseUrl = '', frameWidth = 1280, frameHeight = 720 } = {}) {
   const browser = findBrowser();
   if (!browser) return { ok: false, error: 'No Chrome or Edge was found to draw the film.', needs: 'browser' };
   fs.mkdirSync(FILM_DATA, { recursive: true });
-  const html = filmPage;
+  const pageHtml = html || filmPage;
+  if (!pageHtml) return { ok: false, error: 'There is no page to capture.' };
   const pagePath = path.join(FILM_DATA, 'frame.html');
-  fs.writeFileSync(pagePath, html);
+  fs.writeFileSync(pagePath, pageHtml);
 
   // A tiny server for the page and the film's own assets.
   const http = await import('node:http');
@@ -85,8 +86,13 @@ export async function launchFramePage({ filmPage, frameWidth = 1280, frameHeight
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname === '/' || url.pathname === '/frame.html') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      return res.end(html);
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'",
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'no-store',
+      });
+      return res.end(pageHtml);
     }
     const asset = assets.get(url.pathname);
     if (asset) {
@@ -180,13 +186,25 @@ export async function launchFramePage({ filmPage, frameWidth = 1280, frameHeight
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Page.navigate', { url: `http://127.0.0.1:${pagePort}/frame.html` });
-    // Wait for the page's own ready flag rather than a fixed sleep.
+    // Wait for the renderer's ready flag, or for an ordinary simulation page
+    // to finish loading and run its first paint.
+    const readyExpression = filmPage ? 'Boolean(window.filmReady)' : "document.readyState === 'complete'";
     const readyDeadline = Date.now() + 15000;
     while (Date.now() < readyDeadline) {
-      const check = await send('Runtime.evaluate', { expression: 'Boolean(window.filmReady)', returnByValue: true }).catch(() => null);
+      const check = await send('Runtime.evaluate', { expression: readyExpression, returnByValue: true }).catch(() => null);
       if (check?.result?.value) break;
       await sleep(150);
     }
+    if (!filmPage) await sleep(350);
+
+    const capture = async ({ width = frameWidth, height = frameHeight } = {}) => {
+      const shot = await send('Page.captureScreenshot', {
+        format: 'png',
+        clip: { x: 0, y: 0, width, height, scale: 1 },
+        captureBeyondViewport: false,
+      });
+      return shot?.data ? Buffer.from(shot.data, 'base64') : null;
+    };
 
     const draw = async (job) => {
       const args = { ...job };
@@ -196,7 +214,7 @@ export async function launchFramePage({ filmPage, frameWidth = 1280, frameHeight
         const local = args.scene.image.replace(/^https?:\/\/[^/]+/, '');
         // The console serves the frames: fetch them from it here and hand them
         // to the page as data, so the page itself never needs the network.
-        const base = process.env.SIGHTLINE_SELF || 'http://127.0.0.1:4317';
+        const base = baseUrl || process.env.SIGHTLINE_SELF || 'http://127.0.0.1:4317';
         const fetched = await fetch(`${base}${local}`).catch(() => null);
         if (fetched?.ok) {
           const type = fetched.headers.get('content-type') || 'image/png';
@@ -220,7 +238,7 @@ export async function launchFramePage({ filmPage, frameWidth = 1280, frameHeight
       return shot?.data ? Buffer.from(shot.data, 'base64') : null;
     };
 
-    return { ok: true, draw, close, browser };
+    return { ok: true, draw, capture, close, browser };
   } catch (error) {
     await close();
     return { ok: false, error: error.message };

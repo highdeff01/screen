@@ -800,6 +800,18 @@ function renderHeader() {
   const missionBadge = $('#badge-missions');
   if (missionBadge) missionBadge.textContent = counts?.missionsActive ? String(counts.missionsActive) : '';
   $('#badge-runs').textContent = counts?.failures ? String(counts.failures) : counts?.activeRuns ? String(counts.activeRuns) : '';
+  const runStatus = $('#run-status-pill');
+  if (runStatus) {
+    const activeRun = (ui.data?.runs || []).find((run) => run.status === 'running' || run.status === 'queued');
+    runStatus.hidden = !activeRun;
+    if (activeRun) {
+      const place = activeRun.position?.step?.name || activeRun.position?.next?.name || activeRun.position?.phase || activeRun.status;
+      const progress = activeRun.total ? ` · ${activeRun.passed || 0}/${activeRun.total}` : '';
+      runStatus.textContent = `${activeRun.status === 'queued' ? 'Queued' : 'Running'} · ${activeRun.workflowName || 'workflow'}${progress}`;
+      runStatus.title = `${activeRun.workflowName || 'Workflow'}: ${place}. Click to follow live run progress.`;
+      runStatus.dataset.id = activeRun.id;
+    }
+  }
   const memoryBadge = $('#badge-memory');
   if (memoryBadge) memoryBadge.textContent = ui.data?.workflowMemory?.count ? String(ui.data.workflowMemory.count) : '';
   const companionBadge = $('#badge-companion');
@@ -1151,7 +1163,7 @@ function renderBuilderMain(wf, lastRun, sim, liveAvailable, liveReason) {
   const palette = (index) => {
     if (ui.paletteAt !== index) return '';
     return `
-    <div class="palette">
+    <div class="palette" data-step-palette>
       <div class="palette-head">
         <strong>Insert step at ${index + 1}</strong>
         <button class="btn-icon" data-act="close-palette" title="Close">✕</button>
@@ -1220,7 +1232,7 @@ function renderBuilderMain(wf, lastRun, sim, liveAvailable, liveReason) {
     : `<div class="empty" style="margin-top:6px">
         <strong>No steps yet</strong>
         Add a step below, or use the AI copilot to draft the sequence from a goal.
-      </div>`;
+      </div>${insertRow(0)}`;
 
   const lastRunCard = lastRun
     ? `<div class="card section-gap">
@@ -7408,7 +7420,69 @@ function liveSignature(state, view) {
   const git = state?.gitSync || null;
   parts.push(['pill', git ? { status: git.status, ahead: git.ahead, behind: git.behind } : null]);
   parts.push(['watching', Boolean(state?.live?.running)]);
+  parts.push(['runs', (state?.runs || []).filter((run) => ['queued', 'running'].includes(run.status)).map((run) => [
+    run.id, run.status, run.passed, run.failed, run.total,
+    run.position?.phase, run.position?.index, run.position?.step?.id, run.position?.step?.status,
+    run.position?.next?.id,
+  ])]);
   return JSON.stringify(parts);
+}
+
+let runStream = null;
+let runDetailRefreshTimer = null;
+let lastRunStatuses = new Map();
+
+function acceptRunProgress(run) {
+  if (!run?.id || !ui.data) return;
+  const priorStatus = lastRunStatuses.get(run.id);
+  lastRunStatuses.set(run.id, run.status);
+  const runs = ui.data.runs || (ui.data.runs = []);
+  const existingIndex = runs.findIndex((item) => item.id === run.id);
+  if (existingIndex >= 0) runs[existingIndex] = { ...runs[existingIndex], ...run };
+  else runs.unshift(run);
+  runs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const activeRuns = runs.filter((item) => ['queued', 'running'].includes(item.status)).length;
+  if (ui.data.counts) ui.data.counts.activeRuns = activeRuns;
+  const workflow = (ui.data.workflows || []).find((item) => item.id === run.workflowId);
+  if (workflow) {
+    workflow.runHistory ||= [];
+    const historyIndex = workflow.runHistory.findIndex((item) => item.id === run.id);
+    if (historyIndex >= 0) workflow.runHistory[historyIndex] = { ...workflow.runHistory[historyIndex], ...run };
+    else workflow.runHistory.unshift(run);
+  }
+  renderHeader();
+  if (ui.view === 'runs' || (ui.view === 'builder' && ui.selectedWorkflow === run.workflowId)) {
+    clearTimeout(runDetailRefreshTimer);
+    runDetailRefreshTimer = setTimeout(async () => {
+      if (ui.view === 'runs' && ui.selectedRun === run.id) {
+        const detail = await api(`/api/runs/${encodeURIComponent(run.id)}`);
+        if (detail.ok && ui.selectedRun === run.id) ui.runDetail = detail.run;
+      }
+      const focused = document.activeElement;
+      if (!ui.modal && !(focused && /INPUT|TEXTAREA|SELECT/.test(focused.tagName))) render();
+    }, 300);
+  }
+  if (priorStatus && ['queued', 'running'].includes(priorStatus) && !['queued', 'running'].includes(run.status)) {
+    const message = `${run.workflowName || 'Workflow'} ${run.status === 'completed' || run.status === 'passed' ? 'finished' : run.status}.`;
+    toast(message, ['completed', 'passed'].includes(run.status) ? 'ok' : 'error');
+    if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+      try { new Notification('Sightline run update', { body: message }); } catch {}
+    }
+  }
+}
+
+function connectRunProgress() {
+  if (!('EventSource' in window)) return;
+  runStream?.close();
+  runStream = new EventSource('/api/runs/stream');
+  runStream.onmessage = (event) => {
+    try {
+      const message = JSON.parse(event.data);
+      if (message.type === 'snapshot') (message.runs || []).forEach(acceptRunProgress);
+      else if (message.type === 'run') acceptRunProgress(message.run);
+    } catch (error) { console.warn('Could not read live run status:', error); }
+  };
+  runStream.onerror = () => { /* EventSource reconnects without interrupting state polling. */ };
 }
 
 async function loadHealth() {
@@ -8618,6 +8692,15 @@ async function runAction(name, ds, el) {
       ui.paletteAt = Number(ds.index);
       ui.railTab = 'inspector';
       render();
+      requestAnimationFrame(() => document.querySelector('[data-step-palette]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+      break;
+    }
+    case 'active-run-open': {
+      const runId = ds.id || $('#run-status-pill')?.dataset.id;
+      if (!runId) break;
+      ui.view = 'runs';
+      ui.runFilter = 'running';
+      await loadRun(runId);
       break;
     }
     case 'close-palette':
@@ -11544,6 +11627,7 @@ async function boot() {
   // Optional startup requests must not hold the primary console view hostage.
   loadAuth();
   loadHealth();
+  connectRunProgress();
   const renderAfterLoad = () => {
     const focused = document.activeElement;
     if (ui.data && !ui.modal && !(focused && /INPUT|TEXTAREA|SELECT/.test(focused.tagName))) render();
@@ -11567,11 +11651,16 @@ async function boot() {
       // Schedule only after the previous refresh settles, even on failure.
       const counts = ui.data?.counts || {};
       const busy = Number(counts.activeRuns || 0) + Number(counts.missionsActive || 0);
-      const delay = ui.offline ? 8000 : document.hidden ? 8000 : busy ? 500 : 2000;
+      // Run and mirror progress arrive over EventSource. This state poll is a
+      // slower recovery path for counters and other tabs, not the live clock.
+      const delay = ui.offline ? 8000 : document.hidden ? 12000 : busy ? 5000 : 3000;
       setTimeout(pollState, delay);
     }
   };
   pollState();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh({ force: true }).catch(() => {});
+  });
   loadVision();
   // While the stream runs, keep the card's frame and counters current without
   // rebuilding the whole view.

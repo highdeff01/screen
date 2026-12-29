@@ -276,6 +276,7 @@ import {
   createRun,
   findRun,
   summary,
+  subscribeRunProgress,
   cancelRun,
   controlRun,
   retryRun,
@@ -321,6 +322,7 @@ import {
   addNote as addMirrorNote,
   addThought,
   buildDeck,
+  captureFrame,
   createApproval,
   decideApproval,
   frameFile,
@@ -331,6 +333,7 @@ import {
   saveExtract,
   setLane,
   setMirrorSettings,
+  subscribeMirror,
   waitApproval,
 } from './mirror.js';
 import {
@@ -343,6 +346,8 @@ import {
   closeTask,
   compareFileVersions,
   continueTasks,
+  captureSimulation,
+  createSimulation,
   fileVersions,
   interpretRequest,
   listBaselines,
@@ -352,6 +357,7 @@ import {
   listJobs as listWorkbenchJobs,
   listPipelines,
   listProjects,
+  listSimulations as listWorkbenchSimulations,
   launchApp,
   makeFilm,
   filmCapability,
@@ -363,6 +369,7 @@ import {
   readBackup,
   readJob as readWorkbenchJob,
   readWorkspaceFile,
+  readSimulation,
   renameWithReferenceUpdate,
   restoreVersion,
   runAgent,
@@ -373,6 +380,7 @@ import {
   sendToChat,
   setBaseline,
   setConsoleOrigin,
+  simulationScreenshot,
   startJob,
   startWatch,
   stopJob,
@@ -1017,6 +1025,26 @@ route('GET', /^\/api\/live\/stream$/, async (req, res) => {
  * call: a lane waits on /wait and continues only when a human decides. */
 route('GET', /^\/api\/mirror$/, async (req, res) => sendJson(res, 200, mirrorState()));
 
+route('GET', /^\/api\/mirror\/stream$/, async (req, res) => {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+  });
+  const send = (event) => {
+    try { res.write(`data: ${JSON.stringify(event)}\n\n`); } catch { off(); }
+  };
+  let off = () => {};
+  off = subscribeMirror(send);
+  const current = mirrorState();
+  send({ type: 'snapshot', rev: current.rev, lastFrame: current.lastFrame, recentFrames: current.recentFrames, lanes: current.lanes, stats: current.stats, pending: current.pending });
+  const ping = setInterval(() => {
+    try { res.write(': ping\n\n'); } catch { clearInterval(ping); }
+  }, 25000);
+  ping.unref?.();
+  req.on('close', () => { clearInterval(ping); off(); });
+});
+
 route('PATCH', /^\/api\/mirror$/, async (req, res) => {
   const body = await readBody(req);
   sendJson(res, 200, setMirrorSettings(body || {}));
@@ -1026,6 +1054,12 @@ route('POST', /^\/api\/mirror\/frames$/, async (req, res) => {
   const body = await readBody(req);
   const out = await ingestFrame(body || {});
   sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/mirror\/capture$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = captureFrame(body || {});
+  sendJson(res, out.ok ? 202 : 400, out);
 });
 
 route('PATCH', /^\/api\/mirror\/lanes\/([1-5])$/, async (req, res, [id]) => {
@@ -1361,6 +1395,46 @@ route('POST', /^\/api\/workbench\/launch$/, async (req, res) => {
   const body = await readBody(req);
   const out = await launchApp(body || {});
   sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/simulations$/, async (req, res, match, url) => {
+  sendJson(res, 200, { ok: true, simulations: listWorkbenchSimulations({ project: url?.searchParams?.get('project') || '' }) });
+});
+
+route('POST', /^\/api\/workbench\/simulations$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await createSimulation(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/simulations\/([^/]+)\/screenshot$/, async (req, res, [id]) => {
+  const out = await captureSimulation(id);
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/simulations\/([^/]+)\/screenshot\.png$/, async (req, res, [id]) => {
+  const found = simulationScreenshot(id);
+  if (!found) return fail(res, 404, 'No screenshot has been captured for this simulation yet.');
+  const stat = fs.statSync(found.file);
+  res.writeHead(200, {
+    'content-type': found.type,
+    'content-length': stat.size,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  fs.createReadStream(found.file).pipe(res);
+});
+
+route('GET', /^\/api\/workbench\/simulations\/([^/]+)\/app$/, async (req, res, [id]) => {
+  const item = readSimulation(id);
+  if (!item) return fail(res, 404, 'Simulation not found.');
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'",
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+  });
+  res.end(item.html);
 });
 
 route('GET', /^\/api\/workbench\/films$/, async (req, res) => {
@@ -4027,6 +4101,26 @@ route('POST', /^\/api\/runs\/([^/]+)\/run-live$/, async (req, res, [id]) => {
   }
   logActivity('run', `Operator accepted the live offer for "${wf.name}"`, { workflowId: wf.id, previousRunId: previous.id });
   sendJson(res, 200, { ok: true, run: findRun(run.id) });
+});
+
+route('GET', /^\/api\/runs\/stream$/, async (req, res) => {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+  });
+  let off = () => {};
+  const send = (event) => {
+    try { res.write(`data: ${JSON.stringify(event)}\n\n`); } catch { off(); }
+  };
+  off = subscribeRunProgress(send);
+  const active = db().runs.filter((run) => ['queued', 'running'].includes(run.status)).map(summary);
+  send({ type: 'snapshot', runs: active, at: Date.now() });
+  const ping = setInterval(() => {
+    try { res.write(': ping\n\n'); } catch { clearInterval(ping); }
+  }, 25000);
+  ping.unref?.();
+  req.on('close', () => { clearInterval(ping); off(); });
 });
 
 route('GET', /^\/api\/runs\/([^/]+)$/, async (req, res, [id]) => {

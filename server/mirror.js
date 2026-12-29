@@ -48,15 +48,30 @@ const state = {
   // What the last frame was: the program it came from and where the picture
   // lives, so a viewer can show the screen it is talking about.
   lastFrame: null,
-  // The frames it read, oldest first: the succession of screens behind what it
-  // learned, which the panel shows as a strip.
+  // The frames it captured, oldest first: the succession of screens behind
+  // what it learned, including pictures OCR could not read.
   recentFrames: [],
 };
 
 // Approvals that a lane is waiting on. Kept out of the persisted state: a wait
 // is a live request, not history.
 const waiters = new Map();
+const subscribers = new Set();
+const ocrQueue = [];
+let ocrRunning = false;
 let dirty = false;
+
+export function subscribeMirror(listener) {
+  if (typeof listener !== 'function') return () => {};
+  subscribers.add(listener);
+  return () => subscribers.delete(listener);
+}
+
+function publishMirror(event) {
+  for (const listener of [...subscribers]) {
+    try { listener(event); } catch { /* one viewer cannot interrupt the mirror */ }
+  }
+}
 
 function laneTemplate(id) {
   return {
@@ -116,6 +131,7 @@ function hydrate(saved) {
 function markDirty() {
   dirty = true;
   state.rev += 1;
+  publishMirror({ type: 'changed', rev: state.rev, at: Date.now() });
 }
 
 export function persistMirror() {
@@ -382,46 +398,19 @@ export function parseOcrJson(text) {
   const body = escapeControlChars(raw.slice(start));
   try {
     return JSON.parse(body);
-  } catch {
-    /* repair below */
-  }
-  let repaired = '';
-  let inString = false;
-  let escaped = false;
-  for (const char of body) {
-    const code = char.charCodeAt(0);
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-        repaired += char;
-        continue;
+  } catch (firstError) {
+    // PowerShell can append a warning or stop partway through its output. Try
+    // each object boundary from the end so a trailing fragment cannot hide a
+    // complete OCR result.
+    let end = body.lastIndexOf('}');
+    while (end > 0) {
+      try {
+        return JSON.parse(body.slice(0, end + 1));
+      } catch {
+        end = body.lastIndexOf('}', end - 1);
       }
-      if (char === '\\') {
-        escaped = true;
-        repaired += char;
-        continue;
-      }
-      if (char === '"') {
-        inString = false;
-        repaired += char;
-        continue;
-      }
-      if (code < 0x20 || code === 0x7f) {
-        repaired += `\\u${code.toString(16).padStart(4, '0')}`;
-        continue;
-      }
-      repaired += char;
-      continue;
     }
-    if (char === '"') inString = true;
-    repaired += char;
-  }
-  try {
-    return JSON.parse(repaired);
-  } catch {
-    const end = repaired.lastIndexOf('}');
-    if (end > 0) return JSON.parse(repaired.slice(0, end + 1));
-    throw new Error('the OCR output is not JSON');
+    throw new Error(`the OCR output is not JSON: ${firstError.message}`);
   }
 }
 
@@ -504,6 +493,14 @@ function escapeControlChars(text) {
   for (const char of String(text || '')) {
     const code = char.charCodeAt(0);
     if (inString) {
+      if (code < 0x20 || code === 0x7f) {
+        // A raw control immediately after a backslash is still invalid JSON.
+        // Preserve that backslash as text, then encode the control itself.
+        if (escaped) out = `${out.slice(0, -1)}\\\\`;
+        escaped = false;
+        out += `\\u${code.toString(16).padStart(4, '0')}`;
+        continue;
+      }
       if (escaped) {
         escaped = false;
         out += char;
@@ -519,7 +516,7 @@ function escapeControlChars(text) {
         out += char;
         continue;
       }
-      out += code < 0x20 || code === 0x7f ? `\\u${code.toString(16).padStart(4, '0')}` : char;
+      out += char;
       continue;
     }
     if (char === '"') inString = true;
@@ -579,100 +576,210 @@ function mergeProfiles(app, fresh, { width, height }) {
   return merged;
 }
 
-/**
- * One frame: save it, read it, profile it, note what changed, and raise an
- * approval when the screen itself is asking for a decision.
- */
-export async function ingestFrame({ dataUrl, app = 'unknown', laneId = 0, model = '' } = {}) {
-  ensureMirror();
-  const frame = decodeDataUrl(dataUrl);
-  if (!frame) {
-    return { ok: false, error: 'A PNG or JPEG data URL is required (max 8 MB).' };
+function frameView(frame) {
+  return {
+    ...frame,
+    image: `/api/mirror/frames/${encodeURIComponent(frame.id)}`,
+  };
+}
+
+function rememberFrame(frame) {
+  state.lastFrame = frame;
+  state.recentFrames.push(frame);
+  if (state.recentFrames.length > MAX_RECENT_FRAMES) {
+    state.recentFrames.splice(0, state.recentFrames.length - MAX_RECENT_FRAMES);
   }
-  const started = Date.now();
+}
+
+function updateFrame(id, patch) {
+  const index = state.recentFrames.findIndex((frame) => frame.id === id);
+  const old = index >= 0 ? state.recentFrames[index] : state.lastFrame?.id === id ? state.lastFrame : null;
+  if (!old) return null;
+  const updated = { ...old, ...patch };
+  if (index >= 0) state.recentFrames[index] = updated;
+  if (state.lastFrame?.id === id) state.lastFrame = updated;
+  return updated;
+}
+
+function saveFrame(dataUrl, app, laneId) {
+  ensureMirror();
+  const decoded = decodeDataUrl(dataUrl);
+  if (!decoded) return { error: 'A PNG or JPEG data URL is required (max 8 MB).' };
   const id = uid('frame');
-  const file = path.join(FRAMES, `${id}.${frame.type}`);
-  fs.writeFileSync(file, frame.buffer);
-  state.lastFrame = {
+  const file = path.join(FRAMES, `${id}.${decoded.type}`);
+  fs.writeFileSync(file, decoded.buffer);
+  const lane = clampLane(laneId);
+  const laneRecord = lane ? state.lanes[lane - 1] : null;
+  const frame = {
     id,
     app: appKey(app),
     label: str(app, 80),
+    laneId: lane,
+    laneName: laneRecord?.name || '',
+    project: laneRecord?.project || '',
     at: Date.now(),
     file: path.relative(ROOT, file).split(path.sep).join('/'),
-    type: frame.type,
+    type: decoded.type,
+    readOk: null,
+    readState: 'queued',
+    error: '',
   };
+  rememberFrame(frame);
+  state.stats.frames += 1;
+  return { task: { id, file, app: frame.label, lane, model: '', started: Date.now(), beforeRev: lane ? state.lanes[lane - 1].progress : 0 }, frame };
+}
 
-  const read = await ocrImage(file);
-  const lane = clampLane(laneId);
-  const before = lane ? state.lanes[lane - 1] : null;
-  const beforeRev = before ? before.progress : 0;
+/**
+ * Read and profile one saved screenshot. The frame is already visible to the
+ * other tabs, so slow OCR never holds back the screenshot timeline.
+ */
+async function processFrame(task) {
+  const { id, file, app, lane, model = '', started = Date.now(), beforeRev = 0 } = task;
+  try {
+    const reading = updateFrame(id, { readState: 'reading' });
+    if (reading) publishMirror({ type: 'frame', frame: frameView(reading) });
+    const read = await ocrImage(file);
+    const before = lane ? state.lanes[lane - 1] : null;
+    const elapsed = Date.now() - started;
 
-  if (!read.ok) {
-    state.stats.lastError = read.error;
+    if (!read.ok) {
+      const error = str(read.error, 300);
+      const updated = updateFrame(id, { readOk: false, readState: 'failed', error });
+      state.stats.ocrRuns += 1;
+      state.stats.lastOcrAt = Date.now();
+      state.stats.lastError = error;
+      markDirty();
+      schedulePersist();
+      addTimeline({ kind: 'frame', laneId: lane, text: `Frame ${id} could not be read: ${error}` });
+      const result = { ok: false, error, frame: id, file: path.relative(ROOT, file).split(path.sep).join('/'), readState: 'failed' };
+      if (updated) publishMirror({ type: 'frame', frame: frameView(updated), result });
+      return result;
+    }
+
+    state.stats.ocrRuns += 1;
+    state.stats.ocrMs = Math.round(state.stats.ocrMs * 0.8 + elapsed * 0.2);
+    state.stats.lastOcrAt = Date.now();
+    state.stats.lastError = '';
+    if (model) state.model = str(model, 120);
+    const updated = updateFrame(id, { readOk: true, readState: 'read', error: '' });
+
+    const lines = groupWordsToLines(read.words, { tolerance: Math.max(8, Math.round(read.height * 0.012)) });
+    const profiles = buildProfiles(lines, { app, width: read.width, height: read.height });
+    const elements = mergeProfiles(app, profiles, { width: read.width, height: read.height });
+    const popup = detectPopup(elements);
+    let approval = null;
+    if (popup) {
+      const already = state.approvals.find(
+        (item) => item.signature === popup.signature && item.status === 'pending' && item.laneId === lane
+      );
+      approval = already || createApproval({
+        laneId: lane,
+        question: popup.question,
+        options: popup.actions.map((action) => action.label),
+        source: 'screen',
+        signature: popup.signature,
+        frame: updated?.file || path.relative(ROOT, file).split(path.sep).join('/'),
+      });
+    }
+
+    if (before && before.status === 'watching') {
+      before.step = summarizeStep(elements, before.step);
+      if (before.progress < beforeRev) before.progress = beforeRev;
+      before.updatedAt = Date.now();
+    }
+
+    addTimeline({
+      kind: approval ? 'approval' : 'frame',
+      laneId: lane,
+      text: approval
+        ? `Asking for approval in ${appKey(app)}: ${approval.question}`
+        : `Read ${elements.length} elements in ${appKey(app)} (${read.lang || 'ocr'})`,
+    });
     markDirty();
     schedulePersist();
-    addTimeline({ kind: 'frame', laneId: lane, text: `Frame ${id} could not be read: ${read.error}` });
-    return { ok: false, error: read.error, frame: id, file: path.relative(ROOT, file).split(path.sep).join('/') };
-  }
 
-  const elapsed = Date.now() - started;
-  state.stats.frames += 1;
-  state.stats.ocrRuns += 1;
-  state.stats.ocrMs = Math.round(state.stats.ocrMs * 0.8 + elapsed * 0.2);
-  state.stats.lastOcrAt = Date.now();
-  state.stats.lastError = '';
-  if (model) state.model = str(model, 120);
-  state.recentFrames.push({ ...state.lastFrame });
-  if (state.recentFrames.length > MAX_RECENT_FRAMES) state.recentFrames.splice(0, state.recentFrames.length - MAX_RECENT_FRAMES);
-
-  const lines = groupWordsToLines(read.words, { tolerance: Math.max(8, Math.round(read.height * 0.012)) });
-  const profiles = buildProfiles(lines, { app, width: read.width, height: read.height });
-  const elements = mergeProfiles(app, profiles, { width: read.width, height: read.height });
-  const popup = detectPopup(elements);
-  let approval = null;
-  if (popup) {
-    const already = state.approvals.find(
-      (item) => item.signature === popup.signature && item.status === 'pending' && item.laneId === lane
-    );
-    approval = already || createApproval({
-      laneId: lane,
-      question: popup.question,
-      options: popup.actions.map((action) => action.label),
-      source: 'screen',
-      signature: popup.signature,
+    const result = {
+      ok: true,
       frame: path.relative(ROOT, file).split(path.sep).join('/'),
-    });
+      width: read.width,
+      height: read.height,
+      lang: read.lang,
+      ms: elapsed,
+      elements,
+      fresh: profiles,
+      popup,
+      approval,
+      lane: lane ? state.lanes[lane - 1] : null,
+    };
+    if (updated) publishMirror({ type: 'frame', frame: frameView(updated), result });
+    return result;
+  } catch (error) {
+    const message = str(error?.message || error, 300);
+    const updated = updateFrame(id, { readOk: false, readState: 'failed', error: message });
+    state.stats.ocrRuns += 1;
+    state.stats.lastOcrAt = Date.now();
+    state.stats.lastError = message;
+    markDirty();
+    schedulePersist();
+    addTimeline({ kind: 'frame', laneId: lane, text: `Frame ${id} could not be read: ${message}` });
+    const result = { ok: false, error: message, frame: id, readState: 'failed' };
+    if (updated) publishMirror({ type: 'frame', frame: frameView(updated), result });
+    return result;
   }
+}
 
-  if (before && before.status === 'watching') {
-    before.step = summarizeStep(elements, before.step);
-    if (before.progress < beforeRev) before.progress = beforeRev;
-    before.updatedAt = Date.now();
+function startOcrQueue() {
+  if (ocrRunning) return;
+  ocrRunning = true;
+  void (async () => {
+    try {
+      while (ocrQueue.length) await processFrame(ocrQueue.shift());
+    } finally {
+      ocrRunning = false;
+      if (ocrQueue.length) startOcrQueue();
+    }
+  })();
+}
+
+function enqueueFrame(task) {
+  // A live screen can change while Windows OCR is reading its last image. Keep
+  // that image and the newest one; stale queued screenshots do not block fresh
+  // information from the active app.
+  let skipped = false;
+  while (ocrQueue.length) {
+    const dropped = ocrQueue.shift();
+    const frame = updateFrame(dropped.id, { readOk: false, readState: 'skipped', error: 'OCR skipped because a newer screenshot arrived.' });
+    if (frame) {
+      skipped = true;
+      publishMirror({ type: 'frame', frame: frameView(frame) });
+    }
   }
+  if (skipped) {
+    markDirty();
+    schedulePersist();
+  }
+  ocrQueue.push(task);
+  startOcrQueue();
+}
 
-  addTimeline({
-    kind: approval ? 'approval' : 'frame',
-    laneId: lane,
-    text: approval
-      ? `Asking for approval in ${appKey(app)}: ${approval.question}`
-      : `Read ${elements.length} elements in ${appKey(app)} (${read.lang || 'ocr'})`,
-  });
+/** Save and publish a screenshot immediately, then OCR the freshest queued frame. */
+export function captureFrame({ dataUrl, app = 'unknown', laneId = 0, model = '' } = {}) {
+  const saved = saveFrame(dataUrl, app, laneId);
+  if (saved.error) return { ok: false, error: saved.error };
+  saved.task.model = model;
   markDirty();
   schedulePersist();
+  publishMirror({ type: 'frame', frame: frameView(saved.frame) });
+  enqueueFrame(saved.task);
+  return { ok: true, frame: frameView(saved.frame), readState: 'queued' };
+}
 
-  return {
-    ok: true,
-    frame: path.relative(ROOT, file).split(path.sep).join('/'),
-    width: read.width,
-    height: read.height,
-    lang: read.lang,
-    ms: elapsed,
-    elements,
-    fresh: profiles,
-    popup,
-    approval,
-    lane: lane ? state.lanes[lane - 1] : null,
-  };
+/** Backwards-compatible synchronous API used by callers that need OCR output. */
+export async function ingestFrame({ dataUrl, app = 'unknown', laneId = 0, model = '' } = {}) {
+  const saved = saveFrame(dataUrl, app, laneId);
+  if (saved.error) return { ok: false, error: saved.error };
+  saved.task.model = model;
+  return processFrame(saved.task);
 }
 
 function summarizeStep(elements, fallback) {
@@ -909,7 +1016,7 @@ export function buildDeck({ laneId = 0, title = '', frames = [] } = {}) {
   // are accepted: an id that is not a frame file is dropped, never read.
   const pictures = (Array.isArray(frames) ? frames : [])
     .map((id) => String(id || '').replace(/[^\w-]/g, ''))
-    .filter((id) => id && frameFile(id))
+    .filter((id) => id && state.recentFrames.some((frame) => frame.id === id && frame.readOk !== false) && frameFile(id))
     .slice(0, 8)
     .map((id) => ({
       title: 'What the reader saw',

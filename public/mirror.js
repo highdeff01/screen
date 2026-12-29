@@ -15,11 +15,11 @@ const ui = {
   boxes: true,
   interactiveOnly: false,
   videoTimer: null,
-  // Which display the capture came from, so it can be picked up again after a
-  // reload without a second picker where the browser allows it.
-  displayId: '',
+  owner: '',
   wakeLock: null,
   tab: 'approvals',
+  lastThumbnail: null,
+  lastSentAt: 0,
 };
 
 const el = {
@@ -204,9 +204,12 @@ el.lanes.addEventListener('click', (event) => {
 
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
+const thumbnailCanvas = document.createElement('canvas');
+thumbnailCanvas.width = 96;
+thumbnailCanvas.height = 54;
+const thumbnailContext = thumbnailCanvas.getContext('2d', { willReadFrequently: true });
 
 const STORED = {
-  display: 'sightline-mirror-display',
   interval: 'sightline-mirror-interval',
   app: 'sightline-mirror-app',
   lane: 'sightline-mirror-lane',
@@ -229,29 +232,81 @@ function recall(key, fallback = '') {
   }
 }
 
+function mirrorSignal(live = Boolean(ui.stream)) {
+  const signal = { at: Date.now(), live, owner: ui.owner };
+  try {
+    localStorage.setItem('sightline-mirror-session', JSON.stringify(signal));
+    localStorage.setItem('sightline-mirror-signal', JSON.stringify(signal));
+  } catch {
+    /* the capture still works without cross-tab notifications */
+  }
+}
+
+let mirrorRefreshTimer = null;
+let mirrorEvents = null;
+let lastMirrorError = '';
+
+function scheduleMirrorRefresh() {
+  clearTimeout(mirrorRefreshTimer);
+  mirrorRefreshTimer = setTimeout(() => refresh().catch(() => {}), 180);
+}
+
+function connectMirrorEvents() {
+  if (!('EventSource' in window)) return;
+  mirrorEvents?.close();
+  mirrorEvents = new EventSource('/api/mirror/stream');
+  mirrorEvents.onmessage = (event) => {
+    try {
+      const message = JSON.parse(event.data);
+      if (message.type === 'frame' && message.frame) {
+        if (ui.frame?.id === message.frame.id || !ui.frame) {
+          ui.frame = message.frame;
+          if (message.result?.ok) {
+            ui.elements = message.result.elements || [];
+            ui.frame = { ...message.frame, width: message.result.width, height: message.result.height };
+            drawOverlay(ui.frame);
+            renderElements();
+            el.stats.textContent = `${message.result.width}×${message.result.height} · ${ui.elements.length} elements · ${message.result.ms}ms · ${message.result.lang || 'ocr'}`;
+            if (message.result.approval) toast(message.result.approval.question, 'bad');
+            lastMirrorError = '';
+          } else if (message.result?.error) {
+            el.stats.textContent = `OCR failed: ${message.result.error}`;
+            if (lastMirrorError !== message.result.error) toast(message.result.error, 'bad');
+            lastMirrorError = message.result.error;
+          } else if (message.frame.readState) {
+            el.stats.textContent = message.frame.readState === 'reading' ? 'screenshot saved · reading OCR…' : `screenshot saved · OCR ${message.frame.readState}…`;
+          }
+        }
+        scheduleMirrorRefresh();
+      } else if (message.type === 'changed') {
+        scheduleMirrorRefresh();
+      } else if (message.type === 'snapshot') {
+        scheduleMirrorRefresh();
+      }
+    } catch (error) { console.warn('Could not read live mirror update:', error); }
+  };
+}
+
 async function startMirror() {
   if (ui.stream) return;
   if (!navigator.mediaDevices?.getDisplayMedia) {
     return toast('This browser cannot capture a display here.', 'bad');
   }
-  // The display it was reading is asked for by id first: Chrome allows that
-  // without a second picker, and any other browser simply shows the picker.
-  const wanted = ui.displayId || recall(STORED.display);
-  const video = { frameRate: 4, width: { ideal: 1920 }, height: { ideal: 1080 } };
+  // Ask the browser to prefer the whole monitor so switching desktop apps
+  // stays visible. The person still picks the source in the browser prompt.
+  const video = { frameRate: 4, width: { ideal: 1920 }, height: { ideal: 1080 }, displaySurface: 'monitor' };
   try {
     ui.stream = await navigator.mediaDevices.getDisplayMedia({
-      video: wanted ? { ...video, displaySurface: 'monitor' } : video,
+      video,
       audio: false,
-      ...(wanted ? { selfBrowserSurface: 'exclude', preferCurrentTab: false } : {}),
+      selfBrowserSurface: 'exclude',
+      preferCurrentTab: false,
     });
   } catch (error) {
     if (error?.name === 'NotAllowedError') return; // the person closed the picker
     return toast(`Capture was not started: ${error.message}`, 'bad');
   }
   const track = ui.stream.getVideoTracks()[0];
-  const settings = track?.getSettings?.() || {};
-  if (settings.displaySurface) remember(STORED.display, settings.displaySurface);
-  ui.displayId = settings.displaySurface || ui.displayId;
   el.video.srcObject = ui.stream;
   await el.video.play().catch(() => {});
   el.stage.classList.add('on');
@@ -261,13 +316,14 @@ async function startMirror() {
   const pill = $('#mirror-state');
   pill.classList.add('live');
   $('#mirror-state-label').textContent = 'mirroring';
+  mirrorSignal(true);
   track?.addEventListener('ended', stopMirror);
   await patchLane(ui.lane, { status: 'watching' });
   // A screen that is being watched should not be allowed to dim or lock while
   // the read is running.
   requestWakeLock();
   scheduleSampling();
-  readFrame();
+  readFrame({ force: true });
 }
 
 async function requestWakeLock() {
@@ -298,24 +354,31 @@ function stopMirror() {
   if (lane()?.status === 'watching') patchLane(ui.lane, { status: 'idle' });
   // The console is the other half of this: it reads what the mirror read, and
   // it should know the stream is no longer live.
-  try {
-    window.localStorage.setItem('sightline-mirror-signal', JSON.stringify({ at: Date.now(), live: false }));
-  } catch {
-    /* nothing to tell */
-  }
+  mirrorSignal(false);
 }
 
 function scheduleSampling() {
   clearInterval(ui.sampler);
-  ui.sampler = setInterval(readFrame, Number($('#interval').value) || 3000);
+  ui.sampler = setInterval(() => readFrame(), Number($('#interval').value) || 1500);
 }
 
-async function readFrame() {
+async function readFrame({ force = false } = {}) {
   if (ui.busy || !ui.stream) return;
   if (el.video.readyState < 2) return;
   const sourceWidth = el.video.videoWidth;
   const sourceHeight = el.video.videoHeight;
   if (!sourceWidth || !sourceHeight) return;
+  thumbnailContext.drawImage(el.video, 0, 0, thumbnailCanvas.width, thumbnailCanvas.height);
+  const thumbnail = thumbnailContext.getImageData(0, 0, thumbnailCanvas.width, thumbnailCanvas.height).data;
+  if (!force && ui.lastThumbnail) {
+    let changed = 0;
+    for (let i = 0; i < thumbnail.length; i += 4) {
+      if (Math.abs(thumbnail[i] - ui.lastThumbnail[i]) + Math.abs(thumbnail[i + 1] - ui.lastThumbnail[i + 1]) + Math.abs(thumbnail[i + 2] - ui.lastThumbnail[i + 2]) > 54) changed++;
+    }
+    const ratio = changed / (thumbnail.length / 4);
+    if (ratio < 0.012 && Date.now() - ui.lastSentAt < 12000) return;
+  }
+  ui.lastThumbnail = new Uint8ClampedArray(thumbnail);
   const scale = Math.min(1, 1400 / sourceWidth);
   canvas.width = Math.round(sourceWidth * scale);
   canvas.height = Math.round(sourceHeight * scale);
@@ -335,9 +398,9 @@ async function readFrame() {
     return;
   }
   ui.busy = true;
-  el.stats.textContent = 'reading frame…';
+  el.stats.textContent = 'saving screenshot · OCR runs in background…';
   try {
-    const out = await api('/api/mirror/frames', {
+    const out = await api('/api/mirror/capture', {
       method: 'POST',
       body: {
         dataUrl,
@@ -346,17 +409,14 @@ async function readFrame() {
         model: ui.model,
       },
     });
-    ui.elements = out.elements || [];
-    ui.frame = out;
-    drawOverlay(out);
-    renderElements();
-    el.stats.textContent = `${out.width}×${out.height} · ${ui.elements.length} elements · ${out.ms}ms · ${out.lang || 'ocr'}`;
-    if (out.approval) {
-      toast(out.approval.question, 'bad');
-    }
-    await refresh();
+    ui.frame = out.frame;
+    ui.lastSentAt = Date.now();
+    el.stats.textContent = `${sourceWidth}×${sourceHeight} · screenshot saved · OCR queued`;
+    mirrorSignal(true);
+    scheduleMirrorRefresh();
   } catch (error) {
     el.stats.textContent = `read failed: ${error.message}`;
+    mirrorSignal(Boolean(ui.stream));
     // The same failure arrives every sample: say it once, and again only when
     // the message changes.
     if (ui.lastReadError !== error.message) {
@@ -402,7 +462,7 @@ window.addEventListener('resize', () => {
 
 $('#start').addEventListener('click', startMirror);
 $('#stop').addEventListener('click', stopMirror);
-$('#read-once').addEventListener('click', readFrame);
+$('#read-once').addEventListener('click', () => readFrame({ force: true }));
 $('#interval').addEventListener('change', (event) => {
   remember(STORED.interval, event.target.value);
   if (ui.stream) scheduleSampling();
@@ -419,7 +479,7 @@ $('#interactive-only').addEventListener('change', (event) => {
 
 $('#app-label').addEventListener('change', (event) => {
   remember(STORED.app, event.target.value.trim());
-  if (ui.stream) readFrame();
+  if (ui.stream) readFrame({ force: true });
 });
 
 $('#lane-select').addEventListener('change', (event) => {
@@ -899,6 +959,31 @@ $('#create-video').addEventListener('click', async () => {
 /* ------------------------------------------------------------------ boot */
 
 async function boot() {
+  ui.owner = (() => {
+    try {
+      let id = sessionStorage.getItem('sightline-mirror-owner');
+      if (!id) {
+        id = globalThis.crypto?.randomUUID?.() || `mirror-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        sessionStorage.setItem('sightline-mirror-owner', id);
+      }
+      return id;
+    } catch {
+      return `mirror-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+  })();
+  const priorSession = (() => {
+    try {
+      return JSON.parse(localStorage.getItem('sightline-mirror-session') || '{}');
+    } catch {
+      return {};
+    }
+  })();
+  const wasLive = priorSession.owner === ui.owner && priorSession.live === true;
+  if (wasLive) toast('The page reloaded, so the capture stopped. Press Start mirror to pick the screen up again.', 'bad');
+  if (priorSession.owner === ui.owner) mirrorSignal(false);
+  window.addEventListener('pagehide', () => mirrorSignal(false));
+  window.addEventListener('beforeunload', () => mirrorSignal(false));
+
   // Settings first, so the first frame is labelled with the right app and lane.
   const savedInterval = recall(STORED.interval);
   if (savedInterval && $('#interval').querySelector(`option[value="${savedInterval}"]`)) {
@@ -914,38 +999,41 @@ async function boot() {
 
   try {
     await refresh();
+    connectMirrorEvents();
   } catch (error) {
     toast(`Mirror API unavailable: ${error.message}`, 'bad');
+    connectMirrorEvents();
   }
-
-  // A browser stream cannot outlive the page that opened it. Say that in one
-  // line and leave Start a click away, instead of pretending to still mirror.
-  const wasLive = (() => {
-    try {
-      return JSON.parse(localStorage.getItem('sightline-mirror-session') || '{}').live === true;
-    } catch {
-      return false;
-    }
-  })();
-  if (wasLive) toast('The page reloaded, so the capture stopped. Press Start mirror to pick the screen up again.', 'bad');
-  const mark = (live) => {
-    try {
-      localStorage.setItem('sightline-mirror-session', JSON.stringify({ at: Date.now(), live }));
-      localStorage.setItem('sightline-mirror-signal', JSON.stringify({ at: Date.now(), live }));
-    } catch {
-      /* nothing to tell */
-    }
-  };
-  mark(false);
-  window.addEventListener('pagehide', () => mark(Boolean(ui.stream)));
-  window.addEventListener('beforeunload', () => mark(Boolean(ui.stream)));
 
   setInterval(() => {
     if (!ui.busy) refresh().catch(() => {});
-  }, 8000);
+  }, 15000);
   // The console and the workbench write into the same mirror state; when one of
   // them changes a lane or records a thought, this page shows it at once.
   window.addEventListener('storage', (event) => {
+    if (event.key === STORED.app && event.newValue) {
+      $('#app-label').value = event.newValue;
+      if (ui.stream && !ui.busy) readFrame();
+    }
+    if (event.key === STORED.lane && event.newValue) {
+      const next = Number(event.newValue);
+      if (next >= 1 && next <= 5) {
+        ui.lane = next;
+        $('#lane-select').value = String(next);
+      }
+    }
+    if (event.key === STORED.model && event.newValue) {
+      ui.model = event.newValue;
+      const models = $('#model-select');
+      if (![...models.options].some((option) => option.value === event.newValue)) {
+        models.add(new Option(event.newValue, event.newValue));
+      }
+      models.value = event.newValue;
+    }
+    if (event.key === STORED.interval && event.newValue && $('#interval').querySelector(`option[value="${event.newValue}"]`)) {
+      $('#interval').value = event.newValue;
+      if (ui.stream) scheduleSampling();
+    }
     if (event.key === 'sightline-mirror-signal' && !ui.busy) refresh().catch(() => {});
   });
 }

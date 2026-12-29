@@ -90,11 +90,37 @@ const queue = [];
 // Runs in flight: runId → { live }. A live run holds the one real desktop;
 // simulated runs never touch it, so they can share the machine with it.
 const running = new Map();
+const runProgressListeners = new Set();
+const pendingRunProgress = new Map();
+let runProgressTimer = null;
 let runFinishedHook = null;
 let stepFrameSource = null;
 
 export function setRunFinishedHook(fn) {
   runFinishedHook = typeof fn === 'function' ? fn : null;
+}
+
+export function subscribeRunProgress(listener) {
+  if (typeof listener !== 'function') return () => {};
+  runProgressListeners.add(listener);
+  return () => runProgressListeners.delete(listener);
+}
+
+function publishRunProgress(run) {
+  if (!run?.id || !runProgressListeners.size) return;
+  pendingRunProgress.set(run.id, summary(run));
+  if (runProgressTimer) return;
+  runProgressTimer = setTimeout(() => {
+    runProgressTimer = null;
+    const updates = [...pendingRunProgress.values()];
+    pendingRunProgress.clear();
+    for (const listener of [...runProgressListeners]) {
+      for (const current of updates) {
+        try { listener({ type: 'run', run: current, at: now() }); } catch { /* a closed tab cannot interrupt a run */ }
+      }
+    }
+  }, 120);
+  runProgressTimer.unref?.();
 }
 
 /**
@@ -675,6 +701,7 @@ function pushLog(run, level, message, stepId = null) {
   run.log.push({ at: now(), level, message, stepId });
   if (run.log.length > 400) run.log = run.log.slice(-400);
   persist();
+  publishRunProgress(run);
 }
 
 function ledgerStepBrief(step) {
@@ -3788,9 +3815,26 @@ async function executeRun(runId) {
             pushLog(run, 'info', `Follow-up check passed for "${step.name}"${checkOutput ? `: ${checkOutput}` : ''}`, step.id);
           }
           if (expectsScreenChange(step) && visualEnabled) {
-            const after = await capture();
+            let after = await capture();
             if (lastSignature) {
-              const delta = diffSignatures(lastSignature, after);
+              let delta = diffSignatures(lastSignature, after);
+              // Submitting a prompt or form can succeed before the app paints
+              // its response. Re-sample Enter/Return briefly when the first
+              // frame is unchanged so asynchronous UIs are not marked failed
+              // between the keypress and their visible update.
+              const pressedKeys = (Array.isArray(step.params?.keys) ? step.params.keys : [step.params?.keys])
+                .map((key) => String(key ?? '').toLowerCase());
+              const submitted = step.type === 'key' && pressedKeys.some((key) => /(?:\{\s*)?(?:enter|return)(?:\s*\})?/.test(key));
+              const configuredSettle = Number(step.params?.screenSettleMs);
+              const settleMs = submitted
+                ? Math.max(0, Math.min(12000, Number.isFinite(configuredSettle) ? configuredSettle : 2500))
+                : 0;
+              const settleUntil = Date.now() + settleMs;
+              while (delta.changedPct < 1 && Date.now() < settleUntil) {
+                await sleep(Math.min(250, settleUntil - Date.now()));
+                after = await capture();
+                delta = diffSignatures(lastSignature, after);
+              }
               const region = delta.changedPct < 1 ? regionMovement(lastSignature, after, step, result?.clickPoint) : null;
               const confirmedBy =
                 delta.changedPct < 1 && !region?.moved
@@ -4766,15 +4810,20 @@ export async function recheckRun(id, { continueAfter = null, probe = null } = {}
       const settled = (run.steps || []).find((candidate) => candidate.id === entry.stepId);
       if (settled) recordLedger(run, settled);
     }
+    const unresolvedFailures = (run.steps || []).filter((step) => step.status === 'failed');
+    const unverifiedCount = (run.unverifiedSteps || []).length;
     // A recheck only answers the queued silent checks. An automatic screen
     // check that never matched is a separate contradiction the recheck never
-    // looked at, so resolving the queue must not promote such a run to passed.
+    // looked at, and failed or unverified workflow steps still need review, so
+    // resolving the queue must not promote such a run to passed.
     if (
       summary.status === 'resolved' &&
       ['failed', 'needs_review'].includes(run.status) &&
       !run.followupFailed &&
       !run.goalUnverified &&
-      !run.screenReviewUnresolved
+      !run.screenReviewUnresolved &&
+      unresolvedFailures.length === 0 &&
+      unverifiedCount === 0
     ) {
       run.status = 'passed';
       run.recovered = true;
@@ -4789,7 +4838,7 @@ export async function recheckRun(id, { continueAfter = null, probe = null } = {}
       pushLog(
         run,
         summary.unresolved.length ? 'warn' : 'info',
-        `Recheck ${String(summary.status).replace('_', ' ')}: ${summary.resolved.length} step(s) passed, ${summary.unresolved.length} still open, ${summary.needsRun.length} need a real re-run${summary.tasks.length ? `; ${summary.tasks.length} task(s) assigned` : ''}${run.screenReviewUnresolved ? '; the automatic screen check still does not match, so the run stays in review' : ''}.`
+        `Recheck ${String(summary.status).replace('_', ' ')}: ${summary.resolved.length} step(s) passed, ${summary.unresolved.length} still open, ${summary.needsRun.length} need a real re-run${summary.tasks.length ? `; ${summary.tasks.length} task(s) assigned` : ''}${run.screenReviewUnresolved ? '; the automatic screen check still does not match' : ''}${unresolvedFailures.length ? `; ${unresolvedFailures.length} failed workflow step(s) remain` : ''}${unverifiedCount ? `; ${unverifiedCount} step(s) remain unverified` : ''}${run.screenReviewUnresolved || unresolvedFailures.length || unverifiedCount ? ', so the run stays in review' : ''}.`
       );
     }
     // The verdict was written before this recheck ran; a run it just promoted
