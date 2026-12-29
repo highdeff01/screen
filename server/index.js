@@ -724,7 +724,6 @@ function buildState() {
     backup: backupStatus(),
     supervisor: supervisorStatus(),
     egress: egressStatus(),
-    live: liveStatus(),
     bridge: bridgeStatus(),
     envs: envStatus(),
     sentinel: sentinelStatus(),
