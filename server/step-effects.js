@@ -12,6 +12,8 @@ const COPY_OR_SELECT = /^(?:(?:ctrl|control)\s*\+\s*[ac]|\^[ac])$/i;
 /** True when this step must visibly change the screen to count as performed. */
 export function expectsScreenChange(step) {
   if (!step) return false;
+  if (step.params?.visualChange === 'none') return false;
+  if (step.params?.visualChange === 'required') return true;
   if (MUTATING_STEPS.has(step.type)) {
     if (step.type === 'type') {
       const text = String(step.params?.text ?? '').trim();
