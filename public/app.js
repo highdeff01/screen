@@ -11926,8 +11926,43 @@ async function boot() {
   // A click is only lost when a re-render replaces the button under the pointer, so
   // the poll waits for the pointer and keyboard to go quiet before rebuilding.
   let lastInteractionAt = 0;
-  document.addEventListener?.('pointerdown', () => { lastInteractionAt = Date.now(); }, true);
-  document.addEventListener?.('keydown', () => { lastInteractionAt = Date.now(); }, true);
+  let lastPointerMoveAt = 0;
+  let statePollTimer = null;
+  let statePollDueAt = 0;
+  let statePollBusy = false;
+  const scheduleStatePoll = (delay, { earlierOnly = false } = {}) => {
+    const dueAt = Date.now() + delay;
+    if (statePollTimer !== null) {
+      if (earlierOnly && statePollDueAt <= dueAt) return;
+      clearTimeout(statePollTimer);
+    }
+    statePollDueAt = dueAt;
+    statePollTimer = setTimeout(() => {
+      statePollTimer = null;
+      statePollDueAt = 0;
+      void pollState();
+    }, delay);
+  };
+  const noteInteraction = (event) => {
+    const at = Date.now();
+    if (event?.type === 'pointermove') {
+      // Coalesce high-frequency mouse and touchpad events. The scheduled poll
+      // still follows the last sampled movement closely without timer churn.
+      if (at - lastPointerMoveAt < 120) return;
+      lastPointerMoveAt = at;
+    }
+    lastInteractionAt = at;
+    // Refresh shortly after an interaction settles instead of waiting for the
+    // regular 3–5 second recovery poll. pollState still protects active fields.
+    // Restart this short timer on each sampled event so the refresh follows
+    // the end of a continuous typing or movement burst.
+    scheduleStatePoll(850);
+  };
+  document.addEventListener?.('pointerdown', noteInteraction, true);
+  document.addEventListener?.('pointermove', noteInteraction, { capture: true, passive: true });
+  document.addEventListener?.('keydown', noteInteraction, true);
+  document.addEventListener?.('input', noteInteraction, true);
+  document.addEventListener?.('change', noteInteraction, true);
   // Optional startup requests must not hold the primary console view hostage.
   loadAuth();
   loadHealth();
@@ -11939,6 +11974,11 @@ async function boot() {
   loadCaptures().then(renderAfterLoad);
   loadChat().then(renderAfterLoad);
   const pollState = async () => {
+    if (statePollBusy) {
+      scheduleStatePoll(200, { earlierOnly: true });
+      return;
+    }
+    statePollBusy = true;
     let refreshFailed = false;
     try {
       const focused = document.activeElement;
@@ -11954,13 +11994,14 @@ async function boot() {
       refreshFailed = true;
       console.error('State refresh failed:', err);
     } finally {
+      statePollBusy = false;
       // Schedule only after the previous refresh settles, even on failure.
       const counts = ui.data?.counts || {};
       const busy = Number(counts.activeRuns || 0) + Number(counts.missionsActive || 0);
       // Run and mirror progress arrive over EventSource. This state poll is a
       // slower recovery path for counters and other tabs, not the live clock.
       const delay = refreshFailed ? 2000 : ui.offline ? 8000 : document.hidden ? 12000 : busy ? 5000 : 3000;
-      setTimeout(pollState, delay);
+      scheduleStatePoll(delay, { earlierOnly: true });
     }
   };
   pollState();

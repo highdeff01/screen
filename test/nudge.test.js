@@ -11,6 +11,11 @@ const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
 const nudge = await load('server/nudge.js');
 
+test('desktop input watcher checks for activity every second', () => {
+  assert.equal(nudge.__timing.pollMs, 1000);
+  assert.equal(nudge.__timing.freshMs, 1500);
+});
+
 after(() => {
   try {
     store.flush();
