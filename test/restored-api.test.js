@@ -73,12 +73,18 @@ test('restored AI request and overseer routes are connected to the console state
   assert.equal(created.request.status, 'open');
   const answered = await post(`/api/ai-requests/${created.request.id}/answer`, { value: 'yes' });
   assert.equal(answered.request.status, 'matched');
+  assert.equal(answered.request.answers[0].value, 'yes', 'typed answers survive the API and are shown back in Relay');
   const settled = await post(`/api/ai-requests/${created.request.id}/settle-plan`);
   assert.equal(settled.plan.verdict, 'good');
   const applied = await post(`/api/ai-requests/${created.request.id}/apply`);
   assert.equal(applied.created, true);
 
   const started = await post('/api/overseer', { action: 'start', intervalMs: 1000 });
+  if (process.platform !== 'win32') {
+    assert.equal(started.status, 503, 'unsupported desktops report that live monitoring cannot start');
+    assert.equal(started.overseer, undefined);
+    return;
+  }
   assert.equal(started.overseer.running, true);
   assert.equal(started.monitor.running, true, 'starting the overseer starts its read-only live monitor');
   const monitor = await get('/api/live/monitor');

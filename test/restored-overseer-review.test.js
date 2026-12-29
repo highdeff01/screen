@@ -49,11 +49,23 @@ test('the overseer turns a repeated window stall into a reviewable workflow step
   assert.ok(suggestion);
   assert.equal(suggestion.action.params.element, 'Search');
 
-  store.db().workflows = [{ id: 'wf_overseer_test', name: 'Test workflow', steps: [] }];
+  store.db().workflows = [{
+    id: 'wf_overseer_test',
+    name: 'Test workflow',
+    steps: [run.steps[0], { id: 'step_wait', type: 'waitFor', name: 'Wait for results', params: {} }],
+  }];
   const applied = overseer.applyOverseerSuggestion(suggestion.id, 'wf_overseer_test');
-  assert.equal(applied.workflow.steps.length, 1);
-  assert.equal(applied.workflow.steps[0].type, 'click');
-  assert.equal(applied.workflow.steps[0].params.foreground, title);
+  assert.equal(applied.workflow.steps.length, 3);
+  assert.equal(applied.workflow.steps[0].type, 'clickElement');
+  assert.equal(applied.workflow.steps[0].params.name, 'Search');
+  assert.equal(applied.workflow.steps[0].params.window, title);
+  assert.equal(applied.workflow.steps[1].id, 'step_search', 'the repair is before the dependent stalled step');
+  const duplicate = overseer.applyOverseerSuggestion(suggestion.id, 'wf_overseer_test');
+  assert.equal(duplicate.note, 'already applied to this workflow');
+  assert.equal(applied.workflow.steps.length, 3, 'repeat application does not add a second click');
+  overseer.dismissOverseerSuggestion(suggestion.id);
+  const again = overseer.overseerSample({ run, monitor: { current: { title, process: 'chrome' } }, history });
+  assert.equal(again.suggestions.some((entry) => entry.key === suggestion.key), false, 'dismissed suggestions stay dismissed on later samples');
 });
 
 test('the final consistency review changes a contradictory pass to needs_review', () => {

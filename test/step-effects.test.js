@@ -1,6 +1,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -177,7 +178,7 @@ test('resumeSteps starts at the failed step and keeps the rest', () => {
 });
 
 const root = process.cwd();
-const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-step-effects-'));
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-step-effects-'));
 process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');

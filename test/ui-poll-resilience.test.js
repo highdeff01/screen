@@ -6,6 +6,7 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const apiSource = source.slice(source.indexOf('async function api('), source.indexOf('\nfunction toast('));
 const bootSource = source.slice(source.indexOf('async function boot()'), source.indexOf('\nboot();'));
+const cardSource = source.slice(source.indexOf('function replaceCardIfChanged('), source.indexOf('\nasync function loadAiRequests('));
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 function apiHarness(fetch) {
@@ -67,8 +68,8 @@ test('state polling retries failures without overlapping polls', async () => {
   let finishRefresh;
   const context = {
     ui: { data: { counts: {} } },
-    document: { activeElement: null, hidden: false },
-    render: () => {}, loadAuth: () => {}, loadHealth: () => {},
+    document: { activeElement: null, hidden: false, addEventListener: () => {} },
+    render: () => {}, loadAuth: () => {}, loadHealth: () => {}, connectRunProgress: () => {},
     loadCaptures: async () => {}, loadChat: async () => {}, loadVision: async () => {},
     refresh: () => {
       calls++;
@@ -91,4 +92,28 @@ test('state polling retries failures without overlapping polls', async () => {
   finishRefresh();
   await flush();
   assert.equal(scheduled.length, 1);
+});
+
+test('AI request refreshes keep a focused draft and skip unchanged cards', () => {
+  const active = { tagName: 'INPUT' };
+  let replacement = null;
+  const card = {
+    contains: (element) => element === active,
+    isEqualNode: () => false,
+    replaceWith: (node) => { replacement = node; },
+  };
+  const document = {
+    activeElement: active,
+    createElement: () => ({ set innerHTML(markup) { this.firstElementChild = { markup }; } }),
+  };
+  const replace = vm.runInNewContext(`${cardSource}\nreplaceCardIfChanged`, { document });
+  assert.equal(replace(card, '<section>new answer</section>'), false, 'a poll cannot replace the active input');
+  assert.equal(replacement, null);
+  assert.equal(replace(card, '<section>new answer</section>', { force: true }), true, 'an explicit action can refresh the card');
+  assert.equal(replacement.markup, '<section>new answer</section>');
+
+  let unchangedReplacement = null;
+  const unchangedCard = { ...card, isEqualNode: () => true, replaceWith: (node) => { unchangedReplacement = node; } };
+  assert.equal(replace(unchangedCard, '<section>new answer</section>', { force: true }), false, 'identical markup is not replaced');
+  assert.equal(unchangedReplacement, null);
 });

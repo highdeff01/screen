@@ -62,10 +62,103 @@ export function habitKey(requester) {
 /* ------------------------------------------------------------ expectancy */
 
 export const EXPECTANCY_TYPES = ['exact', 'contains', 'regex', 'choice', 'number', 'boolean', 'tokens'];
+const MAX_ANSWER_LENGTH = 10000;
+const MAX_REGEX_LENGTH = 200;
 
 function compileRegex(pattern) {
+  const source = String(pattern ?? '');
+  if (!source || source.length > MAX_REGEX_LENGTH || /\\[1-9]|\\k<|\(\?(?!:)/.test(source)) return null;
+  for (const match of source.matchAll(/\{(\d+)(?:,(\d*))?\}/g)) {
+    if (Number(match[1]) > 1000 || (match[2] && Number(match[2]) > 1000)) return null;
+  }
+  let escaped = false;
+  let inClass = false;
+  let previousUnboundedClass = null;
+  const groups = [];
+  const atomClassBefore = (index) => {
+    if (index <= 0) return 'any';
+    const last = source[index - 1];
+    if (last === ')') return 'any';
+    if (last === ']') return 'any';
+    if (last === '.') return 'any';
+    if (index > 1 && source[index - 2] === '\\') {
+      const escapedAtom = last;
+      if (escapedAtom === 's') return 'space';
+      if (escapedAtom === 'd') return 'digit';
+      if (escapedAtom === 'w') return 'word';
+      if (escapedAtom === 'S') return 'nonspace';
+      if (escapedAtom === 'D') return 'nondigit';
+      if (escapedAtom === 'W') return 'nonword';
+      return `literal:${escapedAtom}`;
+    }
+    return `literal:${last.toLowerCase()}`;
+  };
+  const classesMayOverlap = (left, right) => {
+    if (left === 'any' || right === 'any' || left === right) return true;
+    if ((left === 'digit' && right === 'space') || (left === 'space' && right === 'digit')) return false;
+    if (left.startsWith('literal:') && right.startsWith('literal:')) return left !== right;
+    if (left.startsWith('literal:') && right === 'space') return !/\s/.test(left.slice(8));
+    if (right.startsWith('literal:') && left === 'space') return !/\s/.test(right.slice(8));
+    if (left.startsWith('literal:') && right === 'digit') return !/\d/.test(left.slice(8));
+    if (right.startsWith('literal:') && left === 'digit') return !/\d/.test(right.slice(8));
+    return true;
+  };
+  const isMandatoryAtomAt = (index) => {
+    const char = source[index];
+    if (!char || /[\\[\]()*+?{}|^$]/.test(char)) return false;
+    const next = source[index + 1] || '';
+    return !['?', '*', '+'].includes(next) && !(next === '{' && /^\{\d+,?\d*\}/.test(source.slice(index + 1)));
+  };
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (previousUnboundedClass && isMandatoryAtomAt(i)) previousUnboundedClass = null;
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (char === '[') inClass = true;
+    if (char === ']') inClass = false;
+    if (inClass) continue;
+    if (char === '(') {
+      groups.push({ alternation: false, unbounded: false });
+      continue;
+    }
+    if (char === '|') {
+      if (groups.length) groups.at(-1).alternation = true;
+      continue;
+    }
+    if (char === ')') {
+      const group = groups.pop();
+      if (!group) return null;
+      const next = source.slice(i + 1);
+      const repeated = /^[*+]|^\{\d+,\}/.test(next);
+      if (repeated) {
+        if (group.alternation || group.unbounded) return null;
+        const atomClass = 'any';
+        if (previousUnboundedClass && classesMayOverlap(previousUnboundedClass, atomClass)) return null;
+        previousUnboundedClass = atomClass;
+      }
+      if (groups.length) {
+        groups.at(-1).alternation ||= group.alternation;
+        groups.at(-1).unbounded ||= group.unbounded || repeated;
+      }
+      continue;
+    }
+    const quantifier = char === '*' || char === '+' || char === '{' && /^\{\d+,\}/.test(source.slice(i));
+    if (quantifier) {
+      const atomClass = atomClassBefore(i);
+      if (previousUnboundedClass && classesMayOverlap(previousUnboundedClass, atomClass)) return null;
+      previousUnboundedClass = atomClass;
+      if (groups.length) groups.at(-1).unbounded = true;
+    }
+  }
+  if (escaped || inClass || groups.length) return null;
   try {
-    return new RegExp(pattern, 'i');
+    return new RegExp(source, 'i');
   } catch {
     return null;
   }
@@ -107,7 +200,7 @@ export function matchExpectancy(spec, value) {
       return { matched: false, reason: 'not a yes/no answer' };
     }
     case 'tokens': {
-      const tokens = pattern.split(' ').filter((token) => token.length > 2);
+      const tokens = pattern.toLowerCase().split(' ').filter((token) => token.length > 2);
       if (!tokens.length) return { matched: false, reason: 'no tokens to match' };
       const hits = tokens.filter((token) => text.toLowerCase().includes(token)).length;
       const threshold = Number.isFinite(spec.threshold) ? spec.threshold : 0.8;
@@ -135,12 +228,14 @@ function activeSpec(request) {
  */
 function evaluateSpecs(request, value, deps = {}) {
   const match = deps.matchExpectancy || matchExpectancy;
-  const specs = [activeSpec(request), request.expectancy, ...request.fallbacks];
+  // Only the active expectation and original expectation may accept an answer.
+  // Later fallbacks must not jump the ordered retry chain.
+  const specs = request.activeFallback > 0 ? [activeSpec(request), request.expectancy] : [request.expectancy];
   let missReason = null;
   for (const spec of specs) {
     if (!spec) continue;
     const verdict = match(spec, value);
-    if (verdict.matched) return { matched: true, reason: verdict.reason };
+    if (verdict.matched) return { matched: true, reason: verdict.reason, spec };
     if (missReason === null) missReason = verdict.reason;
   }
   return { matched: false, reason: missReason || 'no expectancy' };
@@ -156,6 +251,12 @@ export function askAiRequest(body = {}) {
     : { type: 'contains', pattern: norm(body.expected || '') || null };
   if (!expectancy.pattern && expectancy.type !== 'boolean' && expectancy.type !== 'number' && !(expectancy.type === 'choice' && expectancy.options?.length)) {
     throw new Error('An expectancy needs a pattern, options or a boolean type.');
+  }
+  const fallbacks = fallbackChainOf(body);
+  for (const spec of [expectancy, ...fallbacks]) {
+    if (spec.type === 'regex' && !compileRegex(spec.pattern ?? spec.value ?? '')) {
+      throw new Error(`Regex expectancies must be valid, at most ${MAX_REGEX_LENGTH} characters, and use bounded repetition.`);
+    }
   }
   const d = db();
   const habits = habitMap(d);
@@ -176,10 +277,11 @@ export function askAiRequest(body = {}) {
     risk: ['low', 'medium', 'high'].includes(body.risk) ? body.risk : 'medium',
     status: 'open',
     expectancy,
-    fallbacks: fallbackChainOf(body),
+    fallbacks,
     activeFallback: 0,
     recheck,
     attempts: 0,
+    totalAttempts: 0,
     answers: [],
     mirror: { predicted: norm(body.mirrorPredicted).slice(0, 300) || null, agreed: null },
     elements: Array.isArray(body.elements)
@@ -217,7 +319,7 @@ function learn(habits, request, { matched }) {
   const habit = habits[key] || { asks: 0, matched: 0, totalAttempts: 0, bestFallback: 0, mirrorAgreements: 0, mirrorChecks: 0, updatedAt: null };
   habit.asks += 1;
   if (matched) habit.matched += 1;
-  habit.totalAttempts += request.attempts;
+  habit.totalAttempts += Number(request.totalAttempts ?? request.attempts) || 0;
   if (request.activeFallback > 0 && matched) habit.bestFallback = request.activeFallback;
   if (request.mirror.predicted && request.mirror.agreed !== null) {
     habit.mirrorChecks += 1;
@@ -234,9 +336,10 @@ function close(request, status) {
   request.endedAt = now();
 }
 
-function settleAnswer(request, { value, matched, reason, via }) {
-  request.answers.unshift({ at: now(), value: norm(value).slice(0, 1000), matched, via, reason: reason || null });
+function settleAnswer(request, { value, matched, reason, via, matchedSpec = null }) {
+  request.answers.unshift({ at: now(), value: norm(value), matched, via, reason: reason || null });
   if (matched) {
+    request.matchedSpec = matchedSpec ? { ...matchedSpec, ...(Array.isArray(matchedSpec.options) ? { options: [...matchedSpec.options] } : {}) } : null;
     if (request.mirror.predicted) request.mirror.agreed = normLower(request.mirror.predicted) === normLower(value);
     close(request, 'matched');
   }
@@ -253,11 +356,13 @@ export function answerAiRequest(id, answer, deps = {}) {
   if (!request) throw new Error('Request not found');
   if (!['open', 'recheck', 'fallback'].includes(request.status)) throw new Error(`Request is ${request.status}, not accepting answers`);
   const value = typeof answer === 'object' ? answer?.value : answer;
+  if (String(value ?? '').length > MAX_ANSWER_LENGTH) throw new Error(`Answers may be at most ${MAX_ANSWER_LENGTH} characters.`);
   const verdict = evaluateSpecs(request, value, deps);
   request.attempts += 1;
+  request.totalAttempts = (Number(request.totalAttempts) || 0) + 1;
   const habits = habitMap(d);
   if (verdict.matched) {
-    settleAnswer(request, { value, matched: true, via: 'answer', reason: verdict.reason });
+    settleAnswer(request, { value, matched: true, via: 'answer', reason: verdict.reason, matchedSpec: verdict.spec });
     learn(habits, request, { matched: true });
     logActivity('requests', `AI request matched on attempt ${request.attempts}`, { requestId: request.id });
   } else if (request.attempts < request.recheck.maxAttempts) {
@@ -289,11 +394,13 @@ export function recheckAiRequest(id, observed, deps = {}) {
   const request = collection(d).find((item) => item.id === id);
   if (!request) throw new Error('Request not found');
   if (!['open', 'recheck', 'fallback'].includes(request.status)) throw new Error(`Request is ${request.status}; nothing to recheck`);
+  if (String(observed ?? '').length > MAX_ANSWER_LENGTH) throw new Error(`Answers may be at most ${MAX_ANSWER_LENGTH} characters.`);
   const verdict = evaluateSpecs(request, observed, deps);
   request.attempts += 1;
+  request.totalAttempts = (Number(request.totalAttempts) || 0) + 1;
   const habits = habitMap(d);
   if (verdict.matched) {
-    settleAnswer(request, { value: observed, matched: true, via: 'live', reason: verdict.reason });
+    settleAnswer(request, { value: observed, matched: true, via: 'live', reason: verdict.reason, matchedSpec: verdict.spec });
     learn(habits, request, { matched: true });
   } else if (request.attempts >= request.recheck.maxAttempts && request.activeFallback >= request.fallbacks.length) {
     settleAnswer(request, { value: observed, matched: false, via: 'live', reason: verdict.reason });
@@ -365,7 +472,10 @@ export function verifyElements(id, observed) {
     results,
     checkedAt: now(),
   };
-  request.elementsOk = results.length > 0 && results.every((entry) => entry.present);
+  request.elementsOk = results.length === expected.length && results.length > 0 && results.every((entry) => entry.present);
+  if (!request.elementsOk && request.plan?.settledAt) {
+    request.plan = { ...request.plan, settledAt: null, verdict: 'not-ready', problems: ['expected elements have not all passed verification'] };
+  }
   persist();
   return request.elements;
 }
@@ -380,9 +490,14 @@ export function replicationCheck(id) {
   if (!request) throw new Error('Request not found');
   if (request.status !== 'matched') throw new Error('Replication check needs a matched request');
   const answer = request.answers.find((entry) => entry.matched);
-  const again = answer ? matchExpectancy(activeSpec(request), answer.value).matched : false;
+  const again = answer
+    ? matchExpectancy(request.matchedSpec || activeSpec(request), answer.value).matched
+    : false;
   const mirrorAgrees = request.mirror.predicted ? request.mirror.agreed === true : null;
   request.replication = { at: now(), ok: again, mirrorAgrees };
+  if (!again && request.plan?.settledAt) {
+    request.plan = { ...request.plan, settledAt: null, verdict: 'not-ready', problems: ['replication check failed'] };
+  }
   persist();
   return request.replication;
 }
@@ -428,8 +543,11 @@ export function settlePlan(id) {
   if (!request) throw new Error('Request not found');
   const problems = [];
   if (request.status !== 'matched') problems.push(`status is ${request.status}`);
-  if (request.elements && request.elements.results?.length && !request.elementsOk) {
-    problems.push('element verification has gaps');
+  if (request.elements?.expected?.length) {
+    const results = request.elements.results || [];
+    if (!request.elementsOk || results.length !== request.elements.expected.length || results.some((entry) => !entry.present)) {
+      problems.push('expected elements have not all passed verification');
+    }
   }
   if (request.replication && !request.replication.ok) problems.push('replication check failed');
   request.plan = {
@@ -454,7 +572,20 @@ export function applyAnswerToWorkflow(id) {
   const request = collection(d).find((item) => item.id === id);
   if (!request) throw new Error('Request not found');
   if (request.status !== 'matched') throw new Error('Only a matched request can feed a workflow');
-  if (!request.plan?.settledAt) throw new Error('Settle the plan before feeding the workflow (settlePlan)');
+  if (!request.plan?.settledAt || request.plan.verdict !== 'good') throw new Error('Settle the plan before feeding the workflow (settlePlan)');
+  if (request.elements?.expected?.length) {
+    const results = request.elements.results || [];
+    if (!request.elementsOk || results.length !== request.elements.expected.length || results.some((entry) => !entry.present)) {
+      request.plan = { ...request.plan, settledAt: null, verdict: 'not-ready', problems: ['expected elements have not all passed verification'] };
+      persist();
+      throw new Error('Re-verify every expected screen element before feeding the workflow');
+    }
+  }
+  if (request.replication && !request.replication.ok) {
+    request.plan = { ...request.plan, settledAt: null, verdict: 'not-ready', problems: ['replication check failed'] };
+    persist();
+    throw new Error('A failed replication check blocks workflow changes');
+  }
   if (request.applied) return { ok: true, request, ...request.applied, note: 'already applied' };
   const answer = request.answers.find((entry) => entry.matched)?.value;
   if (!answer) throw new Error('Matched request has no answer to apply');
@@ -469,7 +600,7 @@ export function applyAnswerToWorkflow(id) {
     applied = { workflowId: workflow.id, stepId: step.id, param: request.paramKey || 'text', created: false };
   } else if (workflow) {
     const step = normalizeStep(
-      { type: 'wait', name: request.question.slice(0, 60), params: { ms: 500, note: answer.slice(0, 200) } },
+      { type: 'wait', name: request.question.slice(0, 60), params: { ms: 500, note: answer } },
       (workflow.steps || []).length,
     );
     workflow.steps = [...(workflow.steps || []), step];

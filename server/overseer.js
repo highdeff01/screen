@@ -104,6 +104,7 @@ export function analyseOverseer({ run = null, monitor = null, previous = null, h
   const sameAsPrevious = Boolean(previous) && String(previous.title || '') === title && String(previous.process || '') === String(foreground?.process || '');
   const observations = [];
   const suggestions = [];
+  const sourceIndex = step ? (run?.steps || []).findIndex((entry) => entry.id === step.id) : -1;
   const add = (kind, titleText, why, action, key) => {
     suggestions.push({
       id: `ovs_${uid('x')}`,
@@ -112,6 +113,8 @@ export function analyseOverseer({ run = null, monitor = null, previous = null, h
       why,
       action,
       key: key || `${kind}:${titleText}`,
+      sourceStepId: step?.id || null,
+      ...(sourceIndex >= 0 ? { insertAt: sourceIndex } : {}),
       at: Number(at) || 0,
       source: OVERSEER_NAME,
     });
@@ -176,11 +179,23 @@ export function analyseOverseer({ run = null, monitor = null, previous = null, h
 /** A suggestion as an executable workflow step. */
 export function suggestionToStep(suggestion) {
   if (!suggestion?.action?.type) throw new Error('Suggestion has no action');
+  let type = suggestion.action.type;
+  let params = { ...(suggestion.action.params || {}) };
+  if (type === 'click' && params.element) {
+    type = 'clickElement';
+    params = {
+      name: params.element,
+      window: params.foreground || params.title || '',
+      controlType: 'Button',
+      waitMs: params.waitMs,
+      visionFallback: true,
+    };
+  }
   return {
     id: uid('stp'),
-    type: suggestion.action.type,
+    type,
     name: clip(suggestion.action.name || suggestion.title, 80),
-    params: { ...(suggestion.action.params || {}) },
+    params,
     why: suggestion.why,
     overseer: OVERSEER_NAME,
     suggestionId: suggestion.id,
@@ -196,8 +211,9 @@ function runningRun() {
 }
 
 function recordSuggestion(suggestion) {
-  const exists = runtime.suggestions.find((entry) => entry.key === suggestion.key && !entry.dismissed);
+  const exists = runtime.suggestions.find((entry) => entry.key === suggestion.key);
   if (exists) return exists;
+  if (runtime.seen.has(suggestion.key)) return null;
   runtime.suggestions = [suggestion, ...runtime.suggestions].slice(0, MAX_KEPT);
   runtime.seen.set(suggestion.key, suggestion.id);
   return suggestion;
@@ -216,7 +232,7 @@ export function overseerSample({ run = runningRun(), monitor = null, screenText 
   try {
     const result = analyseOverseer({ run, monitor, previous, history: sampleHistory, screenText, at });
     for (const suggestion of result.suggestions) recordSuggestion(suggestion);
-    return { ...result, suggestions: result.suggestions.map(recordSuggestion) };
+    return { ...result, suggestions: result.suggestions.map(recordSuggestion).filter((entry) => entry && !entry.dismissed) };
   } catch (err) {
     runtime.errors = [...runtime.errors, { at: now(), error: err.message }].slice(-10);
     return { observations: [], suggestions: [], error: err.message };
@@ -290,12 +306,27 @@ export function applyOverseerSuggestion(id, workflowId) {
   if (!suggestion) throw new Error('Overseer suggestion not found');
   const workflow = (db().workflows || []).find((entry) => entry.id === workflowId);
   if (!workflow) throw new Error('Workflow not found');
+  const previous = (suggestion.appliedTo || (suggestion.applied ? [suggestion.applied] : [])).find((entry) => entry.workflowId === workflow.id);
+  if (previous) {
+    return {
+      suggestion,
+      step: (workflow.steps || []).find((entry) => entry.id === previous.stepId) || null,
+      workflow,
+      at: (workflow.steps || []).findIndex((entry) => entry.id === previous.stepId),
+      created: false,
+      note: 'already applied to this workflow',
+    };
+  }
   const step = suggestionToStep(suggestion);
-  const at = Math.max(0, Math.min(workflow.steps?.length || 0, Number(suggestion.insertAt ?? (workflow.steps?.length || 0))));
   workflow.steps = workflow.steps || [];
+  const sourceIndex = suggestion.sourceStepId ? workflow.steps.findIndex((entry) => entry.id === suggestion.sourceStepId) : -1;
+  const proposedIndex = sourceIndex >= 0 ? sourceIndex : Number(suggestion.insertAt ?? workflow.steps.length);
+  const at = Math.max(0, Math.min(workflow.steps.length, proposedIndex));
   workflow.steps.splice(at, 0, step);
   workflow.updatedAt = now();
-  suggestion.applied = { workflowId: workflow.id, stepId: step.id, at: now() };
+  const applied = { workflowId: workflow.id, stepId: step.id, at: now() };
+  suggestion.appliedTo = [...(suggestion.appliedTo || (suggestion.applied ? [suggestion.applied] : [])), applied];
+  suggestion.applied = applied;
   runtime.applied = [...runtime.applied, suggestion.applied].slice(-10);
   return { suggestion, step, workflow, at };
 }

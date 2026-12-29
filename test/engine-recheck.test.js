@@ -386,6 +386,27 @@ test('a run promoted late, after it was already in review, records the verdict a
   );
 });
 
+test('a resolved recheck cannot erase an unresolved final-review result', async () => {
+  const d = resetDb();
+  const wf = workflow('wf_recheck_final_review');
+  d.workflows = [wf];
+  const probe = stubProbe();
+  const run = engine.createRun(wf, { dryRun: false, probe, repair: false, aiReplan: false });
+  const first = await settle(run.id);
+  assert.equal(first.steps[1].status, 'failed');
+  first.steps[0].status = 'needs_review';
+  first.steps[0].resultNote = 'the final consistency review found contradictory evidence';
+  first.finalReview = { changes: [{ stepId: first.steps[0].id, to: 'needs_review', reason: first.steps[0].resultNote }] };
+  first.status = 'needs_review';
+  store.persist();
+
+  const rechecked = await engine.recheckRun(first.id, { probe });
+  assert.equal(rechecked.recheck.status, 'resolved', 'the other failed check did resolve');
+  assert.equal(rechecked.steps[1].status, 'passed');
+  assert.equal(rechecked.steps[0].status, 'needs_review');
+  assert.equal(rechecked.status, 'needs_review', 'the remaining final-review result keeps the run out of pass');
+});
+
 test('a run the recheck promotes to passed records the verdict again', async () => {
   const d = resetDb();
   const wf = workflow('wf_recheck_verdict');

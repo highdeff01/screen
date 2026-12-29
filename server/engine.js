@@ -4908,6 +4908,7 @@ export async function recheckRun(id, { continueAfter = null, probe = null } = {}
       if (settled) recordLedger(run, settled);
     }
     const unresolvedFailures = (run.steps || []).filter((step) => step.status === 'failed');
+    const unresolvedReview = (run.steps || []).filter((step) => step.status === 'needs_review');
     const unverifiedCount = (run.unverifiedSteps || []).length;
     // A recheck only answers the queued silent checks. An automatic screen
     // check that never matched is a separate contradiction the recheck never
@@ -4920,6 +4921,7 @@ export async function recheckRun(id, { continueAfter = null, probe = null } = {}
       !run.goalUnverified &&
       !run.screenReviewUnresolved &&
       unresolvedFailures.length === 0 &&
+      unresolvedReview.length === 0 &&
       unverifiedCount === 0
     ) {
       run.status = 'passed';

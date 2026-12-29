@@ -29,6 +29,9 @@ const ui = {
   proposalShadowBusy: null,
   chat: [],
   chatInput: '',
+  aiRequestDraft: { question: '', type: 'contains', pattern: '', workflowId: null, answers: {} },
+  chatImage: null,
+  chatImageName: '',
   chatLoaded: false,
   control: { x: 400, y: 300, text: 'Hello from Sightline', title: 'Notepad', amount: 3 },
   controlOut: null,
@@ -245,6 +248,54 @@ async function api(path, options = {}) {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
   }
+}
+
+async function streamChat(message, image = null, onToken = null) {
+  const response = await fetch('/api/chat/stream', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message, ...(image ? { image } : {}) }),
+  });
+  if (!response.ok) {
+    let detail = `Chat request failed (${response.status}).`;
+    try {
+      const body = await response.json();
+      if (body.error) detail = body.error;
+    } catch {}
+    throw new Error(detail);
+  }
+  if (!response.body?.getReader) throw new Error('The server did not start a streamed reply.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let completed = null;
+  const acceptLine = (line) => {
+    if (!line.trim()) return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      throw new Error('The server sent an unreadable chat update.');
+    }
+    if (event.type === 'token') onToken?.(String(event.token || ''));
+    else if (event.type === 'done') completed = event;
+  };
+  while (!completed) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let end;
+    while ((end = buffer.indexOf('\n')) >= 0) {
+      acceptLine(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      if (completed) break;
+    }
+  }
+  buffer += decoder.decode();
+  if (!completed && buffer.trim()) acceptLine(buffer);
+  if (!completed) throw new Error('The chat stream ended before the final response.');
+  if (!completed.ok) throw new Error(completed.error || 'The AI could not finish this reply.');
+  return completed;
 }
 
 function toast(message, kind = '') {
@@ -1803,12 +1854,12 @@ function renderChat() {
       ${
         messages.length
           ? messages
-              .map(
-                (m) =>
-                  `<div class="chat-msg ${m.role === 'user' ? 'user' : 'assistant'}"><span class="who">${
-                    m.role === 'user' ? 'you' : 'sightline'
-                  }</span>${esc(m.content)}</div>`
-              )
+              .map((m, index) => {
+                const streaming = ui.chatBusy && index === messages.length - 1 && m.role !== 'user';
+                return `<div class="chat-msg ${m.role === 'user' ? 'user' : 'assistant'}"><span class="who">${
+                  m.role === 'user' ? 'you' : 'sightline'
+                }</span>${streaming ? `<span class="chat-live-output">${esc(m.content || '')}</span>` : esc(m.content)}</div>`;
+              })
               .join('')
           : '<p class="dim small">Ask how to test a dialog, which coordinates to use, or to turn a goal into steps.</p>'
       }
@@ -1816,9 +1867,13 @@ function renderChat() {
     <label class="field" style="margin-top:8px"><span>Message</span><textarea rows="2" data-scope="chat" placeholder="How should I assert the Save dialog appeared?">${esc(
       ui.chatInput
     )}</textarea></label>
+    <input id="chat-image-file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+    ${ui.chatImage ? `<div class="row wrap" style="gap:8px;margin:5px 0"><img src="${esc(ui.chatImage)}" alt="Attached screenshot" style="width:64px;height:48px;object-fit:cover;border:1px solid var(--line);border-radius:4px" /><span class="small dim">${esc(ui.chatImageName || 'Image attached')}</span><button class="btn btn-ghost btn-sm" data-act="chat-image-clear">Remove image</button></div>` : ''}
+    <p class="dim small" style="margin:4px 0">Screenshots are sent only to a direct local vision model; the gateway must be disabled.</p>
     <div class="row">
-      <button class="btn btn-sm" data-act="chat-send">Send</button>
-      <button class="btn btn-ghost btn-sm" data-act="chat-clear">Clear history</button>
+      <button class="btn btn-sm" data-act="chat-send" ${ui.chatBusy ? 'disabled' : ''}>${ui.chatBusy ? 'Thinking…' : 'Send'}</button>
+      <button class="btn btn-ghost btn-sm" data-act="chat-attach" ${ui.chatBusy ? 'disabled' : ''}>Attach screenshot</button>
+      <button class="btn btn-ghost btn-sm" data-act="chat-clear" ${ui.chatBusy ? 'disabled' : ''}>Clear history</button>
       ${ui.chatBusy ? '<span class="spinner"></span>' : ''}
     </div>`;
 }
@@ -2201,7 +2256,10 @@ function renderLiveWatch() {
       <div class="section-gap" style="border-top:1px solid var(--line);padding-top:10px">
         <div class="row wrap" style="gap:6px;align-items:center"><strong>Overseer</strong><span class="badge ${overseer.running ? 'okbadge' : ''}">${overseer.running ? `watching · every ${Number(overseer.intervalMs || 2000)}ms` : 'idle'}</span><span class="spacer"></span><button class="btn btn-sm ${overseer.running ? 'btn-ghost' : 'btn-primary'}" data-act="overseer-toggle" data-mode="${overseer.running ? 'stop' : 'start'}">${overseer.running ? 'Stop overseer' : 'Start overseer'}</button><button class="btn btn-sm btn-ghost" data-act="overseer-sample">Sample now</button></div>
         <p class="dim small" style="margin:5px 0 0">It reads the run and foreground window for stalls, then suggests a workflow change. It never clicks or types on its own.</p>
-        ${(overseer.suggestions || []).length ? `<div class="stack" style="gap:7px;margin-top:8px">${overseer.suggestions.slice(0, 5).map((item) => `<div class="hint-box small"><div class="row wrap" style="gap:6px"><strong>${esc(item.title)}</strong><span class="badge">${esc(item.kind)}</span></div><div class="dim" style="margin-top:3px">${esc(item.why)}</div><div class="row" style="gap:6px;margin-top:6px">${workflowId ? `<button class="btn btn-sm" data-act="overseer-apply" data-id="${esc(item.id)}" data-wf="${esc(workflowId)}">Add to workflow</button>` : ''}<button class="btn btn-sm btn-ghost" data-act="overseer-dismiss" data-id="${esc(item.id)}">Dismiss</button></div></div>`).join('')}</div>` : '<p class="dim small" style="margin:7px 0 0">No suggestions yet. Keep the watcher on during a live run to catch repeated stalls.</p>'}
+        ${(overseer.suggestions || []).length ? `<div class="stack" style="gap:7px;margin-top:8px">${overseer.suggestions.slice(0, 5).map((item) => {
+          const applied = (item.appliedTo || (item.applied ? [item.applied] : [])).find((entry) => entry.workflowId === workflowId);
+          return `<div class="hint-box small"><div class="row wrap" style="gap:6px"><strong>${esc(item.title)}</strong><span class="badge">${esc(item.kind)}</span></div><div class="dim" style="margin-top:3px">${esc(item.why)}</div><div class="row" style="gap:6px;margin-top:6px">${workflowId ? applied ? '<span class="badge okbadge">Added to workflow</span>' : `<button class="btn btn-sm" data-act="overseer-apply" data-id="${esc(item.id)}" data-wf="${esc(workflowId)}">Add to workflow</button>` : ''}<button class="btn btn-sm btn-ghost" data-act="overseer-dismiss" data-id="${esc(item.id)}">Dismiss</button></div></div>`;
+        }).join('')}</div>` : '<p class="dim small" style="margin:7px 0 0">No suggestions yet. Keep the watcher on during a live run to catch repeated stalls.</p>'}
         ${(overseer.errors || []).length ? `<p class="small preview-error" style="margin:6px 0 0">${esc(overseer.errors.at(-1).error)}</p>` : ''}
       </div>
     </div>
@@ -6877,16 +6935,17 @@ function renderAiRequestsCard() {
   const summary = ui.data?.aiRequests || {};
   const requests = Array.isArray(ui.aiRequestList) ? ui.aiRequestList : [];
   const workflowId = ui.selectedWorkflow || ui.data?.workflows?.[0]?.id || '';
+  const formWorkflowId = ui.aiRequestDraft.workflowId ?? workflowId;
   const openStatuses = new Set(['open', 'recheck', 'fallback']);
   return `<section class="card" id="ai-requests-card">
     <div class="card-head"><h3>AI requests</h3><span class="dim small">${Number(summary.open || 0)} waiting · ${Number(summary.matched || 0)} matched · ${Number(summary.total || 0)} total</span></div>
     <div class="card-body">
       <p class="small dim" style="margin-top:0">Agents can ask the desk a question with an expected answer shape. Answers are checked, can be rechecked against live evidence, and can be added to a workflow after review.</p>
       <div class="row wrap" style="gap:7px;align-items:end">
-        <label class="field" style="margin:0;flex:2;min-width:210px"><span>Question</span><input id="ai-request-question" class="input" placeholder="What detail is missing?" /></label>
-        <label class="field" style="margin:0;min-width:110px"><span>Answer type</span><select id="ai-request-type" class="input"><option value="contains">contains</option><option value="exact">exact</option><option value="regex">pattern</option><option value="number">number</option><option value="boolean">yes or no</option><option value="tokens">key details</option></select></label>
-        <label class="field" style="margin:0;flex:1;min-width:150px"><span>Expected value</span><input id="ai-request-pattern" class="input" placeholder="optional for number / yes or no" /></label>
-        <label class="field" style="margin:0;min-width:150px"><span>Workflow</span><select id="ai-request-workflow" class="input"><option value="">Record only</option>${(ui.data?.workflows || []).map((workflow) => `<option value="${esc(workflow.id)}" ${workflow.id === workflowId ? 'selected' : ''}>${esc(workflow.name)}</option>`).join('')}</select></label>
+        <label class="field" style="margin:0;flex:2;min-width:210px"><span>Question</span><input id="ai-request-question" class="input" data-scope="ai-request" data-key="question" aria-label="AI request question" value="${esc(ui.aiRequestDraft.question)}" placeholder="What detail is missing?" /></label>
+        <label class="field" style="margin:0;min-width:110px"><span>Answer type</span><select id="ai-request-type" class="input" data-scope="ai-request" data-key="type"><option value="contains" ${ui.aiRequestDraft.type === 'contains' ? 'selected' : ''}>contains</option><option value="exact" ${ui.aiRequestDraft.type === 'exact' ? 'selected' : ''}>exact</option><option value="regex" ${ui.aiRequestDraft.type === 'regex' ? 'selected' : ''}>pattern</option><option value="number" ${ui.aiRequestDraft.type === 'number' ? 'selected' : ''}>number</option><option value="boolean" ${ui.aiRequestDraft.type === 'boolean' ? 'selected' : ''}>yes or no</option><option value="tokens" ${ui.aiRequestDraft.type === 'tokens' ? 'selected' : ''}>key details</option></select></label>
+        <label class="field" style="margin:0;flex:1;min-width:150px"><span>Expected value</span><input id="ai-request-pattern" class="input" data-scope="ai-request" data-key="pattern" aria-label="Expected value for AI request" value="${esc(ui.aiRequestDraft.pattern)}" placeholder="optional for number / yes or no" /></label>
+        <label class="field" style="margin:0;min-width:150px"><span>Workflow</span><select id="ai-request-workflow" class="input" data-scope="ai-request" data-key="workflowId"><option value="" ${!formWorkflowId ? 'selected' : ''}>Record only</option>${(ui.data?.workflows || []).map((workflow) => `<option value="${esc(workflow.id)}" ${workflow.id === formWorkflowId ? 'selected' : ''}>${esc(workflow.name)}</option>`).join('')}</select></label>
         <button class="btn btn-sm btn-primary" data-act="ai-request-create">Ask</button>
       </div>
       ${requests.length ? `<div class="stack" style="gap:8px;margin-top:12px">${requests.slice(0, 12).map((request) => `<div class="cc-note">
@@ -6895,7 +6954,7 @@ function renderAiRequestsCard() {
         <div class="small dim">expects ${esc(request.expectancy?.type || 'answer')}${request.expectancy?.pattern ? ` · ${esc(request.expectancy.pattern)}` : ''}${request.workflowId ? ` · workflow ${esc(request.workflowId)}` : ''}</div>
         ${(request.answers || []).length ? `<div class="small" style="margin-top:5px">Latest: “${esc(request.answers[0].value)}” · ${request.answers[0].matched ? 'matched' : esc(request.answers[0].reason || 'not matched')}</div>` : ''}
         <div class="row wrap" style="gap:6px;margin-top:7px">
-          ${openStatuses.has(request.status) ? `<input id="ai-request-answer-${esc(request.id)}" class="input" placeholder="answer or observed value" style="flex:1;min-width:190px" /><button class="btn btn-sm btn-primary" data-act="ai-request-answer" data-id="${esc(request.id)}">Answer</button><button class="btn btn-sm" data-act="ai-request-recheck" data-id="${esc(request.id)}">Recheck</button><button class="btn btn-sm btn-ghost" data-act="ai-request-cancel" data-id="${esc(request.id)}">Cancel</button>` : ''}
+          ${openStatuses.has(request.status) ? `<input id="ai-request-answer-${esc(request.id)}" class="input" data-scope="ai-request" data-key="answer" data-id="${esc(request.id)}" aria-label="Answer for ${esc(request.question)}" value="${esc(ui.aiRequestDraft.answers[request.id] || '')}" placeholder="answer or observed value" style="flex:1;min-width:190px" /><button class="btn btn-sm btn-primary" data-act="ai-request-answer" data-id="${esc(request.id)}">Answer</button><button class="btn btn-sm" data-act="ai-request-recheck" data-id="${esc(request.id)}">Recheck</button><button class="btn btn-sm btn-ghost" data-act="ai-request-cancel" data-id="${esc(request.id)}">Cancel</button>` : ''}
           <button class="btn btn-sm btn-ghost" data-act="ai-request-tradeoff" data-id="${esc(request.id)}">Tradeoff</button>
           ${request.status === 'matched' ? `<button class="btn btn-sm btn-ghost" data-act="ai-request-replication" data-id="${esc(request.id)}">Check replication</button><button class="btn btn-sm" data-act="ai-request-settle" data-id="${esc(request.id)}">Settle plan</button>${request.plan?.settledAt ? `<button class="btn btn-sm btn-primary" data-act="ai-request-apply" data-id="${esc(request.id)}">Apply answer</button>` : ''}` : ''}
           ${request.tradeoff ? `<span class="badge">${esc(request.tradeoff.mode)} · ${esc(request.tradeoff.reason)}</span>` : ''}
@@ -6906,14 +6965,26 @@ function renderAiRequestsCard() {
   </section>`;
 }
 
-async function loadAiRequests({ repaint = true } = {}) {
+function replaceCardIfChanged(card, markup, { force = false, protectInputs = true } = {}) {
+  if (!card) return false;
+  const active = document.activeElement;
+  if (!force && protectInputs && active && card.contains(active) && /INPUT|TEXTAREA|SELECT/.test(active.tagName)) return false;
+  const holder = document.createElement('div');
+  holder.innerHTML = markup;
+  const next = holder.firstElementChild;
+  if (!next || card.isEqualNode(next)) return false;
+  card.replaceWith(next);
+  return true;
+}
+
+async function loadAiRequests({ repaint = true, force = false } = {}) {
   const res = await api('/api/ai-requests');
   if (!res.ok) return res;
   ui.aiRequestList = res.requests || [];
   if (res.status) ui.data.aiRequests = res.status;
   if (repaint && ui.view === 'relay') {
     const card = document.getElementById('ai-requests-card');
-    if (card) card.outerHTML = renderAiRequestsCard();
+    if (card) replaceCardIfChanged(card, renderAiRequestsCard(), { force });
   }
   return res;
 }
@@ -8227,10 +8298,11 @@ async function runAction(name, ds, el) {
       };
       const res = await api('/api/ai-requests', { method: 'POST', body });
       if (!res.ok) return toast(res.error || 'Could not create the AI request.', 'error');
-      if ($('#ai-request-question')) $('#ai-request-question').value = '';
-      if ($('#ai-request-pattern')) $('#ai-request-pattern').value = '';
+      ui.aiRequestDraft.question = '';
+      ui.aiRequestDraft.pattern = '';
+      ui.aiRequestDraft.answers = {};
       toast('AI request added to the desk.', 'ok');
-      await loadAiRequests();
+      await loadAiRequests({ force: true });
       break;
     }
     case 'ai-request-answer':
@@ -8243,8 +8315,9 @@ async function runAction(name, ds, el) {
         body: recheck ? { observed: value } : { value },
       });
       if (!res.ok) return toast(res.error || 'The answer could not be checked.', 'error');
+      delete ui.aiRequestDraft.answers[ds.id];
       toast(res.request?.status === 'matched' ? 'Answer matched the expected shape.' : `Answer recorded · ${res.request?.status || 'updated'}.`, res.request?.status === 'matched' ? 'ok' : '');
-      await loadAiRequests();
+      await loadAiRequests({ force: true });
       break;
     }
     case 'ai-request-cancel':
@@ -8266,7 +8339,7 @@ async function runAction(name, ds, el) {
         await refresh();
       } else {
         if (act === 'ai-request-settle') toast(res.plan?.verdict === 'good' ? 'Request plan is ready to apply.' : 'Request plan needs more evidence.', res.plan?.verdict === 'good' ? 'ok' : '');
-        await loadAiRequests();
+        await loadAiRequests({ force: true });
       }
       break;
     }
@@ -9066,7 +9139,7 @@ async function runAction(name, ds, el) {
     case 'overseer-apply': {
       const res = await api(`/api/overseer/${encodeURIComponent(ds.id)}/apply`, { method: 'POST', body: { workflowId: ds.wf } });
       if (!res.ok) return toast(res.error || 'Could not add the overseer suggestion.', 'error');
-      toast(`Added “${res.step?.name || 'overseer step'}” to the workflow.`, 'ok');
+      toast(res.note || `Added “${res.step?.name || 'overseer step'}” to the workflow.`, 'ok');
       await refresh();
       break;
     }
@@ -9241,25 +9314,54 @@ async function runAction(name, ds, el) {
       await refresh();
       break;
     }
+    case 'chat-attach':
+      document.getElementById('chat-image-file')?.click();
+      break;
+    case 'chat-image-clear':
+      ui.chatImage = null;
+      ui.chatImageName = '';
+      render();
+      break;
     case 'chat-send': {
-      const message = (ui.chatInput || '').trim();
+      const image = ui.chatImage || null;
+      const imageName = ui.chatImageName || 'Image attached';
+      const message = (ui.chatInput || '').trim() || (image ? 'Describe the attached image.' : '');
       if (!message) return;
       ui.chatInput = '';
+      ui.chatImage = null;
+      ui.chatImageName = '';
       ui.chatBusy = true;
+      ui.chat.push({ role: 'user', content: `${message}${image ? '\n[Image attached]' : ''}` });
+      ui.chat.push({ role: 'assistant', content: '' });
       render();
-      const res = await api('/api/chat', { method: 'POST', body: { message } });
-      ui.chatBusy = false;
-      if (!res.ok) {
-        toast(`AI unavailable: ${res.error}`, 'error');
+      try {
+        const res = await streamChat(message, image, (token) => {
+          const assistant = ui.chat.at(-1);
+          if (!assistant || assistant.role !== 'assistant') return;
+          assistant.content += token;
+          const output = document.querySelector('.chat-live-output');
+          if (output) output.textContent = assistant.content;
+        });
+        ui.chatBusy = false;
+        if (res.history) {
+          ui.chat = res.history;
+          ui.chatLoaded = true;
+        }
+        if (res.memory) ui.memory = res.memory;
         render();
-        return;
+      } catch (err) {
+        ui.chatBusy = false;
+        const assistant = ui.chat.at(-1);
+        if (assistant?.role === 'assistant') ui.chat.pop();
+        if (ui.chat.at(-1)?.role === 'user') ui.chat.pop();
+        if (!ui.chatInput.trim()) ui.chatInput = message;
+        if (image && !ui.chatImage) {
+          ui.chatImage = image;
+          ui.chatImageName = imageName;
+        }
+        toast(`AI unavailable: ${err.message}`, 'error');
+        render();
       }
-      if (res.history) {
-        ui.chat = res.history;
-        ui.chatLoaded = true;
-      }
-      if (res.memory) ui.memory = res.memory;
-      render();
       break;
     }
     case 'chat-clear': {
@@ -11475,10 +11577,39 @@ document.addEventListener('click', (event) => {
 
 document.addEventListener('change', (event) => {
   const el = event.target;
+  if (el?.id === 'chat-image-file') {
+    const file = el.files?.[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      toast('Choose a PNG, JPEG or WebP image.', 'error');
+      el.value = '';
+      return;
+    }
+    if (file.size > 1_500_000) {
+      toast('Images must be 1.5 MB or smaller.', 'error');
+      el.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      ui.chatImage = String(reader.result || '');
+      ui.chatImageName = file.name || 'Image attached';
+      render();
+    };
+    reader.onerror = () => toast('Could not read that image file.', 'error');
+    reader.readAsDataURL(file);
+    return;
+  }
   const scope = el.dataset.scope;
   if (!scope) return;
   const key = el.dataset.key;
   const value = el.type === 'checkbox' ? el.checked : el.value;
+
+  if (scope === 'ai-request') {
+    if (key === 'answer') ui.aiRequestDraft.answers[el.dataset.id] = String(value || '');
+    else if (key in ui.aiRequestDraft) ui.aiRequestDraft[key] = String(value || '');
+    return;
+  }
 
   if (scope === 'target-os') {
     el.disabled = true;
@@ -11696,6 +11827,11 @@ document.addEventListener('input', (event) => {
   const scope = el.dataset.scope;
   if (!scope) return;
   const key = el.dataset.key;
+  if (scope === 'ai-request') {
+    if (key === 'answer') ui.aiRequestDraft.answers[el.dataset.id] = String(el.value || '');
+    else if (key in ui.aiRequestDraft) ui.aiRequestDraft[key] = String(el.value || '');
+    return;
+  }
   if (scope === 'linkform') {
     ui.linkForm[key] = el.type === 'number' ? Number(el.value) : el.value;
     return;
@@ -11762,6 +11898,7 @@ async function boot() {
   loadCaptures().then(renderAfterLoad);
   loadChat().then(renderAfterLoad);
   const pollState = async () => {
+    let refreshFailed = false;
     try {
       const focused = document.activeElement;
       const typing = focused && /INPUT|TEXTAREA|SELECT/.test(focused.tagName);
@@ -11773,6 +11910,7 @@ async function boot() {
         await refresh();
       }
     } catch (err) {
+      refreshFailed = true;
       console.error('State refresh failed:', err);
     } finally {
       // Schedule only after the previous refresh settles, even on failure.
@@ -11780,7 +11918,7 @@ async function boot() {
       const busy = Number(counts.activeRuns || 0) + Number(counts.missionsActive || 0);
       // Run and mirror progress arrive over EventSource. This state poll is a
       // slower recovery path for counters and other tabs, not the live clock.
-      const delay = ui.offline ? 8000 : document.hidden ? 12000 : busy ? 5000 : 3000;
+      const delay = refreshFailed ? 2000 : ui.offline ? 8000 : document.hidden ? 12000 : busy ? 5000 : 3000;
       setTimeout(pollState, delay);
     }
   };
@@ -11803,8 +11941,9 @@ async function boot() {
     ui.data.live = res.monitor;
     ui.data.overseer = res.overseer || ui.data.overseer || {};
     ui.data.liveSuggestions = (res.monitor.events || [])[0]?.suggestions || [];
+    if (Date.now() - lastInteractionAt < 700) return;
     const fresh = document.getElementById('live-watch-card');
-    if (fresh) fresh.outerHTML = renderLiveWatch();
+    if (fresh) replaceCardIfChanged(fresh, renderLiveWatch());
   }, 1500);
 }
 

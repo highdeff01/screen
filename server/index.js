@@ -170,7 +170,7 @@ import {
 } from './sentinel.js';
 import { shareStatus, startShare, stopShare } from './share.js';
 import { escalateBacklog, escalateFailedRun, escalationStatus } from './auto-escalation.js';
-import { chatWithProjectMemory, getHistory, clearHistory, health, parseJsonLoose, chat, listModels, getMemoryStats, summarizeConversation } from './llm.js';
+import { chatWithProjectMemory, getHistory, clearHistory, health, parseJsonLoose, chat, listModels, getMemoryStats, summarizeConversation, validateChatImage } from './llm.js';
 import { ensureGateway, gatewayStatus, stopGateway } from './gateway.js';
 import { estimateTokens } from './context.js';
 import { readTextChunk, writeTextChunk, digestForSummary, isTextFile } from './longfiles.js';
@@ -5492,13 +5492,73 @@ route('POST', /^\/api\/files\/summarize$/, async (req, res) => {
 });
 
 /* ---------------- Chat & history ---------------- */
+async function checkedChatImage(image) {
+  if (image == null || image === '') return { ok: true, image: null };
+  const checked = validateChatImage(image, db().settings);
+  if (!checked.ok) return checked;
+  const available = await listModels(true, { store: false });
+  const model = available.ok ? available.models.find((entry) => entry.name === db().settings.model) : null;
+  if (model?.capabilities?.length && !model.capabilities.includes('vision')) {
+    return { ok: false, error: `Model ${model.name} does not advertise vision support.` };
+  }
+  return { ok: true, image: checked.base64, imageMime: checked.mime };
+}
+
 route('POST', /^\/api\/chat$/, async (req, res) => {
   const body = await readBody(req);
   const message = String(body.message || '').trim();
-  if (!message) return fail(res, 400, 'Message is required');
-  const reply = await chatWithProjectMemory(message);
+  if (!message && !body.image) return fail(res, 400, 'Message is required');
+  const image = await checkedChatImage(body.image);
+  if (!image.ok) return fail(res, 400, image.error);
+  const prompt = message || 'Describe the attached image.';
+  const reply = await chatWithProjectMemory(prompt, image.image ? { image: image.image, imageMime: image.imageMime } : {});
   if (!reply.ok) return sendJson(res, 200, { ok: false, error: reply.error, history: getHistory(), memory: getMemoryStats() });
   sendJson(res, 200, { ok: true, reply: reply.content, ms: reply.ms, model: reply.model, context: reply.context, history: getHistory(), memory: getMemoryStats() });
+});
+
+route('POST', /^\/api\/chat\/stream$/, async (req, res) => {
+  const body = await readBody(req);
+  const message = String(body.message || '').trim();
+  if (!message && !body.image) return fail(res, 400, 'Message is required');
+  const image = await checkedChatImage(body.image);
+  if (!image.ok) return fail(res, 400, image.error);
+  const prompt = message || 'Describe the attached image.';
+  const controller = new AbortController();
+  const abortIfClosed = () => {
+    if (!res.writableEnded) controller.abort(new Error('The chat viewer disconnected.'));
+  };
+  req.on('aborted', abortIfClosed);
+  res.on('close', abortIfClosed);
+  res.writeHead(200, {
+    'content-type': 'application/x-ndjson; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-accel-buffering': 'no',
+    connection: 'keep-alive',
+  });
+  res.flushHeaders?.();
+  const send = (event) => {
+    if (!res.destroyed) res.write(`${JSON.stringify(event)}\n`);
+  };
+  try {
+    const reply = await chatWithProjectMemory(prompt, {
+      ...(image.image ? { image: image.image, imageMime: image.imageMime } : {}),
+      signal: controller.signal,
+      onToken: (token) => send({ type: 'token', token: String(token || '') }),
+    });
+    send({
+      type: 'done',
+      ok: Boolean(reply.ok),
+      ...(reply.ok ? { reply: reply.content, ms: reply.ms, model: reply.model, context: reply.context } : { error: reply.error }),
+      history: getHistory(),
+      memory: getMemoryStats(),
+    });
+  } catch (err) {
+    send({ type: 'done', ok: false, error: String(err.message || err).slice(0, 400), history: getHistory(), memory: getMemoryStats() });
+  } finally {
+    req.removeListener('aborted', abortIfClosed);
+    res.removeListener('close', abortIfClosed);
+    if (!res.destroyed) res.end();
+  }
 });
 
 route('GET', /^\/api\/history$/, async (req, res) =>

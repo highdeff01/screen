@@ -1,11 +1,12 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const root = process.cwd();
-const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-retry-'));
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-retry-'));
 process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
@@ -78,17 +79,12 @@ test('retryRun accepts a valid plan that has no type step', async () => {
   assert.equal(retry.trigger, 'retry-replanned');
   assert.equal(retry.recoveryOf, undefined);
   assert.deepEqual(
-    workflow.steps.map((step) => step.type).slice(0, 2),
-    ['launchApp', 'wait'],
-    'the repaired plan opens the app before its first focus'
-  );
-  assert.deepEqual(
-    workflow.steps.map((step) => step.type).slice(2),
+    workflow.steps.map((step) => step.type),
     ['focusWindow', 'note', 'screenshot'],
-    'a valid repair plan without a type step must replace the failed plan'
+    'the saved repair plan keeps the planner result; launch prerequisites are checked when the run starts'
   );
   assert.deepEqual(
-    retry.steps.map((step) => step.type).slice(2),
+    retry.steps.map((step) => step.type).slice(-3),
     ['focusWindow', 'note', 'screenshot']
   );
   for (let attempt = 0; attempt < 80 && ['queued', 'running'].includes(retry.status); attempt += 1) {
