@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+
 export const DEFAULT_FAST_CHAT_TEXT_ENDPOINT = 'http://127.0.0.1:11435/v1/chat/completions';
 export const DEFAULT_FAST_CHAT_VISION_ENDPOINT = 'http://127.0.0.1:11437/v1/chat/completions';
 
@@ -5,9 +7,13 @@ const modelCache = new Map();
 
 function isPrivateHost(hostname) {
   const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host === '::1' || host.endsWith('.local') || host.endsWith('.lan')) return true;
+  if (host === 'localhost' || host === '::1') return true;
+  if (isIP(host) === 6) {
+    const firstGroup = Number.parseInt(host.split(':').find(Boolean) || '', 16);
+    return Number.isFinite(firstGroup) && (firstGroup & 0xfe00) === 0xfc00;
+  }
+  if (isIP(host) !== 4) return false;
   const octets = host.split('.').map(Number);
-  if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
   return (
     octets[0] === 10 ||
     octets[0] === 127 ||
@@ -27,7 +33,7 @@ export function normalizeFastChatEndpoint(value, fallback = DEFAULT_FAST_CHAT_VI
     throw new Error('Fast Chat LAN endpoint must use HTTP or HTTPS without embedded credentials.');
   }
   if (!isPrivateHost(url.hostname)) {
-    throw new Error('Fast Chat LAN endpoint must point to this PC or a private LAN host.');
+    throw new Error('Fast Chat LAN endpoint must point to this PC or use a private IP literal.');
   }
   if (!/\/v1\/chat\/completions\/?$/i.test(url.pathname)) {
     throw new Error('Fast Chat LAN endpoint must end in /v1/chat/completions.');
@@ -62,9 +68,16 @@ export async function resolveFastChatModel(endpoint, preferredModel = '', option
   const cached = modelCache.get(api.baseUrl);
   if (cached && Date.now() - cached.at < 60_000) return { model: cached.model, discovered: true, cached: true };
 
+  if (options.signal?.aborted) throw new Error('Request cancelled.');
   const fetchImpl = options.fetch || fetch;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(250, Number(options.timeoutMs) || 3000));
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Math.max(250, Number(options.timeoutMs) || 3000));
+  const abortFromCaller = () => controller.abort(options.signal?.reason);
+  options.signal?.addEventListener('abort', abortFromCaller, { once: true });
   try {
     const response = await fetchImpl(`${api.baseUrl}/models`, { signal: controller.signal, redirect: 'error' });
     if (!response.ok) throw new Error(`Fast Chat LAN model list returned ${response.status}.`);
@@ -74,10 +87,13 @@ export async function resolveFastChatModel(endpoint, preferredModel = '', option
     modelCache.set(api.baseUrl, { model, at: Date.now() });
     return { model, discovered: true };
   } catch (error) {
+    if (options.signal?.aborted) throw new Error('Request cancelled.');
+    if (timedOut) throw new Error('Timed out discovering the Fast Chat LAN model.');
     if (error.name === 'AbortError') throw new Error('Timed out discovering the Fast Chat LAN model.');
     throw error;
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abortFromCaller);
   }
 }
 

@@ -601,7 +601,7 @@ export async function localChat(messages, options = {}, deps = {}) {
     const hasLlama = deps.hasLlama ? deps.hasLlama() : Boolean(llamaServerPath());
     if (wanted === 'fast-chat-lan') {
       const endpoint = settings.fastChatTextEndpoint || DEFAULT_FAST_CHAT_TEXT_ENDPOINT;
-      const selected = await resolveFastChatModel(endpoint, settings.fastChatTextModelName || '', { fetch: fetchImpl });
+      const selected = await resolveFastChatModel(endpoint, settings.fastChatTextModelName || '', { fetch: fetchImpl, signal: options.signal });
       const api = fastChatApiSettings(endpoint, selected.model);
       base = api.baseUrl;
       model = selected.model;

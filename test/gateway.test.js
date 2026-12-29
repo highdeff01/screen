@@ -127,6 +127,14 @@ test('an OpenAI-style provider is declared as openai-chat and its key stays an e
   assert.doesNotMatch(toml, /sk-/);
 });
 
+test('the cloud API key is reused by the gateway unless a gateway-specific key is set', () => {
+  assert.equal(gateway.gatewaySettings({ apiStyle: 'openai', apiKeyEnv: 'OPENAI_API_KEY' }).keyEnv, 'OPENAI_API_KEY');
+  assert.equal(
+    gateway.gatewaySettings({ apiStyle: 'openai', apiKeyEnv: 'OPENAI_API_KEY', gatewayKeyEnv: 'RESPAN_API_KEY' }).keyEnv,
+    'RESPAN_API_KEY'
+  );
+});
+
 test('the gateway stays off until it is enabled in settings', async () => {
   fixture = providerFixture();
   fixturePort = await listen(fixture.server);
