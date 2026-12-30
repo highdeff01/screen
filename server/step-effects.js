@@ -12,6 +12,8 @@ const COPY_OR_SELECT = /^(?:(?:ctrl|control)\s*\+\s*[ac]|\^[ac])$/i;
 /** True when this step must visibly change the screen to count as performed. */
 export function expectsScreenChange(step) {
   if (!step) return false;
+  if (step.params?.visualChange === 'none') return false;
+  if (step.params?.visualChange === 'required') return true;
   if (MUTATING_STEPS.has(step.type)) {
     if (step.type === 'type') {
       const text = String(step.params?.text ?? '').trim();
@@ -43,7 +45,13 @@ export function windowChecksFor(step) {
     if (/\s/.test(target) && !/\.\w+$/.test(target)) return [{ title: target, label: target }];
     const leaf = target.replace(/\.exe$/i, '').trim();
     if (!leaf) return [];
-    return [{ process: leaf, label: leaf }];
+    // Windows 11 packaged apps (Notepad) are started through an App Execution
+    // Alias: the window can belong to another process than the one the alias
+    // names, so its title counts as proof the app this step started is up.
+    return [
+      { process: leaf, label: leaf },
+      { title: leaf, label: `${leaf} window` },
+    ];
   }
   if (step?.type === 'openUrl') {
     return ['chrome', 'msedge', 'firefox'].map((process) => ({ process, label: process }));

@@ -29,6 +29,11 @@ const ui = {
   proposalShadowBusy: null,
   chat: [],
   chatInput: '',
+  chatController: null,
+  chatAnnouncement: '',
+  aiRequestDraft: { question: '', type: 'contains', pattern: '', workflowId: null, answers: {} },
+  chatImage: null,
+  chatImageName: '',
   chatLoaded: false,
   control: { x: 400, y: 300, text: 'Hello from Sightline', title: 'Notepad', amount: 3 },
   controlOut: null,
@@ -43,7 +48,9 @@ const ui = {
   presenterInput: '',
   presenterBusy: '',
   presenterCollapsed: false,
+  presenterExpanded: false,
   trayCollapsed: false,
+  trayOpen: false,
   trayExpanded: false,
   trayDismissed: '',
   sim: null,
@@ -160,6 +167,18 @@ const SYNC_CHANNEL = typeof BroadcastChannel !== 'undefined' ? new BroadcastChan
 
 const $ = (sel) => document.querySelector(sel);
 
+// The builder has three columns above this width. At or below it the console is
+// single-column and the floating presenter and run tray would sit on top of the
+// step list, so there they start as small bubbles and open on a click.
+const NARROW_PANEL = '(max-width: 1180px)';
+function isNarrowPanel() {
+  try {
+    return window.matchMedia(NARROW_PANEL).matches;
+  } catch {
+    return false;
+  }
+}
+
 function esc(value) {
   return String(value == null ? '' : value).replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
@@ -190,7 +209,7 @@ function reportUiError(error, action = '') {
 async function api(path, options = {}) {
   // Give long-running actions more time than reads, while ensuring neither a
   // stalled connection nor a stalled response body can block the UI forever.
-  const timeoutMs = !options.method || options.method.toUpperCase() === 'GET' ? 15000 : 300000;
+  const timeoutMs = path === '/api/local-model/vision/install' ? 15 * 60 * 1000 : !options.method || options.method.toUpperCase() === 'GET' ? 15000 : 300000;
   const controller = new AbortController();
   const signal = options.signal;
   const abort = () => controller.abort();
@@ -231,6 +250,55 @@ async function api(path, options = {}) {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
   }
+}
+
+async function streamChat(message, image = null, onToken = null, signal = null) {
+  const response = await fetch('/api/chat/stream', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message, ...(image ? { image } : {}) }),
+    signal,
+  });
+  if (!response.ok) {
+    let detail = `Chat request failed (${response.status}).`;
+    try {
+      const body = await response.json();
+      if (body.error) detail = body.error;
+    } catch {}
+    throw new Error(detail);
+  }
+  if (!response.body?.getReader) throw new Error('The server did not start a streamed reply.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let completed = null;
+  const acceptLine = (line) => {
+    if (!line.trim()) return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      throw new Error('The server sent an unreadable chat update.');
+    }
+    if (event.type === 'token') onToken?.(String(event.token || ''));
+    else if (event.type === 'done') completed = event;
+  };
+  while (!completed) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let end;
+    while ((end = buffer.indexOf('\n')) >= 0) {
+      acceptLine(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      if (completed) break;
+    }
+  }
+  buffer += decoder.decode();
+  if (!completed && buffer.trim()) acceptLine(buffer);
+  if (!completed) throw new Error('The chat stream ended before the final response.');
+  if (!completed.ok) throw new Error(completed.error || 'The AI could not finish this reply.');
+  return completed;
 }
 
 function toast(message, kind = '') {
@@ -802,6 +870,18 @@ function renderHeader() {
   const missionBadge = $('#badge-missions');
   if (missionBadge) missionBadge.textContent = counts?.missionsActive ? String(counts.missionsActive) : '';
   $('#badge-runs').textContent = counts?.failures ? String(counts.failures) : counts?.activeRuns ? String(counts.activeRuns) : '';
+  const runStatus = $('#run-status-pill');
+  if (runStatus) {
+    const activeRun = (ui.data?.runs || []).find((run) => run.status === 'running' || run.status === 'queued');
+    runStatus.hidden = !activeRun;
+    if (activeRun) {
+      const place = activeRun.position?.step?.name || activeRun.position?.next?.name || activeRun.position?.phase || activeRun.status;
+      const progress = activeRun.total ? ` · ${activeRun.passed || 0}/${activeRun.total}` : '';
+      runStatus.textContent = `${activeRun.status === 'queued' ? 'Queued' : 'Running'} · ${activeRun.workflowName || 'workflow'}${progress}`;
+      runStatus.title = `${activeRun.workflowName || 'Workflow'}: ${place}. Click to follow live run progress.`;
+      runStatus.dataset.id = activeRun.id;
+    }
+  }
   const memoryBadge = $('#badge-memory');
   if (memoryBadge) memoryBadge.textContent = ui.data?.workflowMemory?.count ? String(ui.data.workflowMemory.count) : '';
   const companionBadge = $('#badge-companion');
@@ -826,7 +906,11 @@ function renderHeader() {
     sentinelBadge.className = s.openFailures ? 'warnbadge' : '';
   }
   const relayBadge = $('#badge-relay');
-  if (relayBadge) relayBadge.textContent = ui.data?.relay?.openReviews ? String(ui.data.relay.openReviews) : '';
+  if (relayBadge) {
+    const pendingRelay = Number(ui.data?.relay?.openReviews || 0) + Number(ui.data?.aiRequests?.open || 0) + (ui.data?.inbox?.open || []).length;
+    relayBadge.textContent = pendingRelay ? String(pendingRelay) : '';
+    relayBadge.title = `${Number(ui.data?.relay?.openReviews || 0)} review(s), ${Number(ui.data?.aiRequests?.open || 0)} checked AI request(s), ${(ui.data?.inbox?.open || []).length} agent question(s)`;
+  }
   const adminBtn = $('#admin-btn');
   if (adminBtn) {
     adminBtn.textContent = ui.auth?.authenticated ? `Admin · ${ui.auth.username}` : 'Admin sign-in';
@@ -965,7 +1049,7 @@ function renderPresenterDock() {
   const review = (p.agentReviews || [])[0] || null;
   const fallbacks = (p.fallbacks || []).slice(0, 3);
   const nearest = (p.position?.nearest || []).slice(0, 2);
-  if (ui.presenterCollapsed) {
+  if (ui.presenterCollapsed || (isNarrowPanel() && !ui.presenterExpanded)) {
     return `<button class="presenter-bubble" data-act="presenter-expand" title="Open the foreground presenter">▣ <strong>${esc(app.status || 'presenter')}</strong><small>${esc(ai.status || '')}</small></button>`;
   }
   return `<aside class="presenter-dock ${active ? 'active' : 'finished'}" aria-live="polite">
@@ -1039,7 +1123,7 @@ function renderRunTray() {
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   const failed = (run.failedSteps || []).slice(0, 3);
 
-  if (ui.trayCollapsed) {
+  if (ui.trayCollapsed || (isNarrowPanel() && !ui.trayOpen)) {
     return `<button class="tray-bubble ${active ? 'active' : ''}" data-act="tray-toggle" title="Open run status">
       <span class="dot ${active ? 'ok' : ''}"></span><strong>${esc(run.workflowName || 'run')}</strong>
       <small>${esc(`${settled}/${total} · ${run.status}`)}</small>
@@ -1157,7 +1241,7 @@ function renderBuilderMain(wf, lastRun, sim, liveAvailable, liveReason) {
   const palette = (index) => {
     if (ui.paletteAt !== index) return '';
     return `
-    <div class="palette">
+    <div class="palette" data-step-palette>
       <div class="palette-head">
         <strong>Insert step at ${index + 1}</strong>
         <button class="btn-icon" data-act="close-palette" title="Close">✕</button>
@@ -1226,7 +1310,7 @@ function renderBuilderMain(wf, lastRun, sim, liveAvailable, liveReason) {
     : `<div class="empty" style="margin-top:6px">
         <strong>No steps yet</strong>
         Add a step below, or use the AI copilot to draft the sequence from a goal.
-      </div>`;
+      </div>${insertRow(0)}`;
 
   const lastRunCard = lastRun
     ? `<div class="card section-gap">
@@ -1769,26 +1853,32 @@ function renderChat() {
   const messages = (ui.chat || []).slice(-6);
   return `
     <h4 style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:7px">Ask the console AI</h4>
-    <div class="chat-log">
+    <div class="chat-log" aria-live="off">
       ${
         messages.length
           ? messages
-              .map(
-                (m) =>
-                  `<div class="chat-msg ${m.role === 'user' ? 'user' : 'assistant'}"><span class="who">${
-                    m.role === 'user' ? 'you' : 'sightline'
-                  }</span>${esc(m.content)}</div>`
-              )
+              .map((m, index) => {
+                const streaming = ui.chatBusy && index === messages.length - 1 && m.role !== 'user';
+                return `<div class="chat-msg ${m.role === 'user' ? 'user' : 'assistant'}"><span class="who">${
+                  m.role === 'user' ? 'you' : 'sightline'
+                }</span>${streaming ? `<span class="chat-live-output" aria-hidden="true">${esc(m.content || '')}</span>` : esc(m.content)}</div>`;
+              })
               .join('')
           : '<p class="dim small">Ask how to test a dialog, which coordinates to use, or to turn a goal into steps.</p>'
       }
     </div>
+    <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">${esc(ui.chatAnnouncement || '')}</span>
     <label class="field" style="margin-top:8px"><span>Message</span><textarea rows="2" data-scope="chat" placeholder="How should I assert the Save dialog appeared?">${esc(
       ui.chatInput
     )}</textarea></label>
+    <input id="chat-image-file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+    ${ui.chatImage ? `<div class="row wrap" style="gap:8px;margin:5px 0"><img src="${esc(ui.chatImage)}" alt="Attached screenshot" style="width:64px;height:48px;object-fit:cover;border:1px solid var(--line);border-radius:4px" /><span class="small dim">${esc(ui.chatImageName || 'Image attached')}</span><button class="btn btn-ghost btn-sm" data-act="chat-image-clear">Remove image</button></div>` : ''}
+    <p class="muted small" style="margin:4px 0">${ui.data?.settings?.visionModelSource === 'local-ollama' ? 'Screenshots stay on this PC and use local Ollama vision.' : ui.data?.settings?.visionModelSource === 'fast-chat-lan' ? 'Screenshots go only to the Fast Chat LAN vision runner on port 11437. There is no cloud fallback.' : ui.data?.settings?.visionModelSource === 'cloud' ? 'Screenshots are sent to the configured cloud/API endpoint and may leave this PC.' : 'Screenshots use the configured direct local vision endpoint.'}</p>
     <div class="row">
-      <button class="btn btn-sm" data-act="chat-send">Send</button>
-      <button class="btn btn-ghost btn-sm" data-act="chat-clear">Clear history</button>
+      <button class="btn btn-sm" data-act="chat-send" ${ui.chatBusy ? 'disabled' : ''}>${ui.chatBusy ? 'Thinking…' : 'Send'}</button>
+      ${ui.chatBusy ? '<button class="btn btn-sm btn-ghost" data-act="chat-cancel">Cancel reply</button>' : ''}
+      <button class="btn btn-ghost btn-sm" data-act="chat-attach" ${ui.chatBusy ? 'disabled' : ''}>Attach screenshot</button>
+      <button class="btn btn-ghost btn-sm" data-act="chat-clear" ${ui.chatBusy ? 'disabled' : ''}>Clear history</button>
       ${ui.chatBusy ? '<span class="spinner"></span>' : ''}
     </div>`;
 }
@@ -2155,10 +2245,12 @@ function renderLiveWatch() {
   const current = live.current || null;
   const event = (live.events || [])[0] || null;
   const suggestions = event?.suggestions || ui.data?.liveSuggestions || [];
+  const overseer = ui.data?.overseer || {};
+  const workflowId = ui.selectedWorkflow || ui.data?.workflows?.[0]?.id || '';
   return `<div class="side-card section-gap" id="live-watch-card">
     <div class="side-card-head"><h3>Live watch</h3>${running ? '<span class="pill live">watching</span>' : '<span class="pill simulated">idle</span>'}</div>
     <div class="side-card-body">
-      <p class="muted small" style="margin-bottom:8px">A read-only background watcher polls the foreground window, captures it when it changes and proposes the next sub-step. Nothing is clicked or typed.</p>
+      <p class="muted small" style="margin-bottom:8px">A read-only background watcher polls the foreground window and captures changes. Starting it also starts the overseer, which checks the active workflow for stalls. Nothing is clicked or typed.</p>
       <div class="row wrap" style="gap:6px;align-items:center">
         <button class="btn btn-sm ${running ? 'btn-ghost' : 'btn-primary'}" data-act="live-watch" data-mode="${running ? 'stop' : 'start'}">${running ? 'Stop watching' : 'Start watching'}</button>
         <span class="dim small">${running ? `every ${live.intervalMs || 500}ms · ${(live.events || []).length} change(s)` : 'not running'}</span>
@@ -2166,6 +2258,15 @@ function renderLiveWatch() {
       ${current ? `<div class="section-gap small"><strong>${esc(current.process || 'window')}</strong> · ${esc(current.title || '(no title)')}<br><span class="dim">${esc(current.at || '')}${current.capture ? ` · ${esc(current.capture)}` : ''}</span></div>` : running ? '<p class="dim small section-gap">Waiting for the first foreground change…</p>' : ''}
       ${suggestions.length ? `<div class="section-gap"><span class="dim small">Next sub-steps</span><ul class="small" style="margin:4px 0 0;padding-left:16px">${suggestions.map((s) => `<li><strong>${esc(s.type)}</strong> — ${esc(s.name)}${s.why ? `<br><span class="dim">${esc(s.why)}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
       ${(live.errors || []).length ? `<pre class="console-out err section-gap">${esc(live.errors[0].message || '')}</pre>` : ''}
+      <div class="section-gap" style="border-top:1px solid var(--line);padding-top:10px">
+        <div class="row wrap" style="gap:6px;align-items:center"><strong>Overseer</strong><span class="badge ${overseer.running ? 'okbadge' : ''}">${overseer.running ? `watching · every ${Number(overseer.intervalMs || 2000)}ms` : 'idle'}</span><span class="spacer"></span><button class="btn btn-sm ${overseer.running ? 'btn-ghost' : 'btn-primary'}" data-act="overseer-toggle" data-mode="${overseer.running ? 'stop' : 'start'}">${overseer.running ? 'Stop overseer' : 'Start overseer'}</button><button class="btn btn-sm btn-ghost" data-act="overseer-sample">Sample now</button></div>
+        <p class="dim small" style="margin:5px 0 0">It reads the run and foreground window for stalls, then suggests a workflow change. It never clicks or types on its own.</p>
+        ${(overseer.suggestions || []).length ? `<div class="stack" style="gap:7px;margin-top:8px">${overseer.suggestions.slice(0, 5).map((item) => {
+          const applied = (item.appliedTo || (item.applied ? [item.applied] : [])).find((entry) => entry.workflowId === workflowId);
+          return `<div class="hint-box small"><div class="row wrap" style="gap:6px"><strong>${esc(item.title)}</strong><span class="badge">${esc(item.kind)}</span></div><div class="dim" style="margin-top:3px">${esc(item.why)}</div><div class="row" style="gap:6px;margin-top:6px">${workflowId ? applied ? '<span class="badge okbadge">Added to workflow</span>' : `<button class="btn btn-sm" data-act="overseer-apply" data-id="${esc(item.id)}" data-wf="${esc(workflowId)}">Add to workflow</button>` : ''}<button class="btn btn-sm btn-ghost" data-act="overseer-dismiss" data-id="${esc(item.id)}">Dismiss</button></div></div>`;
+        }).join('')}</div>` : '<p class="dim small" style="margin:7px 0 0">No suggestions yet. Keep the watcher on during a live run to catch repeated stalls.</p>'}
+        ${(overseer.errors || []).length ? `<p class="small preview-error" style="margin:6px 0 0">${esc(overseer.errors.at(-1).error)}</p>` : ''}
+      </div>
     </div>
   </div>`;
 }
@@ -5524,6 +5625,8 @@ function renderPython() {
           <tr><td class="mono">POST /api/workflows/:id/runs</td><td>Queue a run: <span class="mono">{ "mode": "dry" | "live" }</span>.</td></tr>
           <tr><td class="mono">GET /api/runs/:id</td><td>Step statuses, errors, evidence and diagnosis.</td></tr>
           <tr><td class="mono">GET /api/models</td><td>List models from the configured server.</td></tr>
+          <tr><td class="mono">POST /api/ai-requests</td><td>Ask a checked question; answer and recheck routes keep the result tied to its expected shape.</td></tr>
+          <tr><td class="mono">GET /api/overseer</td><td>Read live overseer status and reviewable workflow suggestions.</td></tr>
           <tr><td class="mono">GET /api/examples</td><td>Refined workflow templates.</td></tr>
           <tr><td class="mono">GET /api/files/raw?path=…</td><td>Download a capture or note.</td></tr>
         </tbody>
@@ -5603,6 +5706,7 @@ function sharingPanel() {
 function renderLocalModelCard() {
   const lm = ui.data?.localModel;
   if (!lm) return '';
+  const settings = ui.settingsDraft || {};
   const busy = ui.localModelBusy || '';
   const size = (bytes) => `${(Number(bytes || 0) / 1e9).toFixed(2)} GB`;
   const models = (lm.models || [])
@@ -5613,11 +5717,18 @@ function renderLocalModelCard() {
     .join('');
   const dl = lm.download || {};
   const pct = dl.total ? Math.min(100, Math.round((dl.received / dl.total) * 100)) : 0;
-  const provider = lm.provider === 'ollama' ? 'Ollama' : 'llama.cpp';
+  const providerValue = settings.localModelProvider || lm.provider;
+  const provider = providerValue === 'ollama' ? 'Ollama' : providerValue === 'fast-chat-lan' ? 'Fast Chat LAN' : 'llama.cpp';
+  const sourceValue = settings.visionModelSource || lm.visionModelSource;
+  const visionSource = ['local-ollama', 'fast-chat-lan', 'cloud'].includes(sourceValue) ? sourceValue : 'configured';
+  const visionModel = settings.localVisionModelName || lm.localVisionModelName || 'qwen3-vl:2b-instruct-q4_K_M';
+  const fastTextEndpoint = settings.fastChatTextEndpoint || 'http://127.0.0.1:11435/v1/chat/completions';
+  const fastVisionEndpoint = settings.fastChatVisionEndpoint || 'http://127.0.0.1:11437/v1/chat/completions';
+  const visionDownloaded = Boolean(lm.localVisionModelDownloaded && lm.localVisionModelName === visionModel);
   const serving = lm.server?.running ? `, serving ${esc(lm.server.file)} on port ${lm.server.port}` : '';
   return `<div class="hint-box" style="margin:4px 0 12px">
     <strong>Local backup model</strong>
-    <div class="small" style="margin-top:4px">${lm.ready ? `Ready — ${provider}${serving}` : 'Not ready — download a model and a runtime; the console falls back to it when the endpoint above cannot answer.'}</div>
+    <div class="small" style="margin-top:4px">${providerValue === 'fast-chat-lan' ? `Selected — Fast Chat LAN text runner at ${esc(fastTextEndpoint)}; the runner is checked when a backup call is needed.` : lm.ready ? `Ready — ${provider}${serving}` : 'Not ready — download a model and a runtime; the console falls back to it when the endpoint above cannot answer.'}</div>
     <div class="small dim" style="margin-top:3px">llama.cpp: ${lm.llama.found ? 'installed' : 'not installed'} · Ollama: ${lm.ollama.found ? 'installed' : 'not installed'} · GGUF models: ${(lm.models || []).length}</div>
     ${(lm.models || []).length ? `<ul style="margin:6px 0 0 16px">${models}</ul>` : ''}
     ${dl.id && !dl.doneAt && !dl.error ? `<div class="small" style="margin-top:6px">Downloading ${esc(dl.file)} — ${pct}% (${size(dl.received)} of ${size(dl.total)})</div>` : ''}
@@ -5630,7 +5741,15 @@ function renderLocalModelCard() {
       <button class="btn btn-sm btn-ghost" data-act="local-model-stop" ${lm.server?.running ? '' : 'disabled'}>Stop</button>
     </div>
     ${(lm.models || []).length > 1 ? `<label class="field" style="margin-top:6px"><span>Model file</span><select data-scope="settings" data-key="localModelFile">${(lm.models || []).map((m) => `<option value="${esc(m.file)}" ${m.file === lm.file ? 'selected' : ''}>${esc(m.file)}</option>`).join('')}</select><span class="help">Any .gguf copied into data/models is listed here; the first one is used when nothing is chosen.</span></label>` : ''}
-    <label class="field" style="margin-top:6px"><span>Local runtime</span><select data-scope="settings" data-key="localModelProvider"><option value="llamacpp" ${lm.provider !== 'ollama' ? 'selected' : ''}>llama.cpp — GGUF file, no Ollama</option><option value="ollama" ${lm.provider === 'ollama' ? 'selected' : ''}>Ollama — local daemon</option></select><span class="help">Used only when the endpoint above cannot answer. Screen checks need the remote model: a plain GGUF has no vision.</span></label>
+    <label class="field" style="margin-top:6px"><span>Local text backup runtime</span><select data-scope="settings" data-key="localModelProvider"><option value="llamacpp" ${providerValue !== 'ollama' && providerValue !== 'fast-chat-lan' ? 'selected' : ''}>llama.cpp — GGUF file</option><option value="ollama" ${providerValue === 'ollama' ? 'selected' : ''}>Ollama — local daemon</option><option value="fast-chat-lan" ${providerValue === 'fast-chat-lan' ? 'selected' : ''}>Fast Chat LAN — text runner</option></select><span class="help">Used when the main chat endpoint cannot answer. The LAN runner is on port 11435 by default.</span></label>
+    <label class="field" style="margin-top:6px"><span>Fast Chat LAN text endpoint</span><input type="text" value="${esc(fastTextEndpoint)}" data-scope="settings" data-key="fastChatTextEndpoint" /><span class="help">OpenAI-compatible endpoint on this PC or a private IP literal. Leave the model blank to read its id from /v1/models.</span></label>
+    <label class="field"><span>Fast Chat LAN text model (optional)</span><input type="text" value="${esc(settings.fastChatTextModelName || '')}" data-scope="settings" data-key="fastChatTextModelName" placeholder="auto-detect from runner" /></label>
+    <label class="field" style="margin-top:6px"><span>Screenshot vision source</span><select data-scope="settings" data-key="visionModelSource"><option value="configured" ${visionSource === 'configured' ? 'selected' : ''}>Configured local endpoint</option><option value="local-ollama" ${visionSource === 'local-ollama' ? 'selected' : ''}>Local Ollama on this PC</option><option value="fast-chat-lan" ${visionSource === 'fast-chat-lan' ? 'selected' : ''}>Fast Chat LAN image runner</option><option value="cloud" ${visionSource === 'cloud' ? 'selected' : ''}>Cloud/API endpoint</option></select><span class="help">Fast Chat LAN uses port 11437 and never falls back to cloud. Cloud/API sends image pixels to the endpoint configured below, which may be outside this PC.</span></label>
+    <label class="field"><span>Fast Chat LAN vision endpoint</span><input type="text" value="${esc(fastVisionEndpoint)}" data-scope="settings" data-key="fastChatVisionEndpoint" /><span class="help">OpenAI-compatible runner on this PC or a private IP literal. Leave the model blank to detect it from /v1/models.</span></label>
+    <label class="field"><span>Fast Chat LAN vision model (optional)</span><input type="text" value="${esc(settings.fastChatVisionModelName || '')}" data-scope="settings" data-key="fastChatVisionModelName" placeholder="auto-detect from runner" /></label>
+    <label class="field" style="margin-top:6px"><span>Local vision model</span><input type="text" value="${esc(visionModel)}" data-scope="settings" data-key="localVisionModelName" placeholder="qwen3-vl:2b-instruct-q4_K_M" /><span class="help">Recommended for this PC: Qwen3-VL 2B Q4, about 1.9 GB. Ollama 0.12.7 or newer is required.</span></label>
+    <div class="small ${visionDownloaded ? 'ok' : 'dim'}" style="margin-top:6px">${visionDownloaded ? `Download completed before · model ${esc(visionModel)} · use repair if it was removed from Ollama` : 'Vision model not downloaded on this PC'}</div>
+    <div class="row wrap" style="margin-top:6px;gap:6px"><button class="btn btn-sm btn-primary" data-act="local-vision-install" data-model="${esc(visionModel)}" ${busy || !lm.ollama.found ? 'disabled' : ''}>${busy === 'vision' ? 'Downloading vision model…' : visionDownloaded ? 'Check / restore local vision' : 'Download and enable local vision'}</button><span class="small dim">${lm.ollama.found ? (visionDownloaded ? `Selected model: ${esc(visionModel)}. Check or restore it before use.` : (visionModel === 'qwen3-vl:2b-instruct-q4_K_M' ? 'First download is about 1.9 GB and may take a few minutes.' : 'Download size depends on the selected Ollama tag.')) : 'Install Ollama first, then download the model.'}</span></div>
     <details style="margin-top:6px"><summary class="small dim">Other models</summary><ul style="margin:6px 0 0 16px">${catalog}</ul></details>
   </div>`;
 }
@@ -5671,6 +5790,7 @@ function settingsFields(s) {
     <label class="field"><span>Server base URL</span><input type="text" value="${esc(s.baseUrl || '')}" data-scope="settings" data-key="baseUrl" placeholder="https://quantumclaw.net/ollama" />
       <span class="help">Model server root; the console derives /api/tags and the chat route from it.</span></label>
     <label class="field"><span>Chat route</span><input type="text" value="${esc(s.chatPath || '/api/chat')}" data-scope="settings" data-key="chatPath" placeholder="/api/chat" /></label>
+    <label class="field"><span>Cloud API key environment variable (optional)</span><input type="text" value="${esc(s.apiKeyEnv || '')}" data-scope="settings" data-key="apiKeyEnv" placeholder="OPENAI_API_KEY" /><span class="help">Store the secret in this process environment. Sightline sends it only to a remote OpenAI-compatible endpoint; it never saves the secret value.</span></label>
     <div class="row" style="margin:-4px 0 11px;gap:8px">
       <span class="dim small mono">${esc(endpointPreview)}</span>
       <span class="spacer"></span>
@@ -6833,6 +6953,93 @@ function renderSentinel() {
 }
 
 /* ------------------------------------------------------------------ relay */
+function renderAiRequestsCard() {
+  const summary = ui.data?.aiRequests || {};
+  const requests = Array.isArray(ui.aiRequestList) ? ui.aiRequestList : [];
+  const workflowId = ui.selectedWorkflow || ui.data?.workflows?.[0]?.id || '';
+  const formWorkflowId = ui.aiRequestDraft.workflowId ?? workflowId;
+  const openStatuses = new Set(['open', 'recheck', 'fallback']);
+  return `<section class="card" id="ai-requests-card">
+    <div class="card-head"><h3>AI requests</h3><span class="dim small">${Number(summary.open || 0)} waiting · ${Number(summary.matched || 0)} matched · ${Number(summary.total || 0)} total</span></div>
+    <div class="card-body">
+      <p class="small dim" style="margin-top:0">Agents can ask the desk a question with an expected answer shape. Answers are checked, can be rechecked against live evidence, and can be added to a workflow after review.</p>
+      <div class="row wrap" style="gap:7px;align-items:end">
+        <label class="field" style="margin:0;flex:2;min-width:210px"><span>Question</span><input id="ai-request-question" class="input" data-scope="ai-request" data-key="question" aria-label="AI request question" value="${esc(ui.aiRequestDraft.question)}" placeholder="What detail is missing?" /></label>
+        <label class="field" style="margin:0;min-width:110px"><span>Answer type</span><select id="ai-request-type" class="input" data-scope="ai-request" data-key="type"><option value="contains" ${ui.aiRequestDraft.type === 'contains' ? 'selected' : ''}>contains</option><option value="exact" ${ui.aiRequestDraft.type === 'exact' ? 'selected' : ''}>exact</option><option value="regex" ${ui.aiRequestDraft.type === 'regex' ? 'selected' : ''}>pattern</option><option value="number" ${ui.aiRequestDraft.type === 'number' ? 'selected' : ''}>number</option><option value="boolean" ${ui.aiRequestDraft.type === 'boolean' ? 'selected' : ''}>yes or no</option><option value="tokens" ${ui.aiRequestDraft.type === 'tokens' ? 'selected' : ''}>key details</option></select></label>
+        <label class="field" style="margin:0;flex:1;min-width:150px"><span>Expected value</span><input id="ai-request-pattern" class="input" data-scope="ai-request" data-key="pattern" aria-label="Expected value for AI request" value="${esc(ui.aiRequestDraft.pattern)}" placeholder="optional for number / yes or no" /></label>
+        <label class="field" style="margin:0;min-width:150px"><span>Workflow</span><select id="ai-request-workflow" class="input" data-scope="ai-request" data-key="workflowId"><option value="" ${!formWorkflowId ? 'selected' : ''}>Record only</option>${(ui.data?.workflows || []).map((workflow) => `<option value="${esc(workflow.id)}" ${workflow.id === formWorkflowId ? 'selected' : ''}>${esc(workflow.name)}</option>`).join('')}</select></label>
+        <button class="btn btn-sm btn-primary" data-act="ai-request-create">Ask</button>
+      </div>
+      ${requests.length ? `<div class="stack" style="gap:8px;margin-top:12px">${requests.slice(0, 12).map((request) => `<div class="cc-note">
+        <div class="row wrap" style="gap:6px;align-items:center"><strong class="small">${esc(request.requester)}</strong><span class="badge ${openStatuses.has(request.status) ? 'warnbadge' : request.status === 'matched' ? 'okbadge' : ''}">${esc(request.status)}</span><span class="small dim">${fmtTime(request.at)} · ${request.risk} risk</span><span class="spacer"></span><span class="small dim">${request.attempts || 0} tries</span></div>
+        <p class="small" style="margin:5px 0">${esc(request.question)}</p>
+        <div class="small dim">expects ${esc(request.expectancy?.type || 'answer')}${request.expectancy?.pattern ? ` · ${esc(request.expectancy.pattern)}` : ''}${request.workflowId ? ` · workflow ${esc(request.workflowId)}` : ''}</div>
+        ${(request.answers || []).length ? `<div class="small" style="margin-top:5px">Latest: “${esc(request.answers[0].value)}” · ${request.answers[0].matched ? 'matched' : esc(request.answers[0].reason || 'not matched')}</div>` : ''}
+        <div class="row wrap" style="gap:6px;margin-top:7px">
+          ${openStatuses.has(request.status) ? `<input id="ai-request-answer-${esc(request.id)}" class="input" data-scope="ai-request" data-key="answer" data-id="${esc(request.id)}" aria-label="Answer for ${esc(request.question)}" value="${esc(ui.aiRequestDraft.answers[request.id] || '')}" placeholder="answer or observed value" style="flex:1;min-width:190px" /><button class="btn btn-sm btn-primary" data-act="ai-request-answer" data-id="${esc(request.id)}">Answer</button><button class="btn btn-sm" data-act="ai-request-recheck" data-id="${esc(request.id)}">Recheck</button><button class="btn btn-sm btn-ghost" data-act="ai-request-cancel" data-id="${esc(request.id)}">Cancel</button>` : ''}
+          <button class="btn btn-sm btn-ghost" data-act="ai-request-tradeoff" data-id="${esc(request.id)}">Tradeoff</button>
+          ${request.status === 'matched' ? `<button class="btn btn-sm btn-ghost" data-act="ai-request-replication" data-id="${esc(request.id)}">Check replication</button><button class="btn btn-sm" data-act="ai-request-settle" data-id="${esc(request.id)}">Settle plan</button>${request.plan?.settledAt ? `<button class="btn btn-sm btn-primary" data-act="ai-request-apply" data-id="${esc(request.id)}">Apply answer</button>` : ''}` : ''}
+          ${request.tradeoff ? `<span class="badge">${esc(request.tradeoff.mode)} · ${esc(request.tradeoff.reason)}</span>` : ''}
+          ${request.plan ? `<span class="badge ${request.plan.verdict === 'good' ? 'okbadge' : 'warnbadge'}">plan ${esc(request.plan.verdict)}</span>` : ''}
+        </div>
+      </div>`).join('')}</div>` : '<p class="muted small" style="margin:10px 0 0">No AI requests yet. Connected agents can create one through <span class="mono">POST /api/ai-requests</span>.</p>'}
+    </div>
+  </section>`;
+}
+
+function replaceCardIfChanged(card, markup, { force = false, protectInputs = true } = {}) {
+  if (!card) return false;
+  const active = document.activeElement;
+  if (!force && protectInputs && active && card.contains(active) && /INPUT|TEXTAREA|SELECT/.test(active.tagName)) return false;
+  const focusedControl = active && card.contains(active) ? {
+    tag: active.tagName,
+    id: active.id,
+    act: active.dataset?.act || '',
+    item: active.dataset?.id || '',
+    type: active.dataset?.type || '',
+    mode: active.dataset?.mode || '',
+    label: active.getAttribute?.('aria-label') || '',
+    title: active.getAttribute?.('title') || '',
+    text: String(active.textContent || '').trim(),
+    selectionStart: Number.isInteger(active.selectionStart) ? active.selectionStart : null,
+    selectionEnd: Number.isInteger(active.selectionEnd) ? active.selectionEnd : null,
+  } : null;
+  const holder = document.createElement('div');
+  holder.innerHTML = markup;
+  const next = holder.firstElementChild;
+  if (!next || card.isEqualNode(next)) return false;
+  card.replaceWith(next);
+  if (focusedControl) {
+    const candidates = next.querySelectorAll ? [...next.querySelectorAll('button, a, input, textarea, select, [tabindex]')] : [];
+    const replacement = candidates.find((node) => focusedControl.id && node.id === focusedControl.id) || candidates.find((node) =>
+      focusedControl.act && node.dataset?.act === focusedControl.act &&
+      (!focusedControl.item || node.dataset?.id === focusedControl.item) &&
+      (!focusedControl.type || node.dataset?.type === focusedControl.type) &&
+      (!focusedControl.mode || node.dataset?.mode === focusedControl.mode)
+    ) || candidates.find((node) => node.tagName === focusedControl.tag &&
+      ((focusedControl.label && node.getAttribute('aria-label') === focusedControl.label) ||
+        (focusedControl.title && node.getAttribute('title') === focusedControl.title) ||
+        (!focusedControl.label && !focusedControl.title && focusedControl.text && String(node.textContent || '').trim() === focusedControl.text)));
+    replacement?.focus?.({ preventScroll: true });
+    if (replacement && focusedControl.selectionStart !== null && typeof replacement.setSelectionRange === 'function') {
+      try { replacement.setSelectionRange(focusedControl.selectionStart, focusedControl.selectionEnd ?? focusedControl.selectionStart); } catch {}
+    }
+  }
+  return true;
+}
+
+async function loadAiRequests({ repaint = true, force = false } = {}) {
+  const res = await api('/api/ai-requests');
+  if (!res.ok) return res;
+  ui.aiRequestList = res.requests || [];
+  if (res.status) ui.data.aiRequests = res.status;
+  if (repaint && ui.view === 'relay') {
+    const card = document.getElementById('ai-requests-card');
+    if (card) replaceCardIfChanged(card, renderAiRequestsCard(), { force });
+  }
+  return res;
+}
+
 function renderRelay() {
   const relay = ui.data?.relay || {};
   const links = relay.links || [];
@@ -6840,6 +7047,7 @@ function renderRelay() {
   const exchanges = relay.exchanges || [];
   const requests = ui.data?.inbox?.open || [];
   const pipeline = ui.data?.pipeline || {};
+  if (!Array.isArray(ui.aiRequestList)) void loadAiRequests({ repaint: false });
 
   return `
   <div class="page-head">
@@ -6933,6 +7141,8 @@ function renderRelay() {
           </div>`).join('')}</div>` : '<p class="muted small" style="margin-top:10px">No open requests.</p>'}
       </div>
     </section>
+
+    ${renderAiRequestsCard()}
 
     <section class="card">
       <div class="card-head"><h3>Pipeline</h3><span class="dim small">${pipeline.busy ? `${pipeline.busy} running` : 'idle'} · ${pipeline.queued?.length || 0} queued</span></div>
@@ -7360,7 +7570,69 @@ function liveSignature(state, view) {
   const git = state?.gitSync || null;
   parts.push(['pill', git ? { status: git.status, ahead: git.ahead, behind: git.behind } : null]);
   parts.push(['watching', Boolean(state?.live?.running)]);
+  parts.push(['runs', (state?.runs || []).filter((run) => ['queued', 'running'].includes(run.status)).map((run) => [
+    run.id, run.status, run.passed, run.failed, run.total,
+    run.position?.phase, run.position?.index, run.position?.step?.id, run.position?.step?.status,
+    run.position?.next?.id,
+  ])]);
   return JSON.stringify(parts);
+}
+
+let runStream = null;
+let runDetailRefreshTimer = null;
+let lastRunStatuses = new Map();
+
+function acceptRunProgress(run) {
+  if (!run?.id || !ui.data) return;
+  const priorStatus = lastRunStatuses.get(run.id);
+  lastRunStatuses.set(run.id, run.status);
+  const runs = ui.data.runs || (ui.data.runs = []);
+  const existingIndex = runs.findIndex((item) => item.id === run.id);
+  if (existingIndex >= 0) runs[existingIndex] = { ...runs[existingIndex], ...run };
+  else runs.unshift(run);
+  runs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const activeRuns = runs.filter((item) => ['queued', 'running'].includes(item.status)).length;
+  if (ui.data.counts) ui.data.counts.activeRuns = activeRuns;
+  const workflow = (ui.data.workflows || []).find((item) => item.id === run.workflowId);
+  if (workflow) {
+    workflow.runHistory ||= [];
+    const historyIndex = workflow.runHistory.findIndex((item) => item.id === run.id);
+    if (historyIndex >= 0) workflow.runHistory[historyIndex] = { ...workflow.runHistory[historyIndex], ...run };
+    else workflow.runHistory.unshift(run);
+  }
+  renderHeader();
+  if (ui.view === 'runs' || (ui.view === 'builder' && ui.selectedWorkflow === run.workflowId)) {
+    clearTimeout(runDetailRefreshTimer);
+    runDetailRefreshTimer = setTimeout(async () => {
+      if (ui.view === 'runs' && ui.selectedRun === run.id) {
+        const detail = await api(`/api/runs/${encodeURIComponent(run.id)}`);
+        if (detail.ok && ui.selectedRun === run.id) ui.runDetail = detail.run;
+      }
+      const focused = document.activeElement;
+      if (!ui.modal && !(focused && /INPUT|TEXTAREA|SELECT/.test(focused.tagName))) render();
+    }, 300);
+  }
+  if (priorStatus && ['queued', 'running'].includes(priorStatus) && !['queued', 'running'].includes(run.status)) {
+    const message = `${run.workflowName || 'Workflow'} ${run.status === 'completed' || run.status === 'passed' ? 'finished' : run.status}.`;
+    toast(message, ['completed', 'passed'].includes(run.status) ? 'ok' : 'error');
+    if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+      try { new Notification('Sightline run update', { body: message }); } catch {}
+    }
+  }
+}
+
+function connectRunProgress() {
+  if (!('EventSource' in window)) return;
+  runStream?.close();
+  runStream = new EventSource('/api/runs/stream');
+  runStream.onmessage = (event) => {
+    try {
+      const message = JSON.parse(event.data);
+      if (message.type === 'snapshot') (message.runs || []).forEach(acceptRunProgress);
+      else if (message.type === 'run') acceptRunProgress(message.run);
+    } catch (error) { console.warn('Could not read live run status:', error); }
+  };
+  runStream.onerror = () => { /* EventSource reconnects without interrupting state polling. */ };
 }
 
 async function loadHealth() {
@@ -8061,6 +8333,66 @@ async function runAction(name, ds, el) {
       render();
       break;
     }
+    case 'ai-request-create': {
+      const question = $('#ai-request-question')?.value?.trim();
+      const type = $('#ai-request-type')?.value || 'contains';
+      const pattern = $('#ai-request-pattern')?.value?.trim() || '';
+      const workflowId = $('#ai-request-workflow')?.value || null;
+      if (!question) return toast('Enter a question first.', 'error');
+      const body = {
+        question,
+        requester: 'operator',
+        audience: 'user',
+        workflowId,
+        risk: 'medium',
+        expectancy: { type, pattern },
+      };
+      const res = await api('/api/ai-requests', { method: 'POST', body });
+      if (!res.ok) return toast(res.error || 'Could not create the AI request.', 'error');
+      ui.aiRequestDraft.question = '';
+      ui.aiRequestDraft.pattern = '';
+      toast('AI request added to the desk.', 'ok');
+      await loadAiRequests({ force: true });
+      break;
+    }
+    case 'ai-request-answer':
+    case 'ai-request-recheck': {
+      const value = $(`#ai-request-answer-${CSS.escape(ds.id)}`)?.value?.trim();
+      if (!value) return toast('Enter an answer or observed value first.', 'error');
+      const recheck = act === 'ai-request-recheck';
+      const res = await api(`/api/ai-requests/${encodeURIComponent(ds.id)}/${recheck ? 'recheck' : 'answer'}`, {
+        method: 'POST',
+        body: recheck ? { observed: value } : { value },
+      });
+      if (!res.ok) return toast(res.error || 'The answer could not be checked.', 'error');
+      delete ui.aiRequestDraft.answers[ds.id];
+      toast(res.request?.status === 'matched' ? 'Answer matched the expected shape.' : `Answer recorded · ${res.request?.status || 'updated'}.`, res.request?.status === 'matched' ? 'ok' : '');
+      await loadAiRequests({ force: true });
+      break;
+    }
+    case 'ai-request-cancel':
+    case 'ai-request-replication':
+    case 'ai-request-tradeoff':
+    case 'ai-request-settle':
+    case 'ai-request-apply': {
+      const suffix = {
+        'ai-request-cancel': 'cancel',
+        'ai-request-replication': 'replication',
+        'ai-request-tradeoff': 'tradeoff',
+        'ai-request-settle': 'settle-plan',
+        'ai-request-apply': 'apply',
+      }[act];
+      const res = await api(`/api/ai-requests/${encodeURIComponent(ds.id)}/${suffix}`, { method: 'POST', body: {} });
+      if (!res.ok) return toast(res.error || 'The AI request action failed.', 'error');
+      if (act === 'ai-request-apply') {
+        toast(res.created ? 'The answer was added as a workflow step.' : 'The answer was applied to the workflow.', 'ok');
+        await refresh();
+      } else {
+        if (act === 'ai-request-settle') toast(res.plan?.verdict === 'good' ? 'Request plan is ready to apply.' : 'Request plan needs more evidence.', res.plan?.verdict === 'good' ? 'ok' : '');
+        await loadAiRequests({ force: true });
+      }
+      break;
+    }
     case 'inbox-answer': {
       const text = $(`#inbox-answer-${CSS.escape(ds.id)}`)?.value?.trim();
       if (!text) return toast('Write the answer first', 'error');
@@ -8572,6 +8904,15 @@ async function runAction(name, ds, el) {
       ui.paletteAt = Number(ds.index);
       ui.railTab = 'inspector';
       render();
+      requestAnimationFrame(() => document.querySelector('[data-step-palette]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+      break;
+    }
+    case 'active-run-open': {
+      const runId = ds.id || $('#run-status-pill')?.dataset.id;
+      if (!runId) break;
+      ui.view = 'runs';
+      ui.runFilter = 'running';
+      await loadRun(runId);
       break;
     }
     case 'close-palette':
@@ -8819,9 +9160,44 @@ async function runAction(name, ds, el) {
         render();
         break;
       }
-      ui.controlOut = mode === 'start' ? `Live watch running every ${res.monitor.intervalMs}ms with captures ${res.monitor.capture ? 'on' : 'off'}.` : 'Live watch stopped.';
+      ui.controlOut = mode === 'start' ? `Live watch running every ${res.monitor.intervalMs}ms with captures ${res.monitor.capture ? 'on' : 'off'}; overseer ${res.overseer?.running ? 'on' : 'unavailable'}.` : 'Live watch stopped.';
       ui.controlErr = false;
       await refresh();
+      break;
+    }
+    case 'overseer-toggle': {
+      const mode = ds.mode === 'stop' ? 'stop' : 'start';
+      const res = await api('/api/overseer', { method: 'POST', body: { action: mode } });
+      if (!res.ok) {
+        ui.controlOut = res.error || 'The overseer could not be updated.';
+        ui.controlErr = true;
+        render();
+        break;
+      }
+      ui.controlOut = mode === 'start' ? 'Overseer is watching the live workflow.' : 'Overseer stopped.';
+      ui.controlErr = false;
+      await refresh();
+      break;
+    }
+    case 'overseer-sample': {
+      const res = await api('/api/overseer', { method: 'POST', body: { action: 'sample' } });
+      if (!res.ok) return toast(res.error || 'Overseer sample failed.', 'error');
+      ui.data.overseer = res.overseer || ui.data.overseer;
+      render();
+      break;
+    }
+    case 'overseer-apply': {
+      const res = await api(`/api/overseer/${encodeURIComponent(ds.id)}/apply`, { method: 'POST', body: { workflowId: ds.wf } });
+      if (!res.ok) return toast(res.error || 'Could not add the overseer suggestion.', 'error');
+      toast(res.note || `Added “${res.step?.name || 'overseer step'}” to the workflow.`, 'ok');
+      await refresh();
+      break;
+    }
+    case 'overseer-dismiss': {
+      const res = await api(`/api/overseer/${encodeURIComponent(ds.id)}/dismiss`, { method: 'POST' });
+      if (!res.ok) return toast(res.error || 'Could not dismiss the suggestion.', 'error');
+      ui.data.overseer = res.overseer || ui.data.overseer;
+      render();
       break;
     }
     case 'policy-set':
@@ -8988,27 +9364,64 @@ async function runAction(name, ds, el) {
       await refresh();
       break;
     }
-    case 'chat-send': {
-      const message = (ui.chatInput || '').trim();
-      if (!message) return;
-      ui.chatInput = '';
-      ui.chatBusy = true;
-      render();
-      const res = await api('/api/chat', { method: 'POST', body: { message } });
-      ui.chatBusy = false;
-      if (!res.ok) {
-        toast(`AI unavailable: ${res.error}`, 'error');
-        render();
-        return;
-      }
-      if (res.history) {
-        ui.chat = res.history;
-        ui.chatLoaded = true;
-      }
-      if (res.memory) ui.memory = res.memory;
+    case 'chat-attach':
+      document.getElementById('chat-image-file')?.click();
+      break;
+    case 'chat-image-clear':
+      ui.chatImage = null;
+      ui.chatImageName = '';
       render();
       break;
+    case 'chat-send': {
+      if (ui.chatBusy) return;
+      const image = ui.chatImage || null;
+      const imageName = ui.chatImageName || 'Image attached';
+      const message = (ui.chatInput || '').trim() || (image ? 'Describe the attached image.' : '');
+      if (!message) return;
+      ui.chatInput = '';
+      ui.chatImage = null;
+      ui.chatImageName = '';
+      ui.chatBusy = true;
+      ui.chatAnnouncement = '';
+      const userEntry = { role: 'user', content: `${message}${image ? '\n[Image attached]' : ''}` };
+      const assistantEntry = { role: 'assistant', content: '' };
+      const controller = new AbortController();
+      ui.chatController = controller;
+      ui.chat.push(userEntry, assistantEntry);
+      const timeout = setTimeout(() => controller.abort(new Error('Chat request timed out.')), 330000);
+      render();
+      try {
+        const res = await streamChat(message, image, (token) => {
+          assistantEntry.content += token;
+          const output = document.querySelector('.chat-live-output');
+          if (output) output.textContent = assistantEntry.content;
+        }, controller.signal);
+        if (res.history) {
+          ui.chat = res.history;
+          ui.chatLoaded = true;
+        }
+        if (res.memory) ui.memory = res.memory;
+        ui.chatAnnouncement = String(res.reply || assistantEntry.content || 'Reply complete.');
+      } catch (err) {
+        ui.chat = ui.chat.filter((entry) => entry !== userEntry && entry !== assistantEntry);
+        if (!ui.chatInput.trim()) ui.chatInput = message;
+        if (image && !ui.chatImage) {
+          ui.chatImage = image;
+          ui.chatImageName = imageName;
+        }
+        const reason = controller.signal.reason?.message || err.message;
+        toast(controller.signal.aborted ? reason : `AI unavailable: ${reason}`, controller.signal.aborted ? '' : 'error');
+      } finally {
+        clearTimeout(timeout);
+        if (ui.chatController === controller) ui.chatController = null;
+        ui.chatBusy = false;
+        render();
+      }
+      break;
     }
+    case 'chat-cancel':
+      ui.chatController?.abort(new Error('Chat cancelled.'));
+      break;
     case 'chat-clear': {
       const res = await api('/api/history', { method: 'DELETE' });
       if (!res.ok) return toast(res.error, 'error');
@@ -9107,6 +9520,23 @@ async function runAction(name, ds, el) {
       const res = await api('/api/local-model/install', { method: 'POST', body: { runtime: ds.runtime } });
       ui.localModelBusy = '';
       toast(res.ok ? `${ds.runtime === 'ollama' ? 'Ollama' : 'llama.cpp'} installed.` : res.error || 'Install failed', res.ok ? 'ok' : 'error');
+      await refresh();
+      render();
+      if (ui.modal) renderModal();
+      break;
+    }
+    case 'local-vision-install': {
+      ui.localModelBusy = 'vision';
+      render();
+      if (ui.modal) renderModal();
+      const model = ui.settingsDraft?.localVisionModelName || ds.model;
+      const res = await api('/api/local-model/vision/install', { method: 'POST', body: { model } });
+      ui.localModelBusy = '';
+      if (res.ok && ui.settingsDraft) {
+        ui.settingsDraft.visionModelSource = 'local-ollama';
+        ui.settingsDraft.localVisionModelName = res.model || model;
+      }
+      toast(res.ok ? `Local vision model ${res.model || model} is ready. Screenshots stay on this PC.` : res.error || 'Vision model download failed', res.ok ? 'ok' : 'error');
       await refresh();
       render();
       if (ui.modal) renderModal();
@@ -9240,10 +9670,12 @@ async function runAction(name, ds, el) {
     }
     case 'presenter-collapse':
       ui.presenterCollapsed = true;
+      ui.presenterExpanded = false;
       render();
       break;
     case 'presenter-expand':
       ui.presenterCollapsed = false;
+      ui.presenterExpanded = true;
       render();
       break;
     case 'propose-run': {
@@ -9264,7 +9696,8 @@ async function runAction(name, ds, el) {
       break;
     }
     case 'tray-toggle': {
-      ui.trayCollapsed = !ui.trayCollapsed;
+      if (isNarrowPanel()) ui.trayOpen = !ui.trayOpen;
+      else ui.trayCollapsed = !ui.trayCollapsed;
       render();
       break;
     }
@@ -10740,6 +11173,14 @@ async function runAction(name, ds, el) {
         endpoint: settings.endpoint,
         model: settings.model,
         apiStyle: settings.apiStyle === 'openai' ? 'openai' : 'ollama',
+        visionModelSource: ['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource) ? settings.visionModelSource : 'configured',
+        apiKeyEnv: settings.apiKeyEnv || '',
+        localVisionModelName: settings.localVisionModelName || 'qwen3-vl:2b-instruct-q4_K_M',
+        localModelProvider: ['ollama', 'fast-chat-lan'].includes(settings.localModelProvider) ? settings.localModelProvider : 'llamacpp',
+        fastChatTextEndpoint: settings.fastChatTextEndpoint || 'http://127.0.0.1:11435/v1/chat/completions',
+        fastChatTextModelName: settings.fastChatTextModelName || '',
+        fastChatVisionEndpoint: settings.fastChatVisionEndpoint || 'http://127.0.0.1:11437/v1/chat/completions',
+        fastChatVisionModelName: settings.fastChatVisionModelName || '',
         dryRun: settings.dryRun === true || settings.dryRun === 'true',
         agentTickMs: Number(settings.agentTickMsSeconds || 5) * 1000,
         parallelRuns: Number(settings.parallelRuns || 3),
@@ -11219,10 +11660,39 @@ document.addEventListener('click', (event) => {
 
 document.addEventListener('change', (event) => {
   const el = event.target;
+  if (el?.id === 'chat-image-file') {
+    const file = el.files?.[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      toast('Choose a PNG, JPEG or WebP image.', 'error');
+      el.value = '';
+      return;
+    }
+    if (file.size > 1_500_000) {
+      toast('Images must be 1.5 MB or smaller.', 'error');
+      el.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      ui.chatImage = String(reader.result || '');
+      ui.chatImageName = file.name || 'Image attached';
+      render();
+    };
+    reader.onerror = () => toast('Could not read that image file.', 'error');
+    reader.readAsDataURL(file);
+    return;
+  }
   const scope = el.dataset.scope;
   if (!scope) return;
   const key = el.dataset.key;
   const value = el.type === 'checkbox' ? el.checked : el.value;
+
+  if (scope === 'ai-request') {
+    if (key === 'answer') ui.aiRequestDraft.answers[el.dataset.id] = String(value || '');
+    else if (key in ui.aiRequestDraft) ui.aiRequestDraft[key] = String(value || '');
+    return;
+  }
 
   if (scope === 'target-os') {
     el.disabled = true;
@@ -11440,6 +11910,11 @@ document.addEventListener('input', (event) => {
   const scope = el.dataset.scope;
   if (!scope) return;
   const key = el.dataset.key;
+  if (scope === 'ai-request') {
+    if (key === 'answer') ui.aiRequestDraft.answers[el.dataset.id] = String(el.value || '');
+    else if (key in ui.aiRequestDraft) ui.aiRequestDraft[key] = String(el.value || '');
+    return;
+  }
   if (scope === 'linkform') {
     ui.linkForm[key] = el.type === 'number' ? Number(el.value) : el.value;
     return;
@@ -11493,11 +11968,47 @@ async function boot() {
   // A click is only lost when a re-render replaces the button under the pointer, so
   // the poll waits for the pointer and keyboard to go quiet before rebuilding.
   let lastInteractionAt = 0;
-  document.addEventListener?.('pointerdown', () => { lastInteractionAt = Date.now(); }, true);
-  document.addEventListener?.('keydown', () => { lastInteractionAt = Date.now(); }, true);
+  let lastPointerMoveAt = 0;
+  let statePollTimer = null;
+  let statePollDueAt = 0;
+  let statePollBusy = false;
+  const scheduleStatePoll = (delay, { earlierOnly = false } = {}) => {
+    const dueAt = Date.now() + delay;
+    if (statePollTimer !== null) {
+      if (earlierOnly && statePollDueAt <= dueAt) return;
+      clearTimeout(statePollTimer);
+    }
+    statePollDueAt = dueAt;
+    statePollTimer = setTimeout(() => {
+      statePollTimer = null;
+      statePollDueAt = 0;
+      void pollState();
+    }, delay);
+  };
+  const noteInteraction = (event) => {
+    const at = Date.now();
+    if (event?.type === 'pointermove') {
+      // Coalesce high-frequency mouse and touchpad events. The scheduled poll
+      // still follows the last sampled movement closely without timer churn.
+      if (at - lastPointerMoveAt < 120) return;
+      lastPointerMoveAt = at;
+    }
+    lastInteractionAt = at;
+    // Refresh shortly after an interaction settles instead of waiting for the
+    // regular 3–5 second recovery poll. pollState still protects active fields.
+    // Restart this short timer on each sampled event so the refresh follows
+    // the end of a continuous typing or movement burst.
+    scheduleStatePoll(850);
+  };
+  document.addEventListener?.('pointerdown', noteInteraction, true);
+  document.addEventListener?.('pointermove', noteInteraction, { capture: true, passive: true });
+  document.addEventListener?.('keydown', noteInteraction, true);
+  document.addEventListener?.('input', noteInteraction, true);
+  document.addEventListener?.('change', noteInteraction, true);
   // Optional startup requests must not hold the primary console view hostage.
   loadAuth();
   loadHealth();
+  connectRunProgress();
   const renderAfterLoad = () => {
     const focused = document.activeElement;
     if (ui.data && !ui.modal && !(focused && /INPUT|TEXTAREA|SELECT/.test(focused.tagName))) render();
@@ -11505,6 +12016,12 @@ async function boot() {
   loadCaptures().then(renderAfterLoad);
   loadChat().then(renderAfterLoad);
   const pollState = async () => {
+    if (statePollBusy) {
+      scheduleStatePoll(200, { earlierOnly: true });
+      return;
+    }
+    statePollBusy = true;
+    let refreshFailed = false;
     try {
       const focused = document.activeElement;
       const typing = focused && /INPUT|TEXTAREA|SELECT/.test(focused.tagName);
@@ -11516,35 +12033,63 @@ async function boot() {
         await refresh();
       }
     } catch (err) {
+      refreshFailed = true;
       console.error('State refresh failed:', err);
     } finally {
+      statePollBusy = false;
       // Schedule only after the previous refresh settles, even on failure.
       const counts = ui.data?.counts || {};
       const busy = Number(counts.activeRuns || 0) + Number(counts.missionsActive || 0);
-      const delay = ui.offline ? 8000 : document.hidden ? 8000 : busy ? 500 : 2000;
-      setTimeout(pollState, delay);
+      // Run and mirror progress arrive over EventSource. This state poll is a
+      // slower recovery path for counters and other tabs, not the live clock.
+      const delay = refreshFailed ? 2000 : ui.offline ? 8000 : document.hidden ? 12000 : busy ? 5000 : 3000;
+      scheduleStatePoll(delay, { earlierOnly: true });
     }
   };
   pollState();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh({ force: true }).catch(() => {});
+  });
   loadVision();
   // While the stream runs, keep the card's frame and counters current without
   // rebuilding the whole view.
   setInterval(() => { if (ui.vision?.running || ui.visionReview?.enabled) loadVision(); }, 1500);
   setInterval(loadHealth, 60000);
+  setInterval(() => { if (ui.view === 'relay') loadAiRequests().catch(() => {}); }, 4000);
   setInterval(async () => {
-    if (!ui.data?.live?.running) return;
+    if (!ui.data?.live?.running && !ui.data?.overseer?.running) return;
     const card = document.getElementById('live-watch-card');
     if (!card) return;
     const res = await api('/api/live/monitor');
     if (!res.ok || !res.monitor) return;
     ui.data.live = res.monitor;
+    ui.data.overseer = res.overseer || ui.data.overseer || {};
     ui.data.liveSuggestions = (res.monitor.events || [])[0]?.suggestions || [];
+    if (Date.now() - lastInteractionAt < 700) return;
     const fresh = document.getElementById('live-watch-card');
-    if (fresh) fresh.outerHTML = renderLiveWatch();
+    if (fresh) replaceCardIfChanged(fresh, renderLiveWatch());
   }, 1500);
 }
 
 boot();
+
+function updateMirrorStatusBadge() {
+  const badge = document.querySelector('[data-mirror-status]');
+  if (!badge) return;
+  let signal = null;
+  try {
+    signal = JSON.parse(localStorage.getItem('sightline-mirror-session') || 'null');
+  } catch {
+    signal = null;
+  }
+  const at = Number(signal?.at);
+  const live = signal?.live === true && Number.isFinite(at) && at > 0 && Date.now() >= at && Date.now() - at < 10000;
+  badge.textContent = live ? 'live' : 'idle';
+  badge.dataset.mirrorStatus = live ? 'live' : 'idle';
+}
+
+updateMirrorStatusBadge();
+setInterval(updateMirrorStatusBadge, 2000);
 
 SYNC_CHANNEL?.addEventListener('message', (event) => {
   if (!event.data || event.data.tab === TAB_ID || event.data.type !== 'state') return;
@@ -11554,9 +12099,23 @@ SYNC_CHANNEL?.addEventListener('message', (event) => {
 });
 
 window.addEventListener('storage', (event) => {
+  if (event.key === 'sightline-mirror-session' || event.key === 'sightline-mirror-signal') {
+    updateMirrorStatusBadge();
+    return;
+  }
   if (event.key !== 'sightline-state-sync' || !event.newValue) return;
   try {
     const message = JSON.parse(event.newValue);
     if (message.tab !== TAB_ID) refresh({ fromSync: true });
   } catch {}
 });
+
+// Opening or narrowing the panel across the single-column breakpoint changes
+// whether the floating presenter and run tray start as bubbles, so repaint.
+try {
+  window.matchMedia(NARROW_PANEL).addEventListener?.('change', () => {
+    ui.presenterExpanded = false;
+    ui.trayOpen = false;
+    render();
+  });
+} catch {}

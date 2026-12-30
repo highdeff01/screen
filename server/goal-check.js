@@ -27,6 +27,8 @@
  * the caller hands them.
  */
 
+import { runGoalProof } from './goal-proof.js';
+
 /** Requirements read from one goal. A goal longer than this is a paragraph. */
 export const GOAL_CHECK_MAX = 8;
 /** Checks kept per agent: enough to see the trend, small enough for every poll. */
@@ -290,6 +292,9 @@ function summarizeValue(value) {
  *   evidence mean the goal is complete? False for an agent tick, whose result is
  *   one partial pass over a possibly larger queue: only the agent's own
  *   `goalComplete` may settle it there.
+ * @param {object|null} [input.proof] real evidence for a finished run's goal:
+ *   the saved file and its content, or what the window showed. When it decides,
+ *   it replaces the step-count reading.
  */
 export function checkGoal({
   goal = '',
@@ -302,6 +307,7 @@ export function checkGoal({
   evidenceSteps = null,
   commandIsStep = false,
   activity = 'tick',
+  proof = null,
 } = {}) {
   const statedGoal = tidy(goal, 600);
   const requirements = goalRequirements(statedGoal);
@@ -332,9 +338,22 @@ export function checkGoal({
   const steps = Array.isArray(run?.steps) ? run.steps : [];
   const failedSteps = steps.filter((step) => String(step?.status || '') === 'failed');
   const settledRun = run && ['passed', 'failed', 'needs_review', 'cancelled'].includes(String(run.status || ''));
+  const runFailed = failedCommand || failedSteps.length > 0 || String(run?.status || '') === 'failed';
+  // Real evidence settles a finished run: the saved file and its content, or
+  // what the window showed. A file proof can settle any finished run; a window
+  // proof never turns a failed or cancelled run into a finished goal.
+  const proofDecides = Boolean(
+    proof &&
+      run &&
+      settledRun &&
+      proof.ok != null &&
+      (proof.kind === 'file' || (proof.kind === 'window' && !runFailed && String(run?.status || '') !== 'cancelled'))
+  );
 
   let complete = null;
   if (!statedGoal) complete = null;
+  else if (proofDecides && proof.ok === true) complete = true;
+  else if (proofDecides && proof.ok === false) complete = false;
   else if (failedCommand || failedSteps.length || String(run?.status || '') === 'failed') complete = false;
   // The agent's own report is heard before the "nothing to do" reading: an
   // agent that checked its queue and says it is finished is exactly the signal
@@ -363,7 +382,7 @@ export function checkGoal({
   const reportedFinished = complete === true && command?.complete === true;
   // A tick that found nothing to do has nothing outstanding right now: the goal
   // is a standing duty, not a checklist item the empty tick failed to close.
-  const settled = skipped || reportedFinished;
+  const settled = skipped || reportedFinished || (proofDecides && proof.ok === true);
   const remaining = settled
     ? []
     : uncovered.slice(0, GOAL_CHECK_MAX).map((requirement) => ({
@@ -373,6 +392,13 @@ export function checkGoal({
           trigger === 'screen' ? 'is not among the labels on screen' : 'is not in the last result'
         }`,
       }));
+  if (proofDecides && proof.ok === false) {
+    remaining.unshift({
+      requirement: '',
+      text: proof.what || proof.summary || 'the goal is not proved by evidence',
+      why: tidy(proof.detail || proof.summary, 160),
+    });
+  }
   for (const step of settled ? [] : steps) {
     if (remaining.length >= GOAL_CHECK_MAX) break;
     if (!['pending', 'running', 'failed'].includes(String(step?.status || ''))) continue;
@@ -384,6 +410,12 @@ export function checkGoal({
   }
 
   const wentWrong = [];
+  if (proofDecides && proof.ok === false) {
+    wentWrong.push({
+      what: proof.what || 'the goal is not proved by evidence',
+      detail: tidy(proof.detail || proof.summary, 220),
+    });
+  }
   // When the command is the run's step, the step entry below already names the
   // failure and carries its error: the command entry would list it twice.
   if (failedCommand && !commandIsStep) {
@@ -399,7 +431,7 @@ export function checkGoal({
   for (const step of failedSteps.slice(0, 3)) {
     wentWrong.push({ what: `step “${tidy(step.name || step.type, 60)}” failed`, detail: tidy(step.error, 200) });
   }
-  if (String(run?.status || '') === 'needs_review') {
+  if (String(run?.status || '') === 'needs_review' && !(proofDecides && proof.ok === true)) {
     wentWrong.push({
       what: 'the run needs review',
       detail: tidy(run.errorSummary || run.analysis?.summary, 200) || 'the steps passed without proving the goal',
@@ -412,7 +444,10 @@ export function checkGoal({
   // invent work the agent just checked for and did not find.
   if (skipped) {
     tryNext.push(`Nothing to do: ${skipped}; the check runs again on the next action or screen change.`);
+  } else if (proofDecides && proof.ok === true) {
+    tryNext.push('Nothing remains; the goal is proved by the evidence above.');
   } else {
+    if (proofDecides && proof.ok === false && proof.tryNext) tryNext.push(proof.tryNext);
     for (const requirement of uncovered.slice(0, 3)) {
       tryNext.push(`${requirement.hint} (goal: “${tidy(requirement.text, 90)}”)`);
     }
@@ -438,7 +473,9 @@ export function checkGoal({
   const note = !statedGoal
     ? 'No goal is set for this agent, so there is nothing to check yet.'
     : status === 'complete'
-      ? `Goal proved by the last command (${proven}/${checked.length} requirement(s)).`
+      ? proofDecides && proof.ok === true
+        ? `Goal proved by evidence: ${proof.summary}.`
+        : `Goal proved by the last command (${proven}/${checked.length} requirement(s)).`
       : status === 'incomplete'
         ? wentWrong[0]
           ? `Goal not met: ${wentWrong[0].what}.`
@@ -479,6 +516,22 @@ export function checkGoal({
       : null,
     command: command
       ? { name: tidy(command.name || command.label, 60), ok: command.ok !== false, code: command.code ?? null }
+      : null,
+    proof: proof
+      ? {
+          kind: proof.kind,
+          ok: proof.ok,
+          summary: tidy(proof.summary, 240),
+          ...(proof.app ? { app: proof.app } : {}),
+          ...(proof.expected ? { expected: proof.expected } : {}),
+          files: (Array.isArray(proof.files) ? proof.files : []).map((file) => ({
+            path: file.path,
+            exists: file.exists,
+            bytes: file.bytes,
+            contains: file.contains,
+          })),
+          observations: (Array.isArray(proof.observations) ? proof.observations : []).slice(0, 3),
+        }
       : null,
     note,
   };
@@ -618,18 +671,24 @@ export function checkRunStep(run, step, { goal = '', at = null, liveGoal = null 
 }
 
 /** The verdict's own check: the run is settled, so it can say yes or no. */
-export function checkRunGoal(run, { goal = '', at = null, liveGoal = null } = {}) {
+export function checkRunGoal(run, { goal = '', at = null, liveGoal = null, homeDir = null, root = null } = {}) {
   if (!run) return null;
-  return runGoalCheck(run, { goal, at, liveGoal });
+  return runGoalCheck(run, { goal, at, liveGoal, homeDir, root });
 }
 
-function runGoalCheck(run, { goal = '', at = null, command = null, evidenceSteps = null, step = null, commandIsStep = false, liveGoal = null } = {}) {
+function runGoalCheck(run, { goal = '', at = null, command = null, evidenceSteps = null, step = null, commandIsStep = false, liveGoal = null, homeDir = null, root = null } = {}) {
   // The goal is frozen at run start (run.goalSnapshot), so a replan or repair
   // that rewrites workflow.description mid-run cannot make these checks
   // incomparable. Fall back to the run's own goal, then its name.
   const frozen = tidy(goal, 600) || tidy(run?.goalSnapshot, 600) || tidy(run?.goal, 600) || tidy(run?.workflowName, 600);
   const live = liveGoal != null ? tidy(liveGoal, 600) : frozen;
   const goalDiverged = Boolean(frozen && live && frozen !== live);
+  // Only the verdict check reads real evidence: a step check runs while the
+  // file or window may still be on its way.
+  const proof =
+    run && !command && !step
+      ? runGoalProof({ run, goal: frozen, homeDir, root })
+      : null;
   const record = recordGoalCheck(
     run,
     checkGoal({
@@ -642,6 +701,7 @@ function runGoalCheck(run, { goal = '', at = null, command = null, evidenceSteps
       at,
       allowInference: false,
       activity: 'step',
+      proof,
     })
   );
   if (record) {

@@ -183,7 +183,6 @@ export function writeFrame(socket, frame, timeoutMs, onTimeout) {
       }
       reject(new Error(`the runspace host did not accept its script in ${timeoutMs} ms`));
     }, timeoutMs);
-    timer.unref?.();
     const done = (err) => {
       if (settled) return;
       settled = true;

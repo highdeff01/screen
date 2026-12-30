@@ -88,6 +88,29 @@ export function normalizeScenes(scenes = []) {
       title: clean(scene?.title, 90),
       lines: (Array.isArray(scene?.lines) ? scene.lines : [scene?.text]).map((line) => clean(line, 220)).filter(Boolean).slice(0, 4),
       image: clean(scene?.image, 800),
+      // A panel is a drawn composition of the scene instead of a bare picture:
+      // 'flow' is the steps joined by arrows, 'cards' is who wants what.
+      panel: ['flow', 'cards'].includes(scene?.panel) ? scene.panel : '',
+      steps: (Array.isArray(scene?.steps) ? scene.steps : [])
+        .slice(0, 5)
+        .map((step) => ({
+          label: clean(step?.label, 60),
+          detail: clean(step?.detail, 140),
+          image: clean(step?.image, 800),
+        }))
+        .filter((step) => step.label || step.detail || step.image),
+      characters: (Array.isArray(scene?.characters) ? scene.characters : [])
+        .slice(0, 3)
+        .map((person) => ({
+          name: clean(person?.name, 40),
+          role: clean(person?.role, 40),
+          intention: clean(person?.intention, 160),
+          tone: ['warm', 'cool', 'green', 'amber'].includes(person?.tone) ? person.tone : 'cool',
+        }))
+        .filter((person) => person.name || person.intention),
+      // The spoken line, shown as a caption. It is the caller's text, never
+      // written here: a scene without narration simply has no caption.
+      narration: clean(scene?.narration, 400),
       seconds: Math.max(1, Math.min(12, Number(scene?.seconds) || 3.4)),
       motion: ['push', 'pan', 'rise', 'still'].includes(scene?.motion) ? scene.motion : ['push', 'pan', 'rise'][index % 3],
     }))
@@ -115,15 +138,24 @@ const context = stage.getContext('2d');
 const pictureCache = new Map();
 function loadPicture(url) {
   if (!url) return Promise.resolve(null);
+  // A data URL is already here: there is nothing to fetch and no origin to
+  // wait on, so it becomes an image at once.
   if (pictureCache.has(url)) return pictureCache.get(url);
   const pending = new Promise((resolve) => {
     const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => resolve(null);
+    image.onload = () => { pending.loaded = image; resolve(image); };
+    image.onerror = () => { console.warn('picture could not be read: ' + String(url).slice(0, 60)); resolve(null); };
     image.src = url;
   });
   pictureCache.set(url, pending);
   return pending;
+}
+// A frame cannot wait mid-draw, so a picture that is already in memory is used
+// directly; one that is not is started here and drawn next frame.
+function loadPictureSync(url) {
+  const found = pictureCache.get(url);
+  if (!found) { loadPicture(url); return null; }
+  return found.loaded || null;
 }
 function wrap(text, maxWidth, font) {
   context.font = font;
@@ -139,29 +171,221 @@ function wrap(text, maxWidth, font) {
   return lines;
 }
 function ease(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
+const TONES = {
+  warm: ['#ffb27a', 'rgba(255,178,122,0.16)'],
+  cool: ['#7fb6ff', 'rgba(127,182,255,0.16)'],
+  green: ['#7ee0a8', 'rgba(126,224,168,0.16)'],
+  amber: ['#ffd479', 'rgba(255,212,121,0.16)'],
+};
+
+// A character: a round head, shoulders, and the intention as a speech bubble.
+// Nothing here is a portrait — it is a shape that says who this is and what
+// they want, which is all a small film needs to follow a flow.
+function drawFigure(x, y, size, person) {
+  const [ink, wash] = TONES[person.tone] || TONES.cool;
+  context.save();
+  context.globalAlpha = 0.18;
+  context.fillStyle = wash;
+  context.beginPath();
+  context.arc(x + size * 0.5, y + size * 0.5, size * 0.95, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
+  context.fillStyle = ink;
+  context.beginPath();
+  context.arc(x + size * 0.5, y + size * 0.34, size * 0.24, 0, Math.PI * 2);
+  context.fill();
+  context.beginPath();
+  context.moveTo(x + size * 0.12, y + size);
+  context.quadraticCurveTo(x + size * 0.5, y + size * 0.44, x + size * 0.88, y + size);
+  context.closePath();
+  context.fill();
+  return ink;
+}
+
+function drawArrow(fromX, fromY, toX, toY, color) {
+  const head = 12;
+  context.save();
+  context.strokeStyle = color;
+  context.fillStyle = color;
+  context.lineWidth = 2.5;
+  context.beginPath();
+  context.moveTo(fromX, fromY);
+  context.lineTo(toX - head, toY);
+  context.stroke();
+  context.beginPath();
+  context.moveTo(toX, toY);
+  context.lineTo(toX - head, toY - head * 0.6);
+  context.lineTo(toX - head, toY + head * 0.6);
+  context.closePath();
+  context.fill();
+  context.restore();
+}
+
+// Who is in the scene and what each of them wants: a figure with a bubble.
+function drawCharacters(x, y, width, characters, maxSize) {
+  const slot = width / Math.max(1, characters.length);
+  // A single figure fills its slot; several share it. Otherwise one character
+  // looks lost in the middle of the frame.
+  const share = characters.length === 1 ? 0.42 : 0.34;
+  const size = Math.min(slot * share, (maxSize || width * 0.12) * (characters.length === 1 ? 1.0 : 1));
+  // The bubble sits above the figure, so the whole card is shifted down by the
+  // room it needs: otherwise a single big figure pushes its own words off frame.
+  // A single figure's bubble is wide and can run to three lines, so it needs
+  // more room above the head than a shared card does.
+  y = y + size * 0.62;
+  characters.forEach((person, index) => {
+    const left = x + slot * index + (slot - size) / 2;
+    const ink = drawFigure(left, y, size, person);
+    context.textAlign = 'center';
+    context.font = '600 ' + Math.round(size * 0.26) + 'px "Segoe UI", system-ui, sans-serif';
+    context.fillStyle = '#e8eef7';
+    context.fillText(person.name || '', left + size * 0.5, y + size + size * 0.32);
+    context.font = Math.round(size * 0.19) + 'px ui-monospace, Consolas, monospace';
+    context.fillStyle = '#8296ad';
+    context.fillText((person.role || '').toUpperCase(), left + size * 0.5, y + size + size * 0.54);
+    context.textAlign = 'left';
+    if (!person.intention) return;
+    // The bubble is measured to its words: a tall empty plate reads as a bug.
+    const bubbleX = x + slot * index + slot * 0.16;
+    const bubbleW = slot * 0.78;
+    const bubbleFont = 'italic ' + Math.round(size * 0.19) + 'px "Segoe UI", system-ui, sans-serif';
+    const wrapped = wrap('"' + person.intention + '"', bubbleW - 24, bubbleFont).slice(0, 3);
+    const lineHeight = Math.round(size * 0.21);
+    const bubbleH = wrapped.length * lineHeight + Math.round(size * 0.16);
+    const bubbleY = y - bubbleH - size * 0.14;
+    context.save();
+    context.fillStyle = 'rgba(10,14,21,0.92)';
+    context.strokeStyle = ink;
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.roundRect ? context.roundRect(bubbleX, bubbleY, bubbleW, bubbleH, 10) : context.rect(bubbleX, bubbleY, bubbleW, bubbleH);
+    context.fill();
+    context.stroke();
+    // A small tail, so the words read as this figure's own.
+    context.beginPath();
+    context.moveTo(bubbleX + bubbleW / 2 - 7, bubbleY + bubbleH);
+    context.lineTo(bubbleX + bubbleW / 2, bubbleY + bubbleH + 8);
+    context.lineTo(bubbleX + bubbleW / 2 + 7, bubbleY + bubbleH);
+    context.closePath();
+    context.fill();
+    context.fillStyle = '#dfe8f4';
+    context.font = bubbleFont;
+    let line = bubbleY + lineHeight;
+    for (const text of wrapped) {
+      context.fillText(text, bubbleX + 12, line);
+      line += lineHeight;
+    }
+    context.restore();
+  });
+}
+
+// The example flow as it was read off the screen: each step a plate, joined
+// left to right by arrows, with the frame it was read from above its label.
+function drawFlow(x, y, width, height, steps, accent) {
+  const gap = width * 0.028;
+  const boxW = (width - gap * (steps.length - 1)) / Math.max(1, steps.length);
+  const boxH = Math.min(height, boxW * 0.86);
+  steps.forEach((step, index) => {
+    const left = x + index * (boxW + gap);
+    context.save();
+    context.fillStyle = 'rgba(13,18,27,0.92)';
+    context.strokeStyle = 'rgba(120,160,220,0.42)';
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.roundRect ? context.roundRect(left, y, boxW, boxH, 12) : context.rect(left, y, boxW, boxH);
+    context.fill();
+    context.stroke();
+    context.fillStyle = accent;
+    context.beginPath();
+    context.arc(left + 18, y + 18, 10, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = '#08111c';
+    context.font = '600 12px ui-monospace, Consolas, monospace';
+    context.fillText(String(index + 1), left + 15, y + 22);
+    const shotTop = y + 36;
+    const shotH = boxH * 0.5;
+    const shot = step.image ? loadPictureSync(step.image) : null;
+    if (shot) {
+      const scale = Math.min((boxW - 24) / shot.width, shotH / shot.height);
+      context.drawImage(shot, left + (boxW - shot.width * scale) / 2, shotTop, shot.width * scale, shot.height * scale);
+    } else {
+      context.strokeStyle = 'rgba(120,160,220,0.2)';
+      context.setLineDash([4, 4]);
+      context.strokeRect(left + 12, shotTop, boxW - 24, shotH);
+      context.setLineDash([]);
+    }
+    context.fillStyle = '#e8eef7';
+    context.font = '600 ' + Math.round(boxW * 0.075) + 'px \"Segoe UI\", system-ui, sans-serif';
+    let line = shotTop + shotH + Math.round(boxW * 0.11);
+    for (const wrapped of wrap(step.label || '', boxW - 24, context.font).slice(0, 2)) {
+      context.fillText(wrapped, left + 12, line);
+      line += Math.round(boxW * 0.085);
+    }
+    context.fillStyle = '#9fb0c6';
+    context.font = Math.round(boxW * 0.058) + 'px \"Segoe UI\", system-ui, sans-serif';
+    for (const wrapped of wrap(step.detail || '', boxW - 24, context.font).slice(0, 2)) {
+      context.fillText(wrapped, left + 12, line);
+      line += Math.round(boxW * 0.07);
+    }
+    context.restore();
+    if (index < steps.length - 1) {
+      drawArrow(left + boxW + 4, y + boxH / 2, left + boxW + gap - 4, y + boxH / 2, accent || '#5b9dff');
+    }
+  });
+  return boxH;
+}
+
 
 // A scene at a moment: title and lines rise in, the picture drifts.
 window.renderFrame = async function (job) {
-  const { width, height, scene, t, total, accent, brand } = job;
+  const { width, height, scene, t, total, accent, brand, captions } = job;
   if (stage.width !== width || stage.height !== height) { stage.width = width; stage.height = height; }
   const progress = Math.min(1, Math.max(0, t));
   const appear = ease(Math.min(1, progress / 0.22));
   const drift = (progress - 0.5) * 2;
 
-  context.fillStyle = '#0b0f16';
+  context.fillStyle = '#080b11';
   context.fillRect(0, 0, width, height);
-  const glow = context.createRadialGradient(width * 0.18, -height * 0.1, 0, width * 0.18, -height * 0.1, width * 1.1);
-  glow.addColorStop(0, 'rgba(43,74,124,0.55)');
+  const glow = context.createRadialGradient(width * 0.18, -height * 0.1, 0, width * 0.18, -height * 0.1, width * 1.15);
+  glow.addColorStop(0, 'rgba(52,92,158,0.6)');
   glow.addColorStop(1, 'rgba(11,15,22,0)');
   context.fillStyle = glow;
   context.fillRect(0, 0, width, height);
   context.fillStyle = accent || '#5b9dff';
   context.fillRect(0, 0, Math.max(4, width * 0.005), height);
 
+  // A flow draws its own pictures inside the plates, and a frame cannot wait
+  // mid-draw: they are loaded here, before anything is painted.
+  if (scene.panel === 'flow') {
+    for (const step of scene.steps || []) if (step.image) await loadPicture(step.image);
+  }
+
   const pad = Math.round(width * 0.065);
   const picture = scene.image ? await loadPicture(scene.image) : null;
+  // Panels: the scene drawn as who wants what, or as the flow it was read from.
+  // They replace the bare picture, and take the space the picture would have.
+  if (scene.panel === 'cards' && scene.characters?.length) {
+    // The figures fill the panel: a character card is the point of the scene,
+    // not a decoration above the title.
+    // Measured from the top of the frame: the bubble and the figure together
+    // must end well above the title that follows them.
+    const top = Math.round(height * 0.10);
+    context.save();
+    context.globalAlpha = appear;
+    drawCharacters(pad, top, width - pad * 2, scene.characters, height * 0.30);
+    context.restore();
+    textTop = Math.round(height * 0.74);
+  } else if (scene.panel === 'flow' && scene.steps?.length) {
+    const top = Math.round(height * 0.17);
+    context.save();
+    context.globalAlpha = appear;
+    drawFlow(pad, top, width - pad * 2, Math.round(height * 0.42), scene.steps, accent || '#5b9dff');
+    context.restore();
+    textTop = Math.round(height * 0.63);
+  }
+
   let textTop = Math.round(height * 0.18);
-  if (picture) {
+  if (picture && !scene.panel) {
     const room = { w: width - pad * 2, h: Math.round(height * 0.46) };
     const scale = Math.min(room.w / picture.width, room.h / picture.height);
     const pw = picture.width * scale;
@@ -207,6 +431,31 @@ window.renderFrame = async function (job) {
     }
     y += Math.round(width * 0.008);
   }
+
+  // The narration, when the film has one: a caption under the scene's own
+  // words, on a plate so it stays readable over a picture.
+  if (captions && scene.narration) {
+    const capFont = 'italic ' + Math.round(width * 0.021) + 'px "Segoe UI", system-ui, sans-serif';
+    const wrapped = wrap(scene.narration, width - pad * 2 - 40, capFont).slice(0, 3);
+    const lineHeight = Math.round(width * 0.030);
+    // Room for a descender under the last line: without it the plate clips it.
+    const boxH = wrapped.length * lineHeight + Math.round(width * 0.016) + Math.round(lineHeight * 0.5);
+    const boxY = height - Math.round(height * 0.135) - boxH;
+    context.save();
+    context.globalAlpha = appear;
+    context.fillStyle = 'rgba(6,9,15,0.74)';
+    context.fillRect(pad, boxY, width - pad * 2, boxH);
+    context.fillStyle = accent || '#5b9dff';
+    context.fillRect(pad, boxY, 3, boxH);
+    context.fillStyle = '#dfe8f4';
+    context.font = capFont;
+    let capY = boxY + lineHeight + Math.round(width * 0.004);
+    for (const line of wrapped) {
+      context.fillText(line, pad + 20, capY);
+      capY += lineHeight;
+    }
+    context.restore();
+  }
   context.restore();
 
   // The film's own furniture: brand, scene count, a bar that fills with time.
@@ -229,7 +478,7 @@ window.filmReady = true;
  * piping the frames into ffmpeg. The caller supplies the browser launcher, so
  * this file does not depend on which one is installed.
  */
-export async function renderFilm({ scenes = [], size = 'landscape', fps = 24, title = '', accent = '', brand = 'Sightline', launch, onProgress } = {}) {
+export async function renderFilm({ scenes = [], size = 'landscape', fps = 24, title = '', accent = '', brand = 'Sightline', captions = false, launch, onProgress } = {}) {
   const check = await findFfmpeg();
   if (!check.ok) {
     return {
@@ -292,6 +541,7 @@ export async function renderFilm({ scenes = [], size = 'landscape', fps = 24, ti
           total: list.length,
           accent,
           brand,
+          captions,
         });
         if (!png) throw new Error(`Frame ${written + 1} of ${totalFrames} was not drawn.`);
         if (!ffmpeg.stdin.write(png)) await new Promise((resolve) => ffmpeg.stdin.once('drain', resolve));
@@ -331,7 +581,8 @@ export async function renderFilm({ scenes = [], size = 'landscape', fps = 24, ti
 /** A film by name, if it is one this console wrote. */
 export function filmFile(name) {
   const safe = path.basename(String(name || ''));
-  if (!/^[a-z0-9-]+\.mp4$/i.test(safe)) return null;
+  // A film is an MP4; a slideshow written beside it is an HTML file.
+  if (!/^[a-z0-9-]+\.(mp4|html)$/i.test(safe)) return null;
   const full = path.join(FILMS, safe);
   if (!fs.existsSync(full)) return null;
   return { file: full, name: safe };
@@ -341,10 +592,16 @@ export function listFilms() {
   try {
     return fs
       .readdirSync(FILMS)
-      .filter((name) => name.endsWith('.mp4'))
+      .filter((name) => name.endsWith('.mp4') || name.endsWith('.html'))
       .map((name) => {
         const stat = fs.statSync(path.join(FILMS, name));
-        return { name, url: `/api/workbench/films/${encodeURIComponent(name)}`, bytes: stat.size, at: stat.mtimeMs };
+        return {
+          name,
+          url: `/api/workbench/films/${encodeURIComponent(name)}`,
+          kind: name.endsWith('.html') ? 'slideshow' : 'film',
+          bytes: stat.size,
+          at: stat.mtimeMs,
+        };
       })
       .sort((a, b) => b.at - a.at)
       .slice(0, 20);

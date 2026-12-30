@@ -33,7 +33,9 @@ export function gatewaySettings(settings = db().settings) {
   return {
     enabled: Boolean(s.gatewayEnabled),
     port: Number.isFinite(port) && port > 0 && port < 65536 ? port : 0,
-    keyEnv: String(s.gatewayKeyEnv || '').trim(),
+    // Prefer the gateway-specific override, then the cloud endpoint key used
+    // for direct calls, so enabling the gateway keeps the same credential.
+    keyEnv: String(s.gatewayKeyEnv || s.apiKeyEnv || '').trim(),
     apiStyle: s.apiStyle === 'openai' ? 'openai' : 'ollama',
     baseUrl: String(s.baseUrl || '').trim().replace(/\/+$/, ''),
     models: [...new Set([s.model, s.replanModel].map((m) => String(m || '').trim()).filter(Boolean))],

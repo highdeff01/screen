@@ -60,6 +60,55 @@ test('run summaries retain why requested live control fell back', () => {
   assert.equal(engine.summary(run).liveFallback, 'No X11 display.');
 });
 
+test('a failed required clipboard read cannot be repaired around or reach later saves', async () => {
+  const d = resetDb();
+  let saveAttempts = 0;
+  const workflow = {
+    id: 'wf_engine_required_clipboard',
+    name: 'Required clipboard read',
+    description: 'Save only a verified fresh clipboard value.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'continue', maxRetries: 0 },
+    steps: [
+      {
+        id: 'stp_required_read',
+        type: 'clipboard',
+        name: 'Read verified clipboard value',
+        params: { action: 'read', outputVar: 'freshValue', minChars: 20, expectText: 'Fresh reply:', foreground: 'Kiro', stopRunOnFailure: true },
+      },
+      {
+        id: 'stp_save_value',
+        type: 'writeTextFile',
+        name: 'Save verified clipboard value',
+        params: { path: 'diamond.txt', textVar: 'freshValue', location: 'desktop' },
+      },
+    ],
+  };
+  d.workflows = [workflow];
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    repair: true,
+    aiReplan: false,
+    probe: {
+      executeStep: async (step) => {
+        if (step.type === 'clipboard') throw new Error('Clipboard did not contain a fresh reply.');
+        if (step.type === 'writeTextFile') saveAttempts += 1;
+        return { output: 'done', evidence: [] };
+      },
+      captureScreenSignature: async () => ({ at: new Date().toISOString(), cells: [] }),
+      readFocusedElement: async () => ({ found: false }),
+      findUiElement: async () => ({ found: false }),
+      inspectWindowState: async ({ title } = {}) => ({ state: 'foreground', foreground: { title: title || '' } }),
+    },
+  });
+  const finished = await settle(run.id);
+  assert.notEqual(finished.status, 'passed');
+  assert.equal(finished.steps[0].status, 'failed');
+  assert.equal(finished.steps[0].repairStartedAt, undefined, 'automatic repair cannot replace a required read');
+  assert.equal(finished.steps[1].status, 'skipped');
+  assert.equal(saveAttempts, 0);
+});
+
 test('an unguarded type step with no window named is skipped, never typed anywhere', async () => {
   const d = resetDb();
   const workflow = {
@@ -169,6 +218,38 @@ test('a no-op click that changed nothing and has no confirmation still fails', a
   assert.equal(step.status, 'failed');
   assert.match(step.error || '', /nothing on screen changed and no check confirmed it/);
   assert.equal(finished.effectFailures, 1);
+});
+
+test('Enter waits briefly for an asynchronous screen response before calling it a no-op', async () => {
+  const d = resetDb();
+  const workflow = {
+    id: 'wf_engine_screen_enter_settle',
+    name: 'Engine screen submit',
+    description: 'Submit a prompt and observe its response.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'stop', maxRetries: 0 },
+    steps: [{ id: 'stp_submit', type: 'key', name: 'Send the prompt', params: { keys: '{ENTER}', foreground: 'probe app' }, timeoutMs: 8000 }],
+  };
+  d.workflows = [workflow];
+  let reads = 0;
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    probe: {
+      ...probe({ focused: { found: true, name: 'Prompt', window: 'probe app' }, output: 'keys sent' }),
+      captureScreenSignature: async () => {
+        reads += 1;
+        const screen = frame();
+        screen.cells = Array.from({ length: 32 * 18 }, () => (reads >= 4 ? '909090' : '808080'));
+        return screen;
+      },
+    },
+  });
+  const finished = await settle(run.id);
+  const step = finished.steps[0];
+  assert.equal(finished.status, 'passed');
+  assert.equal(step.status, 'passed');
+  assert.ok(reads >= 4, 'the engine sampled again while the UI had time to paint');
+  assert.equal(step.verification?.kind, 'window');
 });
 
 const SCREEN_BOUNDS = { x: 0, y: 0, width: 1920, height: 1080 };

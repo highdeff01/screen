@@ -1,3 +1,4 @@
+.sr-only { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; white-space: nowrap !important; border: 0 !important; }
 .settings-subhead { margin: 4px 0 2px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .linklike { border: 0; background: none; color: var(--accent); padding: 0; font: inherit; cursor: pointer; text-decoration: underline; }
 
@@ -40,6 +41,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
   margin: 0;
@@ -79,6 +81,8 @@ a:hover { text-decoration: underline; }
 .brand-text small { color: var(--dim); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
 .topbar-mid { display: flex; align-items: center; gap: 10px; flex: 1; }
 .topbar-actions { display: flex; gap: 8px; }
+.run-status-pill { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-color: rgba(167, 139, 250, .42); color: #ddd3ff; }
+.run-status-pill::before { content: ''; width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--run); box-shadow: 0 0 9px rgba(167, 139, 250, .65); }
 
 .mode-pill, .ai-status, .platform-tag {
   display: inline-flex; align-items: center; gap: 7px;
@@ -103,9 +107,9 @@ a:hover { text-decoration: underline; }
   display: flex; flex-direction: column; gap: 22px;
   padding: 20px 14px; border-right: 1px solid var(--line);
   background: rgba(11, 15, 20, 0.6);
-  position: sticky; top: 60px; height: calc(100vh - 60px);
+  position: sticky; top: 60px; height: calc(100vh - 60px); overflow-y: auto; overflow-x: hidden;
 }
-.rail-group { display: flex; flex-direction: column; gap: 3px; }
+.rail-group { display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; }
 .rail-label { color: var(--dim); font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; padding: 4px 10px 6px; }
 .nav-item {
   display: flex; align-items: center; gap: 10px;
@@ -739,7 +743,7 @@ details.code-wrap summary { cursor: pointer; font-size: 11px; color: var(--dim);
 }
 @media (max-width: 1000px) {
   .shell { grid-template-columns: 1fr; }
-  .rail { position: static; height: auto; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 10px; }
+  .rail { position: static; height: auto; flex-direction: row; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--line); padding: 10px; }
   .rail-group { flex-direction: row; }
   .rail-label, .rail-foot { display: none; }
   .nav-item span:not(.nav-glyph) { display: none; }
@@ -780,6 +784,9 @@ details.code-wrap summary { cursor: pointer; font-size: 11px; color: var(--dim);
 
 /* Run status notification: control and progress without leaving the page. */
 .tray-root { position: fixed; left: 18px; bottom: 18px; z-index: 40; }
+/* The fixed rail occupies the same corner on wide layouts. Keep the run tray
+   in the content column so its controls cannot cover the app navigation. */
+@media (min-width: 1001px) { .tray-root { left: 250px; } }
 .tray {
   width: min(370px, calc(100vw - 36px)); display: flex; flex-direction: column; gap: 8px;
   padding: 11px 12px; border-radius: 13px; background: linear-gradient(180deg, rgba(17,22,30,.98), rgba(12,16,23,.98));
@@ -805,10 +812,20 @@ details.code-wrap summary { cursor: pointer; font-size: 11px; color: var(--dim);
 }
 .tray-bubble small { color: var(--muted); }
 .sim-card { border: 1px solid var(--line-soft); }
+/* Keep the fixed run tray and presenter side by side where both are open. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .tray { width: min(340px, calc(50vw - 30px)); }
+  .presenter-dock { width: min(370px, calc(50vw - 30px)); }
+}
 @media (max-width: 760px) {
   .tray-root, .tray-bubble { left: 8px; bottom: 8px; }
   .tray { width: calc(100vw - 16px); }
   .tray-title strong { max-width: 160px; }
+  /* Both closed panels sit side by side along the bottom edge: keep each one
+     to its half so they never cover the steps or each other. */
+  .presenter-bubble, .tray-bubble { max-width: calc(50vw - 16px); white-space: nowrap; overflow: hidden; }
+  .presenter-bubble strong, .tray-bubble strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .presenter-bubble small, .tray-bubble small { flex: none; }
 }
 
 /* Screen & operate: the live screen and the operator, as two boxes in the main

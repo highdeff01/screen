@@ -52,7 +52,7 @@ const QUOTES = /["'`]/;
 const FOLDER = /[\\/]/;
 
 function basenameOf(exe) {
-  return path.basename(String(exe || '')).toLowerCase();
+  return String(exe || '').split(/[\\/]/).pop().toLowerCase();
 }
 
 /**
@@ -99,7 +99,7 @@ export function validateSetupCommand(input = {}) {
   if (!exe) throw new Error('A setup command needs an executable.');
   if (exe.length > MAX_EXE_CHARS) throw new Error('That executable path is too long.');
   if (QUOTES.test(exe)) throw new Error('Write the executable without quotes; arguments are passed literally.');
-  if (FOLDER.test(exe) && !path.isAbsolute(exe)) {
+  if (FOLDER.test(exe) && !path.isAbsolute(exe) && !path.win32.isAbsolute(exe)) {
     throw new Error('A path with a folder must be absolute, so the command cannot change with the working directory.');
   }
 
@@ -222,6 +222,10 @@ function writeLog({ entry, started, ms, code, timedOut, stdout, stderr }) {
  */
 export function runSetupCommand(entry = {}, { timeoutMs } = {}) {
   const started = Date.now();
+  const refusal = commandRefusal(entry);
+  if (refusal) {
+    return { ok: false, code: null, refused: refusal, stdout: '', stderr: '', ms: 0, logRel: '' };
+  }
   if (!WINDOWS) {
     return {
       ok: false,
@@ -232,10 +236,6 @@ export function runSetupCommand(entry = {}, { timeoutMs } = {}) {
       ms: 0,
       logRel: '',
     };
-  }
-  const refusal = commandRefusal(entry);
-  if (refusal) {
-    return { ok: false, code: null, refused: refusal, stdout: '', stderr: '', ms: 0, logRel: '' };
   }
   const requested = Number(timeoutMs);
   const timeout = Number.isFinite(requested)

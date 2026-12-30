@@ -632,7 +632,7 @@ const FIXES = [
     title: 'Which Node is on PATH',
     problem: 'node missing or wrong version',
     readOnly: true,
-    commands: ['node --version', 'where node'],
+    commands: ['node --version', process.platform === 'win32' ? 'where.exe node' : 'which node'],
     why: 'Names the exact interpreter a project will run on.',
   },
   {

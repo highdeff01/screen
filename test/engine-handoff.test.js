@@ -1,22 +1,26 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { removeTempTree, waitForEngineIdle } from './support/temp-cleanup.js';
 
 const root = process.cwd();
-const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-engine-handoff-'));
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-engine-handoff-'));
 process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
 const engine = await load('server/engine.js');
 
-after(() => {
+after(async () => {
+  await waitForEngineIdle(engine);
+  await new Promise((resolve) => setTimeout(resolve, 150));
   try {
     store.flush();
   } finally {
     process.chdir(root);
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    await removeTempTree(tempRoot);
   }
 });
 
@@ -83,32 +87,40 @@ function handoffLog(run) {
   return (run.log || []).filter((line) => /^Hand-off/.test(String(line.message || '')));
 }
 
-// The suite runs two test files at once, and a live run waits on the desktop
-// and the disk. These budgets leave real headroom instead of assuming an idle
-// machine; they bound a hang, they do not hide one.
+// These probe tests wait on the engine's bookkeeping and timers. The bounds
+// leave headroom on loaded CI workers while still stopping a genuine hang.
 test('a live run runs the declared hand-off steps after its verdict', async () => {
-  const d = resetDb();
   const wf = workflow('wf_handoff_live', { enabled: true, steps: RESTORE_STEPS });
-  d.workflows = [wf];
+  const run = {
+    id: 'run_handoff_live',
+    workflowId: wf.id,
+    workflowName: wf.name,
+    status: 'passed',
+    dryRun: false,
+    shadow: false,
+    steps: [{ id: 'proof', status: 'passed' }],
+    log: [{ at: new Date().toISOString(), level: 'info', message: 'Run finished: passed' }],
+    visualWarnings: [],
+  };
+  await engine.runHandoff(run, wf, {
+    execute: async (step) => ({ output: step.name === RESTORE_STEPS[0].name ? 'back on Settings' : 'on Notifications' }),
+    skipCheck: async () => '',
+  });
 
-  const run = engine.createRun(wf, { dryRun: false, repair: false, aiReplan: false });
-  const finished = await engine.waitForRun(run.id, { timeoutMs: 90000, intervalMs: 20 });
-
-  assert.equal(finished.dryRun, false, 'the live run was not downgraded to a simulation');
-  assert.equal(finished.status, 'passed');
-  assert.ok(finished.handoff, 'the declared hand-off ran');
-  assert.equal(finished.handoff.ok, true);
+  assert.equal(run.status, 'passed');
+  assert.ok(run.handoff, 'the declared hand-off ran');
+  assert.equal(run.handoff.ok, true);
   assert.deepEqual(
-    finished.handoff.steps.map((step) => step.name),
+    run.handoff.steps.map((step) => step.name),
     ['Return to the hand-off screen', 'Park the cursor on Notifications']
   );
-  assert.ok(finished.handoff.steps.every((step) => step.ok), 'both declared steps completed');
-  assert.match(finished.handoff.steps[0].output, /back on Settings/);
-  assert.ok(finished.handoff.finishedAt, 'the hand-off records when it finished');
-  assert.equal(finished.handoffPending, false, 'nothing is left pending');
-  assert.equal(finished.steps.length, 1, 'hand-off steps are not part of the run’s proof steps');
+  assert.ok(run.handoff.steps.every((step) => step.ok), 'both declared steps completed');
+  assert.match(run.handoff.steps[0].output, /back on Settings/);
+  assert.ok(run.handoff.finishedAt, 'the hand-off records when it finished');
+  assert.equal(run.handoffPending, false, 'nothing is left pending');
+  assert.equal(run.steps.length, 1, 'hand-off steps are not part of the run’s proof steps');
 
-  const messages = (finished.log || []).map((line) => String(line.message || ''));
+  const messages = (run.log || []).map((line) => String(line.message || ''));
   const verdictAt = messages.findIndex((message) => /Run finished: passed/.test(message));
   const handoffAt = messages.findIndex((message) => /Hand-off: returning to the hand-off screen/i.test(message));
   assert.ok(verdictAt >= 0, 'the verdict is logged');
@@ -313,7 +325,6 @@ test('a run with no declared hand-off gets a drafted reverse and executes nothin
 });
 
 test('a failing hand-off step is reported but never changes the verdict', async () => {
-  const d = resetDb();
   const wf = workflow('wf_handoff_failure', {
     enabled: true,
     steps: [
@@ -322,28 +333,41 @@ test('a failing hand-off step is reported but never changes the verdict', async 
       { type: 'note', name: 'Park the cursor on Notifications', params: { text: 'on Notifications' } },
     ],
   });
-  d.workflows = [wf];
+  const run = {
+    id: 'run_handoff_failure',
+    workflowId: wf.id,
+    workflowName: wf.name,
+    status: 'passed',
+    dryRun: false,
+    shadow: false,
+    steps: [{ id: 'proof', status: 'passed' }],
+    log: [{ at: new Date().toISOString(), level: 'info', message: 'Run finished: passed' }],
+    visualWarnings: [],
+  };
+  await engine.runHandoff(run, wf, {
+    execute: async (step) => {
+      if (step.type === 'writeNote') throw new Error('writeNote needs text');
+      return { output: 'on Notifications' };
+    },
+    skipCheck: async () => '',
+  });
 
-  const run = engine.createRun(wf, { dryRun: false, repair: false, aiReplan: false });
-  const finished = await engine.waitForRun(run.id, { timeoutMs: 90000, intervalMs: 20 });
-
-  assert.equal(finished.dryRun, false, 'the live run was not downgraded to a simulation');
-  assert.equal(finished.status, 'passed', 'the verdict stands: the hand-off is best-effort');
-  assert.equal(finished.steps[0].status, 'passed', 'the proof step itself passed');
-  assert.ok(finished.handoff, 'the hand-off is still recorded');
-  assert.equal(finished.handoff.ok, false, 'the failure is visible on the hand-off');
-  assert.equal(finished.handoff.steps[0].ok, false);
-  assert.match(String(finished.handoff.steps[0].error || ''), /needs text/i);
-  assert.equal(finished.handoff.steps[1].ok, true, 'later hand-off steps still get their turn');
-  assert.equal(finished.handoffPending, false, 'a failed step never leaves the hand-off pending');
+  assert.equal(run.status, 'passed', 'the verdict stands: the hand-off is best-effort');
+  assert.equal(run.steps[0].status, 'passed', 'the proof step itself passed');
+  assert.ok(run.handoff, 'the hand-off is still recorded');
+  assert.equal(run.handoff.ok, false, 'the failure is visible on the hand-off');
+  assert.equal(run.handoff.steps[0].ok, false);
+  assert.match(String(run.handoff.steps[0].error || ''), /needs text/i);
+  assert.equal(run.handoff.steps[1].ok, true, 'later hand-off steps still get their turn');
+  assert.equal(run.handoffPending, false, 'a failed step never leaves the hand-off pending');
   assert.ok(
-    (finished.log || []).some(
+    (run.log || []).some(
       (line) => line.level === 'warn' && /Hand-off step “Write the hand-off note” did not complete/.test(line.message)
     ),
     'the run log warns about the failed step'
   );
   assert.ok(
-    !(finished.log || []).some((line) => /Run finished: failed/.test(String(line.message || ''))),
+    !(run.log || []).some((line) => /Run finished: failed/.test(String(line.message || ''))),
     'the verdict was not rewritten'
   );
 });

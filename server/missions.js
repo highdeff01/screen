@@ -401,16 +401,17 @@ export async function visionPayload(mission, run, deps = {}) {
     return {};
   }
   const settings = db().settings;
-  const models = await (deps.listModels || listModels)();
-  const info = models.ok ? models.models.find((model) => model.name === settings.model) : null;
-  // Only an endpoint that actually describes capabilities can rule vision out.
-  // OpenAI-compatible servers — llama.cpp, Ollama's OpenAI route and every
-  // hosted one — list models with an empty capability set, and reading that as
-  // “no vision” is what kept this cross-reference from ever running there.
-  const capabilities = (Array.isArray(info?.capabilities) ? info.capabilities : []).filter(Boolean);
-  if (capabilities.length && !capabilities.includes('vision')) {
-    logEvent(mission, 'verifier', 'decision', `Model ${settings.model} advertises no vision capability; verifying from logs instead.`);
-    return {};
+  if (!['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource)) {
+    const models = await (deps.listModels || listModels)();
+    const info = models.ok ? models.models.find((model) => model.name === settings.model) : null;
+    // Only an endpoint that actually describes capabilities can rule vision out.
+    // OpenAI-compatible endpoints often omit capabilities, so an empty list is
+    // not treated as proof that the configured model cannot inspect images.
+    const capabilities = (Array.isArray(info?.capabilities) ? info.capabilities : []).filter(Boolean);
+    if (capabilities.length && !capabilities.includes('vision')) {
+      logEvent(mission, 'verifier', 'decision', `Model ${settings.model} advertises no vision capability; verifying from logs instead.`);
+      return {};
+    }
   }
   const candidates = [...(run?.evidence || []), ...mission.references]
     .filter((item) => item.path?.endsWith('.png') && !item.simulated)
@@ -738,12 +739,14 @@ export async function observeMission(mission, run, trigger = 'progress') {
     if (!workflow) throw new Error('Workflow was deleted while observing');
     setSub(mission, 'observer', 'Missed-step hunter', 'working');
     const shots = await observerImages(mission, run, fresh);
-    const models = await listModels();
     const settings = db().settings;
+    const models = ['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource)
+      ? { ok: false, models: [] }
+      : await listModels();
     const preferred = settings.observerModel || settings.replanModel || settings.model;
     let model = preferred;
-    let vision = false;
-    if (models.ok) {
+    let vision = ['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource);
+    if (models.ok && !vision) {
       const info = models.models.find((entry) => entry.name === preferred);
       vision = Boolean(info?.capabilities?.includes('vision'));
       if (!vision) {

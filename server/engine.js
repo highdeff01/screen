@@ -25,7 +25,7 @@ import { enqueueFrameJob, drainFrameQueue, clearFrameQueue, markReaderBlind, rea
 import { aimBeforeStep, aimAt, aimTargetForChoice, aimWithin, resetAimState } from './aim.js';
 import { isWindowRelative, toWindowOffset } from './window-relative.js';
 import { registerActiveStep, clearActiveStep } from './nudge.js';
-import { assessStep, launchProducedNewWindow, looksLikeSavedDocument, reviewPrevious } from './step-context.js';
+import { assessStep, classifyWindow, launchProducedNewWindow, looksLikeSavedDocument, reviewPrevious } from './step-context.js';
 import { classifyPresence, holdDecision, learnHold, completionFor, isFocusStealing, isQuickStep, silentChecksFor, isOwnInput } from './presence.js';
 import { recordAction } from './action-log.js';
 import { sendContinuation } from './agent-awareness.js';
@@ -54,6 +54,7 @@ import {
   screenReviewCheck,
   shouldReviewStep,
 } from './screen-review.js';
+import { finalConsistencyReview } from './step-review.js';
 import { diffRegion, diffSignatures, signatureHash, shouldAuditVisual, visualChangeMatters } from './visual.js';
 import { adaptiveAdvice, gateDecision, gateSummary } from './gate.js';
 import { optionsFor, positionLine, positionOf, referenceCompare, whereToNext } from './navigate.js';
@@ -90,11 +91,37 @@ const queue = [];
 // Runs in flight: runId → { live }. A live run holds the one real desktop;
 // simulated runs never touch it, so they can share the machine with it.
 const running = new Map();
+const runProgressListeners = new Set();
+const pendingRunProgress = new Map();
+let runProgressTimer = null;
 let runFinishedHook = null;
 let stepFrameSource = null;
 
 export function setRunFinishedHook(fn) {
   runFinishedHook = typeof fn === 'function' ? fn : null;
+}
+
+export function subscribeRunProgress(listener) {
+  if (typeof listener !== 'function') return () => {};
+  runProgressListeners.add(listener);
+  return () => runProgressListeners.delete(listener);
+}
+
+function publishRunProgress(run) {
+  if (!run?.id || !runProgressListeners.size) return;
+  pendingRunProgress.set(run.id, summary(run));
+  if (runProgressTimer) return;
+  runProgressTimer = setTimeout(() => {
+    runProgressTimer = null;
+    const updates = [...pendingRunProgress.values()];
+    pendingRunProgress.clear();
+    for (const listener of [...runProgressListeners]) {
+      for (const current of updates) {
+        try { listener({ type: 'run', run: current, at: now() }); } catch { /* a closed tab cannot interrupt a run */ }
+      }
+    }
+  }, 120);
+  runProgressTimer.unref?.();
 }
 
 /**
@@ -675,6 +702,7 @@ function pushLog(run, level, message, stepId = null) {
   run.log.push({ at: now(), level, message, stepId });
   if (run.log.length > 400) run.log = run.log.slice(-400);
   persist();
+  publishRunProgress(run);
 }
 
 function ledgerStepBrief(step) {
@@ -1224,6 +1252,11 @@ async function applyStepContext(step, run, workflow, probe = null) {
   const history = (run.steps || []).filter((entry) => entry.status && entry.id !== step.id).slice(-3);
   const assessment = assessStep({ step, screen, goal, history });
   step.context = { at: now(), ...assessment };
+  // A dialog this run raised is where its next input belongs, so it becomes the
+  // remembered window before this step's guard is derived from it; otherwise the
+  // run keeps up with a window that renamed itself (a document now starred).
+  adoptDialogTarget(run, screen, step);
+  refreshWindowTitle(run, screen, step);
   if (assessment.adjustments && Object.keys(assessment.adjustments).length) {
     step.params = { ...(step.params || {}), ...assessment.adjustments };
     pushLog(
@@ -1293,6 +1326,75 @@ export function rememberWindow(run, step) {
   if (!parsed) return;
   const carried = !parsed.hwnd && parsed.title && parsed.title === run.lastWindow?.title ? Number(run.lastWindow?.hwnd) || 0 : 0;
   run.lastWindow = { ...parsed, hwnd: parsed.hwnd || carried, at: now(), by: step.id };
+}
+
+/**
+ * Adopt the dialog the run itself raised as its target window.
+ *
+ * A Save/Open/confirm dialog is modal to the app the run is typing into, but it
+ * is a window of its own and it takes the focus from the document window. Left
+ * alone, the run keeps aiming at the document behind it — which is how a file
+ * name ends up in the document body, followed by a repair that cancels the very
+ * dialog the run opened. The dialog becomes the remembered window, so the next
+ * key and typing steps inherit it instead of fighting it.
+ *
+ * Only a dialog of the app this run is working in is adopted: a dialog another
+ * app puts in front (a browser's own Save As) is not this run's window, and
+ * typing into it is exactly what the guard is there to prevent.
+ */
+export function adoptDialogTarget(run, screen, step = null) {
+  const foreground = screen?.foreground || {};
+  const fg = classifyWindow(foreground);
+  if (!fg.dialog || !fg.title) return null;
+  const handle = Number(foreground.handle) || 0;
+  const last = run?.lastWindow;
+  if (!last?.title) return null;
+  if (String(last.title) === fg.title && Number(last.hwnd) === handle) return last;
+  const leaf = (name) => String(name || '').toLowerCase().replace(/\.exe$/i, '').trim();
+  const sameProcess = Boolean(leaf(fg.process)) && leaf(fg.process) === leaf(last.process);
+  const sameWindow = handle > 0 && Number(last.hwnd) === handle;
+  const sameAppWindow = Boolean(last.title) && String(screen?.app?.title || '').trim() === String(last.title).trim();
+  if (!sameProcess && !sameWindow && !sameAppWindow) return null;
+  run.lastWindow = {
+    title: fg.title,
+    process: fg.process,
+    hwnd: handle,
+    at: now(),
+    by: step?.id || null,
+    dialog: fg.kind || 'dialog',
+    adoptedFrom: last.title,
+  };
+  pushLog(
+    run,
+    'info',
+    `Adopted the open “${fg.title}” dialog as the window this run is working in instead of “${last.title}”; the next input goes there.`,
+    step?.id || null
+  );
+  return run.lastWindow;
+}
+
+/**
+ * Keep the remembered window's title current.
+ *
+ * An app retitles its window as soon as the document changes — Notepad turns
+ * “Untitled” into “*hello world” the moment text is typed. A guard recorded at
+ * launch then names a window that no longer exists, and the next step's focus
+ * reinstatement raises a look-alike (another tab or document) instead. The
+ * handle is still that window, so its title follows instead of being guessed.
+ */
+export function refreshWindowTitle(run, screen, step = null) {
+  const last = run?.lastWindow;
+  const foreground = screen?.foreground;
+  if (!last?.hwnd || !foreground?.handle) return false;
+  if (Number(foreground.handle) !== Number(last.hwnd)) return false;
+  const title = String(foreground.title || '').trim();
+  if (!title || title === last.title) return false;
+  last.title = title;
+  last.retitledAt = now();
+  if (step) {
+    pushLog(run, 'info', `“${step.name}” left its window titled “${title}”; the run follows it.`, step.id);
+  }
+  return true;
 }
 
 /**
@@ -3772,6 +3874,11 @@ async function executeRun(runId) {
                 step.review = review;
                 if (review.dialogOpen) {
                   pushLog(run, 'info', `Continuation: “${step.name}” left a ${review.dialogKind} dialog open (${review.observed}).`, step.id);
+                  // The dialog just opened on this run's own action: make it the
+                  // window the next step types into and keys go to.
+                  adoptDialogTarget(run, screen, step);
+                } else {
+                  refreshWindowTitle(run, screen, step);
                 }
                 if (review.matches === false) {
                   pushLog(run, 'warn', `Continuation review: ${review.revisit}`, step.id);
@@ -3788,9 +3895,26 @@ async function executeRun(runId) {
             pushLog(run, 'info', `Follow-up check passed for "${step.name}"${checkOutput ? `: ${checkOutput}` : ''}`, step.id);
           }
           if (expectsScreenChange(step) && visualEnabled) {
-            const after = await capture();
+            let after = await capture();
             if (lastSignature) {
-              const delta = diffSignatures(lastSignature, after);
+              let delta = diffSignatures(lastSignature, after);
+              // Submitting a prompt or form can succeed before the app paints
+              // its response. Re-sample Enter/Return briefly when the first
+              // frame is unchanged so asynchronous UIs are not marked failed
+              // between the keypress and their visible update.
+              const pressedKeys = (Array.isArray(step.params?.keys) ? step.params.keys : [step.params?.keys])
+                .map((key) => String(key ?? '').toLowerCase());
+              const submitted = step.type === 'key' && pressedKeys.some((key) => /(?:\{\s*)?(?:enter|return)(?:\s*\})?/.test(key));
+              const configuredSettle = Number(step.params?.screenSettleMs);
+              const settleMs = submitted
+                ? Math.max(0, Math.min(12000, Number.isFinite(configuredSettle) ? configuredSettle : 2500))
+                : 0;
+              const settleUntil = Date.now() + settleMs;
+              while (delta.changedPct < 1 && Date.now() < settleUntil) {
+                await sleep(Math.min(250, settleUntil - Date.now()));
+                after = await capture();
+                delta = diffSignatures(lastSignature, after);
+              }
               const region = delta.changedPct < 1 ? regionMovement(lastSignature, after, step, result?.clickPoint) : null;
               const confirmedBy =
                 delta.changedPct < 1 && !region?.moved
@@ -3918,7 +4042,9 @@ async function executeRun(runId) {
         );
       }
       if (run.cancelRequested && !succeeded) cancelled = true;
-      if (!succeeded && !cancelled && !skipped && !unverified && repairEnabled) {
+      // A required data gate cannot be replaced by an AI repair step, because
+      // a replacement may omit the original read's freshness/content checks.
+      if (!succeeded && !cancelled && !skipped && !unverified && repairEnabled && step.params?.stopRunOnFailure !== true) {
         step.repairStartedAt = now();
         repairResult = await attemptRepair(step, lastError, think);
         if (repairResult.ok) {
@@ -4101,6 +4227,21 @@ async function executeRun(runId) {
       }
       recordRunStepGoalCheck(run, workflow, step);
 
+      // Data gates such as a fresh clipboard read can mark later output as
+      // untrustworthy. Do not let autonomous repair or keep-running save an
+      // old variable after one of these steps fails.
+      if (step.params?.stopRunOnFailure === true) {
+        for (const rest of run.steps.slice(run.steps.indexOf(step) + 1)) {
+          if (rest.status !== 'pending') continue;
+          rest.status = 'skipped';
+          rest.output = `Skipped because required step “${step.name}” failed.`;
+          recordLedger(run, rest);
+        }
+        pushLog(run, 'error', `Run stopped because required step “${step.name}” failed.`, step.id);
+        persist();
+        break;
+      }
+
       // When the step itself cannot be repaired, replace the whole remainder
       // from the current screen. Action steps become superseded (the goal may
       // still be reached), but failed verification stays failed so a pass is
@@ -4240,6 +4381,16 @@ async function executeRun(runId) {
       }.`
     );
   }
+  let finalReview = { changes: [] };
+  try {
+    finalReview = finalConsistencyReview(run);
+    if (finalReview.changes.length) {
+      run.reviewNeeded = true;
+      pushLog(run, 'warn', `Final consistency review found ${finalReview.changes.length} contradictory passed result(s).`);
+    }
+  } catch (err) {
+    pushLog(run, 'warn', `Final consistency review skipped: ${err.message}`);
+  }
   for (const step of run.steps) recordLedger(run, step);
   const failedEntries = failedStepEntries(run);
   run.failedSteps = failedEntries;
@@ -4287,6 +4438,10 @@ async function executeRun(runId) {
     run.status = policy === 'continue' || onlyOptional || (run.keptRunning || []).length ? 'needs_review' : 'failed';
   } else {
     run.status = 'passed';
+  }
+  if (run.status === 'passed' && finalReview.changes.length) {
+    run.status = 'needs_review';
+    run.errorSummary = `Final consistency review found ${finalReview.changes.length} step result(s) that disagree with their own evidence.`;
   }
   // A step nothing could read is not a step that passed: the run keeps its
   // unverified checks in front of the operator instead of claiming a clean pass.
@@ -4607,7 +4762,12 @@ export async function retryRun(id, { replan = true, planner = planSteps, carry =
         // or contains unusable entries: an entry that is dropped is a step the
         // planner meant to run, so the repair cannot be trusted.
         if (planned.length && planned.length === rawSteps.length) {
-          workflow.steps = planned.map((step, index) => ({
+          // The repair plan is saved as the workflow's plan, so it carries the
+          // same launch prerequisite any saved plan does: a plan that focuses
+          // or types into an app it never opens gets the launch and its settle
+          // in front of that step.
+          const withLaunch = withLaunchPrerequisite(planned, { prepare: (step) => step }).steps;
+          workflow.steps = withLaunch.map((step, index) => ({
             ...step,
             id: step.id || uid('stp'),
             name: String(step.name || `Step ${index + 1}`).slice(0, 80),
@@ -4769,15 +4929,22 @@ export async function recheckRun(id, { continueAfter = null, probe = null } = {}
       const settled = (run.steps || []).find((candidate) => candidate.id === entry.stepId);
       if (settled) recordLedger(run, settled);
     }
+    const unresolvedFailures = (run.steps || []).filter((step) => step.status === 'failed');
+    const unresolvedReview = (run.steps || []).filter((step) => step.status === 'needs_review');
+    const unverifiedCount = (run.unverifiedSteps || []).length;
     // A recheck only answers the queued silent checks. An automatic screen
     // check that never matched is a separate contradiction the recheck never
-    // looked at, so resolving the queue must not promote such a run to passed.
+    // looked at, and failed or unverified workflow steps still need review, so
+    // resolving the queue must not promote such a run to passed.
     if (
       summary.status === 'resolved' &&
       ['failed', 'needs_review'].includes(run.status) &&
       !run.followupFailed &&
       !run.goalUnverified &&
-      !run.screenReviewUnresolved
+      !run.screenReviewUnresolved &&
+      unresolvedFailures.length === 0 &&
+      unresolvedReview.length === 0 &&
+      unverifiedCount === 0
     ) {
       run.status = 'passed';
       run.recovered = true;
@@ -4792,7 +4959,7 @@ export async function recheckRun(id, { continueAfter = null, probe = null } = {}
       pushLog(
         run,
         summary.unresolved.length ? 'warn' : 'info',
-        `Recheck ${String(summary.status).replace('_', ' ')}: ${summary.resolved.length} step(s) passed, ${summary.unresolved.length} still open, ${summary.needsRun.length} need a real re-run${summary.tasks.length ? `; ${summary.tasks.length} task(s) assigned` : ''}${run.screenReviewUnresolved ? '; the automatic screen check still does not match, so the run stays in review' : ''}.`
+        `Recheck ${String(summary.status).replace('_', ' ')}: ${summary.resolved.length} step(s) passed, ${summary.unresolved.length} still open, ${summary.needsRun.length} need a real re-run${summary.tasks.length ? `; ${summary.tasks.length} task(s) assigned` : ''}${run.screenReviewUnresolved ? '; the automatic screen check still does not match' : ''}${unresolvedFailures.length ? `; ${unresolvedFailures.length} failed workflow step(s) remain` : ''}${unverifiedCount ? `; ${unverifiedCount} step(s) remain unverified` : ''}${run.screenReviewUnresolved || unresolvedFailures.length || unverifiedCount ? ', so the run stays in review' : ''}.`
       );
     }
     // The verdict was written before this recheck ran; a run it just promoted

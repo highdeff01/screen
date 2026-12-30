@@ -1,7 +1,9 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { removeTempTree } from './support/temp-cleanup.js';
 import { pathToFileURL } from 'node:url';
 import {
   expectsScreenChange,
@@ -36,9 +38,12 @@ test('copy and select-all are not expected to repaint the screen', () => {
   assert.equal(expectsScreenChange({ type: 'wait', params: { ms: 1000 } }), false);
 });
 
-test('launchApp only claims a process window when the target is an executable', () => {
+test('launchApp claims a process window, and its title for packaged apps', () => {
+  // A packaged app is an execution alias: the window can belong to another
+  // process, so its title is the second kind of proof.
   assert.deepEqual(windowChecksFor({ type: 'launchApp', params: { target: 'chrome.exe' } }), [
     { process: 'chrome', label: 'chrome' },
+    { title: 'chrome', label: 'chrome window' },
   ]);
   assert.deepEqual(windowChecksFor({ type: 'launchApp', params: { target: 'C:/Users/Dan/Desktop/a.txt' } }), []);
   assert.deepEqual(windowChecksFor({ type: 'launchApp', params: { target: 'Google Chrome' } }), [
@@ -174,7 +179,7 @@ test('resumeSteps starts at the failed step and keeps the rest', () => {
 });
 
 const root = process.cwd();
-const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-step-effects-'));
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-step-effects-'));
 process.chdir(tempRoot);
 const load = (name) => import(pathToFileURL(path.join(root, name)).href);
 const store = await load('server/store.js');
@@ -188,14 +193,14 @@ async function settle(runId) {
   }
 }
 
-after(() => {
+after(async () => {
   try {
     store.flush();
   } finally {
     process.chdir(root);
     // Windows can hold a handle on a file that was just renamed into place, so
     // removing the temp root right after flush occasionally returns EPERM.
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    await removeTempTree(tempRoot);
   }
 });
 

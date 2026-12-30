@@ -26,6 +26,9 @@
     <span class="platform-tag" id="platform-tag"></span>
   </div>
   <div class="topbar-actions">
+    <button class="btn btn-ghost run-status-pill" id="run-status-pill" data-act="active-run-open" type="button" aria-live="polite" hidden></button>
+    <a class="btn btn-ghost" href="/mirror.html" target="_blank" rel="noopener" title="Open Live Mirror in another tab">Live Mirror ↗</a>
+    <a class="btn btn-ghost" href="/workbench.html" target="_blank" rel="noopener" title="Open Workbench in another tab">Workbench ↗</a>
     <button class="btn btn-ghost" data-nav="sync" id="sync-pill" title="Repository sync, pull requests and handoff notes" hidden>⇅ Sync</button>
     <button class="btn btn-ghost" data-act="capture-now" title="Capture the screen now">Capture screen</button>
     <button class="btn btn-ghost" data-act="admin-open" id="admin-btn" title="Local admin sign-in for operator commands">Admin sign-in</button>
@@ -45,7 +48,7 @@
       <button class="nav-item" data-nav="continuity"><span class="nav-glyph">◐</span><span>Continuity verifier</span><em id="badge-continuity"></em></button>
       <button class="nav-item" data-nav="liveMap"><span class="nav-glyph">◎</span><span>Live map</span></button>
       <button class="nav-item" data-nav="screen" title="The last screen the mirror read, and the operator that can fill in a program"><span class="nav-glyph">▣</span><span>Screen &amp; operate</span><em>live</em></button>
-      <a class="nav-item" href="./mirror.html" target="_blank" rel="noopener"><span class="nav-glyph">◉</span><span>Live mirror</span><em>live</em></a>
+      <a class="nav-item" href="./mirror.html" target="_blank" rel="noopener"><span class="nav-glyph">◉</span><span>Live mirror</span><em data-mirror-status>idle</em></a>
       <a class="nav-item" href="./workbench.html" target="_blank" rel="noopener"><span class="nav-glyph">◪</span><span>Workbench</span></a>
       <button class="nav-item" data-nav="captures"><span class="nav-glyph">▣</span><span>Screen captures</span></button>
       <button class="nav-item" data-nav="examples"><span class="nav-glyph">❖</span><span>Example workflows</span></button>

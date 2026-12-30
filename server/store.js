@@ -66,12 +66,20 @@ function seed() {
       chatPath: '/api/chat',
       endpoint: 'https://quantumclaw.net/ollama/api/chat',
       model: 'qwen3.5:2b',
+      apiKeyEnv: '',
       // A second engine on this machine, used when the endpoint above cannot
       // answer: a GGUF served by llama.cpp, or a local Ollama.
       localModelEnabled: true,
       localModelProvider: 'llamacpp',
       localModelFile: '',
       localModelName: 'qwen2.5:0.5b',
+      fastChatTextEndpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+      fastChatTextModelName: '',
+      fastChatVisionEndpoint: 'http://127.0.0.1:11437/v1/chat/completions',
+      fastChatVisionModelName: '',
+      localVisionModelName: 'qwen3-vl:2b-instruct-q4_K_M',
+      localVisionModelDownloadedName: '',
+      visionModelSource: 'configured',
       localModelPort: 8399,
       localModelAutoStart: true,
       targetPlatform: ['win32', 'linux', 'darwin', 'android'].includes(process.env.SIGHTLINE_TARGET_PLATFORM)

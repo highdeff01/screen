@@ -24,6 +24,8 @@ test('boot renders state without waiting for optional startup requests', async (
   assert.match(boot, /^async function boot/);
   const pending = new Promise(() => {});
   const calls = [];
+  const listeners = new Map();
+  const timers = [];
   const ui = { view: 'builder', data: null, rev: null };
   const context = {
     ui,
@@ -34,8 +36,10 @@ test('boot renders state without waiting for optional startup requests', async (
     loadChat: () => { calls.push('chat'); return pending; },
     loadVision: () => { calls.push('vision'); return pending; },
     render: () => calls.push(ui.data ? 'render-state' : 'render-loading'),
-    document: { activeElement: null, hidden: false },
-    setTimeout: () => calls.push('poll-scheduled'),
+    document: { activeElement: null, hidden: false, addEventListener: (type, listener) => listeners.set(type, listener) },
+    window: {},
+    setTimeout: (callback, delay) => { timers.push({ callback, delay, cancelled: false }); return timers.length; },
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].cancelled = true; },
     setInterval: () => {},
     toast: () => {},
   };
@@ -44,7 +48,11 @@ test('boot renders state without waiting for optional startup requests', async (
   assert.ok(calls.includes('render-loading'));
   assert.ok(calls.includes('/api/state'));
   assert.ok(calls.includes('render-state'));
-  assert.ok(calls.includes('poll-scheduled'));
+  assert.ok(timers.some(({ delay, cancelled }) => delay === 3000 && !cancelled), 'the regular recovery poll stays scheduled');
+  listeners.get('pointermove')({ type: 'pointermove' });
+  assert.ok(timers.some(({ delay, cancelled }) => delay === 850 && !cancelled), 'movement schedules an early refresh after settling');
+  listeners.get('input')({ type: 'input' });
+  assert.equal(timers.filter(({ delay, cancelled }) => delay === 850 && !cancelled).length, 1, 'each new input restarts the settle timer');
   assert.deepEqual(calls.filter((call) => ['auth', 'captures', 'health', 'chat'].includes(call)).sort(), ['auth', 'captures', 'chat', 'health']);
 });
 

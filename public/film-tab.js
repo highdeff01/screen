@@ -5,7 +5,7 @@
 // invented for the film. Every frame is drawn by a headless browser and written
 // by ffmpeg; progress arrives through the same job stream the console uses for
 // programs, and the finished MP4 plays and saves from this panel.
-import { $, api, toast, ui } from './workbench.js';
+import { $, api, toast } from './workbench.js';
 
 const bar = $('#film-bar');
 const note = $('#film-note');
@@ -14,9 +14,11 @@ const player = $('#film-player');
 const video = $('#film-video');
 const meta = $('#film-meta');
 const capLine = $('#film-cap');
+const sourcesLine = $('#film-sources');
 const list = $('#films');
 
 let pollTimer = null;
+const jobSources = new Map();
 
 const seconds = (value) => `${Math.round(Number(value) * 10) / 10}s`;
 
@@ -53,8 +55,20 @@ function renderFilms(films = []) {
 
 function showFilm(url, name, bytes) {
   player.hidden = false;
-  video.src = url;
-  video.load();
+  // A slideshow is HTML: it is shown in a frame, not fed to the video element.
+  const isSlideshow = /\.html($|\?)/i.test(url);
+  const frame = $('#film-frame');
+  if (frame) {
+    frame.hidden = !isSlideshow;
+    if (isSlideshow) frame.src = url;
+  }
+  video.hidden = isSlideshow;
+  if (!isSlideshow) {
+    video.src = url;
+    video.load();
+  } else {
+    video.removeAttribute('src');
+  }
   $('#film-download').href = url;
   $('#film-download').download = name;
   meta.textContent = bytes ? `${name} · ${Math.round(bytes / 1024)} KB` : name;
@@ -62,9 +76,20 @@ function showFilm(url, name, bytes) {
 
 async function refreshFilms() {
   try {
-    const cap = await api('/api/workbench/films');
+    const [cap, mirror, jobState] = await Promise.all([
+      api('/api/workbench/films'),
+      api('/api/mirror').catch(() => ({ recentFrames: [] })),
+      api('/api/workbench/jobs').catch(() => ({ jobs: [] })),
+    ]);
     capLineFor(cap);
     renderFilms(cap.films || []);
+    for (const job of (jobState.jobs || []).filter((item) => item.kind === 'film' && item.status === 'running')) watchJob(job.id);
+    const frames = (mirror.recentFrames || []).filter((frame) => frame?.id);
+    const unreadable = frames.filter((frame) => frame.readOk === false).length;
+    sourcesLine.textContent = frames.length
+      ? `${frames.length} Mirror screenshot${frames.length === 1 ? '' : 's'} available${unreadable ? ` · ${unreadable} kept despite OCR errors` : ''} · latest: ${frames.at(-1)?.label || frames.at(-1)?.app || 'screen'}`
+      : 'No Mirror screenshots yet. Start Mirror and let it capture a screen first.';
+    sourcesLine.classList.toggle('bad', !frames.length);
   } catch (error) {
     capLine.textContent = error.message;
   }
@@ -75,11 +100,11 @@ async function refreshFilms() {
  * read becomes a picture scene; the suggestion becomes the opening scene; the
  * open file becomes the closing scene.
  */
-function scenesFromWork({ fromFrames = false } = {}) {
-  const state = ui.state || {};
-  const frames = (state.recentFrames || state.lastFrame ? [...(state.recentFrames || [])] : []).slice(-6);
+async function scenesFromWork({ fromFrames = false } = {}) {
+  const mirror = await api('/api/mirror');
+  const frames = (mirror.recentFrames || []).filter((frame) => frame?.id).slice(-6);
   const scenes = [];
-  const goal = ($('#suggest-text')?.value || '').trim();
+  const goal = fromFrames ? '' : ($('#suggest-text')?.value || '').trim();
   if (goal) {
     scenes.push({
       title: 'The goal',
@@ -91,8 +116,8 @@ function scenesFromWork({ fromFrames = false } = {}) {
   for (const frame of frames) {
     const at = frame.at ? new Date(frame.at).toLocaleTimeString() : '';
     scenes.push({
-      title: frame.app || frame.title || 'A screen the mirror read',
-      lines: [at ? `read at ${at}` : 'what the reader saw', `${(frame.lines || []).length || frame.lines || 0} lines`].filter(Boolean),
+      title: frame.label || frame.app || frame.title || 'A screen captured by Mirror',
+      lines: [at ? `captured at ${at}` : 'screen captured by Mirror', frame.readOk === false ? 'screenshot saved even though OCR failed' : 'screen read by Mirror', frame.laneName ? `project lane: ${frame.laneName}` : ''].filter(Boolean),
       image: `/api/mirror/frames/${encodeURIComponent(frame.id)}`,
       seconds: 3.2,
       motion: 'push',
@@ -108,14 +133,18 @@ function scenesFromWork({ fromFrames = false } = {}) {
 }
 
 function watchJob(jobId) {
+  if (!jobId || jobSources.has(jobId)) return;
   progress.hidden = false;
   bar.value = 0;
   note.textContent = 'starting…';
   clearInterval(pollTimer);
   const seen = new Set();
+  const narration = [];
   const source = new EventSource(`/api/workbench/jobs/${encodeURIComponent(jobId)}/stream`);
+  jobSources.set(jobId, source);
   const stop = () => {
     source.close();
+    jobSources.delete(jobId);
     clearInterval(pollTimer);
   };
   source.addEventListener('message', (event) => {
@@ -136,6 +165,9 @@ function watchJob(jobId) {
         } else if (/^FILM /.test(line)) {
           const url = line.slice(5).trim();
           showFilm(url, url.split('/').pop(), 0);
+        } else if (/^\s+\d+\. /.test(line)) {
+          // A scene's narration, as the job printed it while writing it.
+          narration.push(line.trim());
         } else if (/Wrote /.test(line)) {
           note.textContent = line.trim();
         }
@@ -145,12 +177,16 @@ function watchJob(jobId) {
       stop();
       bar.value = 100;
       const job = data.job || {};
-      const filmLine = [...seen].find((line) => line.startsWith('FILM '));
+      const filmLine = [...seen].find((line) => line.startsWith('FILM ')) || (job.output || '').split('\n').find((line) => line.startsWith('FILM '));
       if (job.status === 'done' && filmLine) {
         note.textContent = 'film ready';
         showFilm(filmLine.slice(5).trim(), filmLine.split('/').pop(), 0);
         refreshFilms();
-        toast('Film ready — it plays here and saves as MP4.');
+        toast(
+          narration.length
+            ? `Film ready with ${narration.length} narrated scene${narration.length === 1 ? '' : 's'}.`
+            : 'Film ready — it plays here and saves as MP4.'
+        );
       } else if (job.status !== 'done') {
         note.textContent = 'the render stopped';
         toast('The film did not finish. The output panel names why.', 'bad');
@@ -176,21 +212,31 @@ function watchJob(jobId) {
 }
 
 async function makeFilm({ fromFrames = false } = {}) {
-  const scenes = scenesFromWork({ fromFrames });
+  let scenes;
+  try {
+    scenes = await scenesFromWork({ fromFrames });
+  } catch (error) {
+    toast(`Could not load the mirror screenshots: ${error.message}`, 'bad');
+    return;
+  }
   if (!scenes.length) {
-    toast('Nothing to film yet: write a suggestion or start the mirror so there are frames.', 'bad');
+    toast(fromFrames ? 'No Mirror screenshots are available yet. Start Mirror and capture a screen first.' : 'Nothing to film yet: write a suggestion or start Mirror so there are screenshots.', 'bad');
     return;
   }
   const title = $('#film-title').value.trim() || scenes[0].title || 'Sightline film';
+  const narration = Boolean($('#film-narration')?.checked);
+  const panels = Boolean($('#film-panels')?.checked);
   try {
     $('#make-film').disabled = true;
     $('#make-film-shots').disabled = true;
     const out = await api('/api/workbench/films', {
       method: 'POST',
-      body: { title, size: $('#film-size').value, scenes, fps: 24 },
+      body: { title, size: $('#film-size').value, scenes, fps: 24, narration, panels, goal: ($('#suggest-text')?.value || '').trim() },
     });
     watchJob(out.job.id);
-    toast(`Rendering ${out.scenes} scene${out.scenes === 1 ? '' : 's'} (about ${seconds(out.seconds)}).`);
+    toast(
+      `Rendering ${out.scenes} scene${out.scenes === 1 ? '' : 's'}${narration ? ' with narration' : ''} (about ${seconds(out.seconds)}).`
+    );
   } catch (error) {
     toast(error.message, 'bad');
     progress.hidden = true;
@@ -203,6 +249,43 @@ async function makeFilm({ fromFrames = false } = {}) {
 $('#make-film').addEventListener('click', () => makeFilm({}));
 $('#make-film-shots').addEventListener('click', () => makeFilm({ fromFrames: true }));
 
+document.addEventListener('sightline:film-job', (event) => {
+  if (event.detail?.id) watchJob(event.detail.id);
+});
+
+// A slideshow is the same scenes as one HTML file: steppable, printable, and
+// with the mirror's pictures inlined so it opens anywhere.
+$('#make-slides')?.addEventListener('click', async () => {
+  const scenes = await scenesFromWork({});
+  if (!scenes.length) {
+    toast('Nothing to show yet: write a suggestion or start the mirror so there are frames.', 'bad');
+    return;
+  }
+  const title = $('#film-title').value.trim() || scenes[0].title || 'Sightline slideshow';
+  const narration = Boolean($('#film-narration')?.checked);
+  const panels = Boolean($('#film-panels')?.checked);
+  try {
+    $('#make-slides').disabled = true;
+    progress.hidden = false;
+    bar.value = 40;
+    note.textContent = narration ? 'writing the narration…' : 'building the slides…';
+    const out = await api('/api/workbench/slideshows', {
+      method: 'POST',
+      body: { title, scenes, narration, panels, goal: ($('#suggest-text')?.value || '').trim() },
+    });
+    bar.value = 100;
+    note.textContent = `${out.scenes} slides · ${out.pictures} picture${out.pictures === 1 ? '' : 's'} · ${out.narrated} narrated`;
+    showFilm(out.url, out.name, 0);
+    refreshFilms();
+    toast('Slideshow ready — step through it with ← →, print with P.');
+  } catch (error) {
+    toast(error.message, 'bad');
+    progress.hidden = true;
+  } finally {
+    $('#make-slides').disabled = false;
+  }
+});
+
 // The tab is refreshed when it is opened, so a film made a moment ago is there.
 document.addEventListener('click', (event) => {
   const tab = event.target.closest?.('[data-tab="film"]');
@@ -210,3 +293,16 @@ document.addEventListener('click', (event) => {
 });
 
 refreshFilms();
+
+if ('EventSource' in window) {
+  const mirrorEvents = new EventSource('/api/mirror/stream');
+  let refreshTimer = null;
+  mirrorEvents.onmessage = (event) => {
+    try {
+      const message = JSON.parse(event.data);
+      if (!['frame', 'changed', 'snapshot'].includes(message.type)) return;
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(refreshFilms, 220);
+    } catch { /* a later mirror event will refresh the source list */ }
+  };
+}

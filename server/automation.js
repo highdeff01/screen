@@ -326,10 +326,16 @@ $expectedHandle = [int64]${expectedHandle}
 # An inherited handle is the exact window this run opened; a title match alone
 # would accept another document of the same app.
 $handleOk = if ($expectedHandle -gt 0) { $fg.ToInt64() -eq $expectedHandle } else { $true }
-# A handle is authoritative: typing into an untitled document renames it, and
-# the title check would then refuse the very window that received the text.
-$titleOk = if ($expected -and $expectedHandle -le 0) { ($fgProcess -like ('*' + $expected + '*')) -or ($fgTitle -like ('*' + $expected + '*')) } else { $true }
-$guardMatch = $handleOk -and $titleOk
+# A handle is authoritative while it names a live window: typing into an untitled
+# document renames it, and a title check alone would then refuse the very window
+# that received the text. But a packaged app (Windows 11 Notepad) recreates its
+# window, so a handle a launch reported goes stale and would keep refusing the
+# app's own window. When the handle no longer matches, the title and process
+# decide instead.
+$titleOk = if ($expected) { ($fgProcess -like ('*' + $expected + '*')) -or ($fgTitle -like ('*' + $expected + '*')) } else { $false }
+if ($expectedHandle -gt 0 -and $expected) { $guardMatch = $handleOk -or $titleOk }
+elseif ($expectedHandle -gt 0) { $guardMatch = $handleOk }
+else { $guardMatch = $titleOk }
 if (-not $guardMatch) {
   $actual = if ($fgProcess -or $fgTitle) { $fgProcess + ' :: ' + $fgTitle } else { '(unknown)' }
   $wanted = if ($expected) { 'process or window "' + $expected + '"' } else { 'the window this run opened' }
@@ -952,6 +958,11 @@ Write-Output ('sent ${repeat}x ' + ${psQuote(shortcuts.join(', '))})`;
       const launchArgs = Array.isArray(p.args) ? p.args : p.args ? [p.args] : [];
       const argList = launchArgs.map((arg) => psQuote(arg)).join(', ');
       const argSuffix = launchArgs.length ? ` -ArgumentList @(${argList})` : '';
+      // The shell fallback below passes the same target and arguments as a
+      // command line, because an App Execution Alias is opened by the shell.
+      const shellLine = launchArgs.length
+        ? `$shellArgs = @(${argList})\n$shellLine = 'start "" "' + $target + '" ' + (($shellArgs | ForEach-Object { '"' + $_ + '"' }) -join ' ')`
+        : `$shellLine = 'start "" "' + $target + '"'`;
       // Everything below has to finish inside the step's timeout: PowerShell
       // start-up, a Get-StartApps lookup, Start-Process and the fronting poll.
       // A fixed 8 second poll overran a 15 second budget when the lookup was
@@ -1004,12 +1015,18 @@ function Show-SightlineFront($processLeaf, $preferPid) {
   $budget = [Math]::Max(0, [Math]::Min(8000, $left))
   $deadline = (Get-Date).AddMilliseconds($budget)
   $front = $null
+  # A packaged app's alias process (Windows 11 Notepad) often never owns the
+  # window: the tab hangs on another process. Give its Id a short look, then
+  # search by name with the rest of the budget instead of spending all of it on
+  # a process that will never show a window.
+  $pidDeadline = (Get-Date).AddMilliseconds([Math]::Min(1500, $budget))
   # Check once even with no budget left: the window may already be there, and
   # the front line is the evidence the following steps rely on.
   while ($true) {
     if ($preferPid) {
       $own = @(Get-Process -Id $preferPid -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
       if ($own.Count) { $front = $own[0]; break }
+      if ((Get-Date) -ge $pidDeadline) { break }
     } else {
       $hits = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -like ('*' + $processLeaf + '*') })
       $front = $hits | Where-Object { $_.MainWindowTitle -notmatch $setupPattern } | Sort-Object Id -Descending | Select-Object -First 1
@@ -1047,6 +1064,22 @@ if (-not $isPath -and ${launchArgs.length} -eq 0 -and $reuseExisting -eq 1) {
     Write-Output ('focused existing ' + $existing.ProcessName + ' :: ' + $existing.MainWindowTitle + ' [hwnd=' + $existing.MainWindowHandle.ToInt64() + ']')
     exit 0
   }
+}
+# A packaged app (Windows 11 Notepad) is opened through an executable alias the
+# shell understands. Trying the exe before the Start Menu scans keeps the launch
+# inside its budget; those scans stay for display names like “Google Chrome”.
+if ($target -match '(?i)\.exe$' -and $target -notmatch '[\\/]') {
+  $launched = $null
+  try { $launched = Start-Process -FilePath $target${argSuffix} -PassThru } catch { $launchError = $_.Exception.Message }
+  if (-not $launched) {
+    ${shellLine}
+    & cmd.exe /d /s /c $shellLine | Out-Null
+  }
+  $preferPid = 0
+  if ($launched) { $preferPid = $launched.Id }
+  Show-SightlineFront $frontLeaf $preferPid
+  Write-Output ('launched ' + $target)
+  exit 0
 }
 ${catalogueBlock}
 $windowMatch = if (-not $isPath -and $target -match '\\s') {
@@ -1094,7 +1127,19 @@ try {
   $launched = Start-Process -FilePath $target${argSuffix} -PassThru
   Show-SightlineFront $frontLeaf $launched.Id
 } catch {
-  throw ('Cannot launch "' + $target + '": it is not an executable, path or installed app. For a window title, use focusWindow. ' + $_.Exception.Message)
+  # Windows 11's Notepad is an App Execution Alias under WindowsApps: the alias
+  # opens, but Start-Process cannot read the process it would create and reports
+  # "cannot find all the information required". Hand the same target to the
+  # shell, then look for the window exactly as a normal launch would.
+  $launchError = $_.Exception.Message
+  ${shellLine}
+  & cmd.exe /d /s /c $shellLine | Out-Null
+  Show-SightlineFront $frontLeaf $null
+  $appeared = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -like ('*' + $frontLeaf + '*') })
+  if ($appeared.Count) { Write-Output ('opened through the shell: ' + $launchError) }
+  if (-not $appeared.Count) {
+    throw ('Cannot launch "' + $target + '": it is not an executable, path or installed app. For a window title, use focusWindow. ' + $launchError)
+  }
 }
 Write-Output ('launched ' + $target)`;
     }
@@ -1479,7 +1524,7 @@ $best | ConvertTo-Json -Compress`;
   };
 }
 
-export async function findUiElement({ window = '', name = '', controlType = '', preferLast = false, preferRight = false } = {}) {
+export async function findUiElement({ window = '', name = '', controlType = '', preferLast = false, preferRight = false, invoke = false } = {}) {
   const needle = str(name).trim();
   if (!needle) throw new Error('An element name is required.');
   const windowNeedle = str(window).trim();
@@ -1506,6 +1551,7 @@ $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.
     $best = $null
     $bestScore = -1
     $bestX = -1
+    $bestElement = $null
 $needle = ${psQuote(needle)}
 $needleLower = $needle.ToLowerInvariant()
 $tokens = @($needleLower -split '[^a-z0-9]+' | Where-Object { $_.Length -gt 1 })
@@ -1516,20 +1562,27 @@ foreach ($e in $all) {
   try {
     $ct = [string]$e.Current.ControlType.ProgrammaticName
     $n = [string]$e.Current.Name
-    if (-not $n -or $n.Length -gt 240) { continue }
+    $help = ''
+    try { $help = [string]$e.Current.HelpText } catch { }
+    if ((-not $n -or $n.Length -gt 240) -and (-not $help -or $help.Length -gt 240)) { continue }
     ${typeCheck}
     if ($e.Current.IsOffscreen) { continue }
     $r = $e.Current.BoundingRectangle
     if ($r.Width -le 0 -or $r.Height -le 0) { continue }
-    $nl = $n.ToLowerInvariant()
     $score = 0
-    if ($nl -eq $needleLower) { $score = 120 }
-    elseif ($nl.StartsWith($needleLower)) { $score = 100 }
-    elseif ($nl.Contains($needleLower)) { $score = 80 }
-    elseif ($tokens.Count -gt 0) {
-      $matched = @($tokens | Where-Object { $nl.Contains($_) }).Count
-      if ($matched -eq $tokens.Count) { $score = 60 }
-      elseif ($matched -gt 0) { $score = 20 + (10 * $matched) }
+    foreach ($candidate in @($n, $help)) {
+      if (-not $candidate) { continue }
+      $nl = $candidate.ToLowerInvariant()
+      $candidateScore = 0
+      if ($nl -eq $needleLower) { $candidateScore = 120 }
+      elseif ($nl.StartsWith($needleLower)) { $candidateScore = 100 }
+      elseif ($nl.Contains($needleLower)) { $candidateScore = 80 }
+      elseif ($tokens.Count -gt 0) {
+        $matched = @($tokens | Where-Object { $nl.Contains($_) }).Count
+        if ($matched -eq $tokens.Count) { $candidateScore = 60 }
+        elseif ($matched -gt 0) { $candidateScore = 20 + (10 * $matched) }
+      }
+      if ($candidateScore -gt $score) { $score = $candidateScore }
     }
     if ($score -le 0) { continue }
     if ($ct -match 'Button') { $score += 4 }
@@ -1545,6 +1598,7 @@ foreach ($e in $all) {
       found = $true
       title = [string]$target.MainWindowTitle
       name = $n
+      helpText = $help
       controlType = $ct
       x = [math]::Round($r.X + ($r.Width / 2))
       y = [math]::Round($r.Y + ($r.Height / 2))
@@ -1553,9 +1607,20 @@ foreach ($e in $all) {
       scale = [math]::Round($dpi / 96.0, 2)
       score = $score
     }
+    $bestElement = $e
   } catch { }
 }
 if (-not $best) { Write-Output '{"found":false,"reason":"element not present"}'; exit 0 }
+if (${invoke ? '$true' : '$false'} -and $best.controlType -match 'Button|MenuItem') {
+  try {
+    $pattern = $bestElement.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $pattern.Invoke()
+    $best | Add-Member -NotePropertyName invoked -NotePropertyValue $true -Force
+  } catch {
+    $best | Add-Member -NotePropertyName invoked -NotePropertyValue $false -Force
+    $best | Add-Member -NotePropertyName invokeError -NotePropertyValue $_.Exception.Message -Force
+  }
+}
 $best | ConvertTo-Json -Compress`;
   const res = await runPowerShell(script, 20000);
   if (!res.ok) throw new Error(res.stderr || res.stdout || 'Could not inspect UI elements.');
@@ -1571,6 +1636,7 @@ $best | ConvertTo-Json -Compress`;
     found: true,
     title: str(parsed.title),
     name: str(parsed.name, needle),
+    helpText: str(parsed.helpText),
     controlType: str(parsed.controlType),
     x: Number(parsed.x) || 0,
     y: Number(parsed.y) || 0,
@@ -1578,6 +1644,7 @@ $best | ConvertTo-Json -Compress`;
     height: Number(parsed.height) || 0,
     scale: Number(parsed.scale) || 1,
     score: Number(parsed.score) || 0,
+    invoked: parsed.invoked === true,
   };
 }
 
@@ -2273,9 +2340,20 @@ if ($parts.Count -eq 0) {
   $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsControlElementProperty, $true)
   foreach ($el in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
     $name = [string]$el.Current.Name
-    if (-not $name) { continue }
-    $parts.Add($name)
-    $total += $name.Length
+    if ($name) {
+      $parts.Add($name)
+      $total += $name.Length
+    }
+    # A dialog's text field carries what was typed in its value, not its name.
+    # Reading the value is how typing into a Save/Open box is proven at all.
+    try {
+      $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+      $value = [string]$vp.Current.Value
+      if ($value -and $value -ne $name) {
+        $parts.Add($value)
+        $total += $value.Length
+      }
+    } catch { }
     if ($total -ge ${maxChars}) { break }
   }
 }
@@ -2383,14 +2461,16 @@ export async function readClipboardText() {
 $text = ''
 try { $text = Get-Clipboard -Raw -ErrorAction Stop } catch { }
 if ($null -eq $text) { $text = '' }
-[pscustomobject]@{ text = [string]$text } | ConvertTo-Json -Compress`;
+$bytes = [System.Text.Encoding]::UTF8.GetBytes([string]$text)
+[System.Convert]::ToBase64String($bytes)`;
   const res = await runPowerShell(script, 10000);
   if (!res.ok) throw new Error(`Could not read the clipboard: ${res.stderr || res.stdout || 'unknown error'}`);
-  const line = res.stdout.split(/\r?\n/).filter(Boolean).pop();
+  const line = res.stdout.replace(/^\uFEFF/, '').split(/\r?\n/).map((value) => value.trim()).filter(Boolean).pop() || '';
   try {
-    return String(JSON.parse(line).text ?? '');
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(line)) throw new Error('Invalid base64');
+    return Buffer.from(line, 'base64').toString('utf8');
   } catch {
-    throw new Error('Clipboard contents were not JSON.');
+    throw new Error('Clipboard contents could not be decoded.');
   }
 }
 
@@ -4702,6 +4782,9 @@ try {
       return { output: `Wrote ${String(text).length} characters to the clipboard.`, evidence: [] };
     }
     if (action === 'read') {
+      // A failed read must not leave a previous run's value available to a
+      // later save step. Treat outputVar as this read's result, not a cache.
+      if (ctx.run?.variables) delete ctx.run.variables[outputVar];
       // Some apps (notably Electron/VS Code derivatives) acknowledge a copy
       // click before the clipboard actually changes. Poll briefly instead of
       // failing on the first empty read.
@@ -4709,7 +4792,8 @@ try {
       const retryMs = Math.max(100, Math.min(3000, num(p.retryMs, 400)));
       let text = '';
       for (let attempt = 1; attempt <= attempts; attempt++) {
-        text = remember(await readClipboardText());
+        const rawText = await readClipboardText();
+        text = p.trim === false ? String(rawText ?? '') : String(rawText ?? '').replace(/^\s+|\s+$/g, '');
         if (text.length >= minChars) break;
         if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, retryMs));
       }
@@ -4721,6 +4805,7 @@ try {
           `Clipboard has ${text.length} characters but not the expected text “${expectedText.slice(0, 120)}”: “${text.slice(0, 120).replace(/\s+/g, ' ')}”`
         );
       }
+      remember(text);
       return { output: `Read ${text.length} characters from the clipboard: ${text.slice(0, 180).replace(/\s+/g, ' ')}`, evidence: [] };
     }
     if (action === 'clear') {
@@ -5658,7 +5743,11 @@ try {
     await executeStep({ type: 'focusWindow', name: 'Focus target window', params: { title }, timeoutMs: 15000 }, ctx);
 
     const labels = elementLabels(requested);
-    const controlTypes = [...new Set([str(p.controlType).trim(), ''])];
+    const requestedType = str(p.controlType).trim();
+    const controlTypes = requestedType ? [requestedType] : [''];
+    const requestedButton = str(p.button, 'left').toLowerCase();
+    const requestedClicks = Math.max(1, Math.min(2, Number(p.clicks) || 1));
+    const canInvoke = requestedButton === 'left' && requestedClicks === 1;
     let el = { found: false, reason: 'not searched' };
     let matchedLabel = '';
     let matchedType = '';
@@ -5667,7 +5756,14 @@ try {
     while (true) {
       outer: for (const label of labels) {
         for (const controlType of controlTypes) {
-          el = await findUiElement({ window: title, name: label, controlType, preferLast: p.preferLast === true, preferRight: p.preferRight === true });
+          el = await findUiElement({
+            window: title,
+            name: label,
+            controlType,
+            preferLast: p.preferLast === true,
+            preferRight: p.preferRight === true,
+            invoke: canInvoke,
+          });
           if (el.found) {
             matchedLabel = label;
             matchedType = controlType;
@@ -5723,6 +5819,16 @@ try {
       const x = Math.round(el.x);
       const y = Math.round(el.y);
       el.name = el.name || matchedLabel;
+      // Invoke accessible buttons directly when they expose InvokePattern.
+      // This works for webview controls whose UI Automation hit target is not
+      // the visible button center (for example Kiro's Copy message button).
+      if (el.invoked) {
+        return {
+          output: `Clicked “${el.name || requested}” via UI Automation InvokePattern.`,
+          clickPoint: { x, y, method: 'UI Automation InvokePattern', name: String(el.name || requested).slice(0, 80), window: title },
+          evidence: [],
+        };
+      }
       return clickFound(
         x,
         y,

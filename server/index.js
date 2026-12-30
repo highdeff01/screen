@@ -30,11 +30,13 @@ import {
   cancelDownload,
   downloadModel,
   installLlamaCpp,
+  installLocalVisionModel,
   installOllama,
   localModelStatus,
   startLlamaServer,
   stopLlamaServer,
 } from './local-model.js';
+import { DEFAULT_FAST_CHAT_TEXT_ENDPOINT, DEFAULT_FAST_CHAT_VISION_ENDPOINT, normalizeFastChatEndpoint } from './fast-chat-lan.js';
 import { loopStatus, reviewPendingVerifications, startVerificationLoop, stopVerificationLoop } from './verification-loop.js';
 import {
   aiResolveConflicts,
@@ -79,6 +81,20 @@ import {
   updateLink,
 } from './connector.js';
 import { answerRequest, ask, cancelRequest, listInbox, waitRequest } from './inbox.js';
+import {
+  applyAnswerToWorkflow,
+  answerAiRequest,
+  askAiRequest,
+  cancelAiRequest,
+  decideTradeoff,
+  findAiRequest,
+  listAiRequests,
+  replicationCheck,
+  requestsStatus,
+  recheckAiRequest,
+  settlePlan,
+  verifyElements,
+} from './requests.js';
 import { drain, enqueue, pipelineStatus, pipelineSettings, registerHandler, runNow as pipelineRunNow, startPipeline, stopPipeline } from './pipeline.js';
 import { createSnapshot, diffSnapshots, restoreSnapshot, snapshotStatus, transferBetween } from './snapshots.js';
 import { addSecondOpinion, lensList } from './second-opinion.js';
@@ -156,7 +172,7 @@ import {
 } from './sentinel.js';
 import { shareStatus, startShare, stopShare } from './share.js';
 import { escalateBacklog, escalateFailedRun, escalationStatus } from './auto-escalation.js';
-import { chatWithProjectMemory, getHistory, clearHistory, health, parseJsonLoose, chat, listModels, getMemoryStats, summarizeConversation } from './llm.js';
+import { chatWithProjectMemory, getHistory, clearHistory, health, parseJsonLoose, chat, listModels, getMemoryStats, summarizeConversation, validateChatImage } from './llm.js';
 import { ensureGateway, gatewayStatus, stopGateway } from './gateway.js';
 import { estimateTokens } from './context.js';
 import { readTextChunk, writeTextChunk, digestForSummary, isTextFile } from './longfiles.js';
@@ -177,6 +193,16 @@ import { prepareRecovery, finalizeRecoveryPack, applyRecoveryPack, listRecoveryP
 import { activePresenter, listPositionMemory, presenterUserInput } from './foreground-presenter.js';
 import { latestMonitorSuggestions, monitorState, startLiveMonitor, stopLiveMonitor } from './live-monitor.js';
 import { observerState } from './app-observer.js';
+import {
+  applyOverseerSuggestion,
+  dismissOverseerSuggestion,
+  latestOverseerSuggestions,
+  overseerSample,
+  overseerState,
+  resetOverseer,
+  startOverseer,
+  stopOverseer,
+} from './overseer.js';
 import { warmRunspace } from './runspace.js';
 import { livePreview } from './live-preview.js';
 import { vision } from './vision-engine.js';
@@ -276,6 +302,7 @@ import {
   createRun,
   findRun,
   summary,
+  subscribeRunProgress,
   cancelRun,
   controlRun,
   retryRun,
@@ -321,6 +348,7 @@ import {
   addNote as addMirrorNote,
   addThought,
   buildDeck,
+  captureFrame,
   createApproval,
   decideApproval,
   frameFile,
@@ -331,6 +359,7 @@ import {
   saveExtract,
   setLane,
   setMirrorSettings,
+  subscribeMirror,
   waitApproval,
 } from './mirror.js';
 import {
@@ -343,6 +372,8 @@ import {
   closeTask,
   compareFileVersions,
   continueTasks,
+  captureSimulation,
+  createSimulation,
   fileVersions,
   interpretRequest,
   listBaselines,
@@ -352,8 +383,11 @@ import {
   listJobs as listWorkbenchJobs,
   listPipelines,
   listProjects,
+  listSimulations as listWorkbenchSimulations,
   launchApp,
   makeFilm,
+  makeSlideshow,
+  planScenes,
   filmCapability,
   filmFile,
   listFilms as listWorkbenchFilms,
@@ -363,6 +397,7 @@ import {
   readBackup,
   readJob as readWorkbenchJob,
   readWorkspaceFile,
+  readSimulation,
   renameWithReferenceUpdate,
   restoreVersion,
   runAgent,
@@ -373,6 +408,7 @@ import {
   sendToChat,
   setBaseline,
   setConsoleOrigin,
+  simulationScreenshot,
   startJob,
   startWatch,
   stopJob,
@@ -382,6 +418,8 @@ import {
   writeWorkspaceFile,
 } from './workbench.js';
 import { extractionBoard, recordFact, recordSource, resetExtraction } from './extraction.js';
+import { elementBoard, elementChecks } from './elements.js';
+import { startUpdateLoop, stopUpdateLoop, updatePass, updateState, suggestionTrace, resetUpdates } from './updates.js';
 import { buildAndTest, listPacks, readPackFile, retryPack, testPackFile } from './program-pack.js';
 import { armOperate, fillAndTest, inspectWindow, operate, operateState, shot as operateShot, shotFile } from './operate.js';
 import {
@@ -688,12 +726,12 @@ function buildState() {
     backup: backupStatus(),
     supervisor: supervisorStatus(),
     egress: egressStatus(),
-    live: liveStatus(),
     bridge: bridgeStatus(),
     envs: envStatus(),
     sentinel: sentinelStatus(),
     relay: relayStatus(),
     inbox: { open: listInbox({ status: 'open', limit: 12 }), lenses: lensList() },
+    aiRequests: requestsStatus(),
     pipeline: pipelineStatus(),
     snapshots: snapshotStatus(),
     actionLog: actionLogStatus(),
@@ -719,6 +757,7 @@ function buildState() {
     presenter: activePresenter(),
     live: monitorState(),
     observer: observerState(),
+    overseer: overseerState(),
     handoff: { notes: listNotes({ limit: 12 }), commands: listCommands().slice(0, 12) },
     liveSuggestions: latestMonitorSuggestions(),
     positionMemory: listPositionMemory(8),
@@ -1018,6 +1057,26 @@ route('GET', /^\/api\/live\/stream$/, async (req, res) => {
  * call: a lane waits on /wait and continues only when a human decides. */
 route('GET', /^\/api\/mirror$/, async (req, res) => sendJson(res, 200, mirrorState()));
 
+route('GET', /^\/api\/mirror\/stream$/, async (req, res) => {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+  });
+  const send = (event) => {
+    try { res.write(`data: ${JSON.stringify(event)}\n\n`); } catch { off(); }
+  };
+  let off = () => {};
+  off = subscribeMirror(send);
+  const current = mirrorState();
+  send({ type: 'snapshot', rev: current.rev, lastFrame: current.lastFrame, recentFrames: current.recentFrames, lanes: current.lanes, stats: current.stats, pending: current.pending });
+  const ping = setInterval(() => {
+    try { res.write(': ping\n\n'); } catch { clearInterval(ping); }
+  }, 25000);
+  ping.unref?.();
+  req.on('close', () => { clearInterval(ping); off(); });
+});
+
 route('PATCH', /^\/api\/mirror$/, async (req, res) => {
   const body = await readBody(req);
   sendJson(res, 200, setMirrorSettings(body || {}));
@@ -1027,6 +1086,12 @@ route('POST', /^\/api\/mirror\/frames$/, async (req, res) => {
   const body = await readBody(req);
   const out = await ingestFrame(body || {});
   sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/mirror\/capture$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = captureFrame(body || {});
+  sendJson(res, out.ok ? 202 : 400, out);
 });
 
 route('PATCH', /^\/api\/mirror\/lanes\/([1-5])$/, async (req, res, [id]) => {
@@ -1364,9 +1429,63 @@ route('POST', /^\/api\/workbench\/launch$/, async (req, res) => {
   sendJson(res, out.ok ? 200 : 400, out);
 });
 
+route('GET', /^\/api\/workbench\/simulations$/, async (req, res, match, url) => {
+  sendJson(res, 200, { ok: true, simulations: listWorkbenchSimulations({ project: url?.searchParams?.get('project') || '' }) });
+});
+
+route('POST', /^\/api\/workbench\/simulations$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await createSimulation(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/simulations\/([^/]+)\/screenshot$/, async (req, res, [id]) => {
+  const out = await captureSimulation(id);
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('GET', /^\/api\/workbench\/simulations\/([^/]+)\/screenshot\.png$/, async (req, res, [id]) => {
+  const found = simulationScreenshot(id);
+  if (!found) return fail(res, 404, 'No screenshot has been captured for this simulation yet.');
+  const stat = fs.statSync(found.file);
+  res.writeHead(200, {
+    'content-type': found.type,
+    'content-length': stat.size,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  fs.createReadStream(found.file).pipe(res);
+});
+
+route('GET', /^\/api\/workbench\/simulations\/([^/]+)\/app$/, async (req, res, [id]) => {
+  const item = readSimulation(id);
+  if (!item) return fail(res, 404, 'Simulation not found.');
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'",
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+  });
+  res.end(item.html);
+});
+
 route('GET', /^\/api\/workbench\/films$/, async (req, res) => {
   const out = await filmCapability();
   sendJson(res, 200, out);
+});
+
+// A slideshow: the same scenes as a film, as one HTML file that opens anywhere.
+// The model's reading of the work: who is in it, what they want, the flow.
+route('POST', /^\/api\/workbench\/plan$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await planScenes(body?.scenes || [], { title: body?.title || '', goal: body?.goal || '' });
+  sendJson(res, out.ok ? 200 : 400, out);
+});
+
+route('POST', /^\/api\/workbench\/slideshows$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = await makeSlideshow(body || {});
+  sendJson(res, out.ok ? 200 : 400, out);
 });
 
 route('POST', /^\/api\/workbench\/films$/, async (req, res) => {
@@ -1386,7 +1505,8 @@ route('GET', /^\/api\/workbench\/films\/([^/]+)$/, async (req, res, [name]) => {
     return fail(res, 500, error.message);
   }
   res.writeHead(200, {
-    'content-type': 'video/mp4',
+    // The folder holds films and the slideshows written beside them.
+    'content-type': /\.html$/i.test(found.name) ? 'text/html; charset=utf-8' : 'video/mp4',
     'content-length': stat.size,
     'cache-control': 'no-store',
     'accept-ranges': 'bytes',
@@ -1496,6 +1616,52 @@ route('POST', /^\/api\/sources\/project$/, async (req, res) => {
 
 /* ---------------- Extraction: the three boxes that fill in as work happens ---------- */
 route('GET', /^\/api\/extraction$/, async (req, res) => sendJson(res, 200, extractionBoard()));
+
+/* ---------------- Elements: every line on the screens it read, with its box ------- */
+// Reading takes a moment (one OCR pass per frame it has not read yet), so the
+// page asks for this on its own and keeps asking while it is open.
+route('GET', /^\/api\/workbench\/elements$/, async (req, res) => {
+  const limit = Math.max(1, Math.min(12, Number(new URL(req.url, 'http://x').searchParams.get('frames')) || 12));
+  const board = await elementBoard({ limit });
+  sendJson(res, 200, { ...board, checks: elementChecks(board) });
+});
+
+/* ---------------- Updates: a suggestion per element, into the file that owns it ---- */
+route('GET', /^\/api\/workbench\/updates$/, async (req, res) => sendJson(res, 200, updateState()));
+
+// One pass now. Without write it only says what it would do, so a pass can be
+// looked at before anything is changed on disk.
+route('POST', /^\/api\/workbench\/updates$/, async (req, res) => {
+  const body = await readBody(req);
+  // Both test-and-retry and the fix step need the local model to answer: start
+  // it before the pass rather than letting the pass report a dead model.
+  if (body?.fix || body?.test) {
+    await ensureLlamaServer().catch(() => null);
+  }
+  const out = await updatePass({
+    write: Boolean(body?.write),
+    limit: Number(body?.limit) || 4,
+    test: Boolean(body?.test),
+    attempts: Number(body?.attempts) || 2,
+    fix: Boolean(body?.fix),
+  });
+  sendJson(res, out.ok ? 200 : 400, { ...out, state: updateState() });
+});
+
+route('POST', /^\/api\/workbench\/updates\/loop$/, async (req, res) => {
+  const body = await readBody(req);
+  const out = body?.running === false
+    ? stopUpdateLoop()
+    : startUpdateLoop({ everyMs: Number(body?.everyMs) || 60000, write: Boolean(body?.write) });
+  sendJson(res, 200, { ...out, state: updateState() });
+});
+
+route('GET', /^\/api\/workbench\/updates\/suggestion\/([^/]+)$/, async (req, res, [id]) => {
+  const out = suggestionTrace(decodeURIComponent(id));
+  sendJson(res, out.ok ? 200 : 404, out);
+});
+
+route('DELETE', /^\/api\/workbench\/updates$/, async (req, res) => sendJson(res, 200, { ...resetUpdates(), state: updateState() }));
 
 // The model pushes what it learned, and which page/file it learned it from.
 route('POST', /^\/api\/extraction$/, async (req, res) => {
@@ -1951,6 +2117,99 @@ route('POST', /^\/api\/inbox\/([^/]+)\/answer$/, async (req, res, [id]) => {
 route('POST', /^\/api\/inbox\/([^/]+)\/cancel$/, async (req, res, [id]) => {
   try {
     sendJson(res, 200, { ok: true, request: cancelRequest(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+/* ---------------- AI requests: checked answers and workflow handoff -------- */
+route('GET', /^\/api\/ai-requests$/, async (req, res, _params, url) => {
+  const status = url.searchParams.get('status');
+  const requester = url.searchParams.get('requester');
+  sendJson(res, 200, {
+    ok: true,
+    requests: listAiRequests({ status, requester, limit: 60 }),
+    status: requestsStatus(),
+  });
+});
+
+route('POST', /^\/api\/ai-requests$/, async (req, res) => {
+  try {
+    const body = await readBody(req);
+    sendJson(res, 200, { ok: true, request: askAiRequest(body) });
+  } catch (err) {
+    fail(res, 400, err.message);
+  }
+});
+
+route('GET', /^\/api\/ai-requests\/([^/]+)$/, async (req, res, [id]) => {
+  const request = findAiRequest(id);
+  if (!request) return fail(res, 404, 'Request not found');
+  sendJson(res, 200, { ok: true, request });
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/answer$/, async (req, res, [id]) => {
+  try {
+    const body = await readBody(req);
+    sendJson(res, 200, { ok: true, request: answerAiRequest(id, body) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/recheck$/, async (req, res, [id]) => {
+  try {
+    const body = await readBody(req);
+    sendJson(res, 200, { ok: true, request: recheckAiRequest(id, body.observed ?? body.value) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/verify-elements$/, async (req, res, [id]) => {
+  try {
+    const body = await readBody(req);
+    sendJson(res, 200, { ok: true, elements: verifyElements(id, body.observed || []), request: findAiRequest(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/replication$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, replication: replicationCheck(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/tradeoff$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, tradeoff: decideTradeoff(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/settle-plan$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, plan: settlePlan(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/apply$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, ...applyAnswerToWorkflow(id) });
+  } catch (err) {
+    fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
+  }
+});
+
+route('POST', /^\/api\/ai-requests\/([^/]+)\/cancel$/, async (req, res, [id]) => {
+  try {
+    sendJson(res, 200, { ok: true, request: cancelAiRequest(id) });
   } catch (err) {
     fail(res, err.message === 'Request not found' ? 404 : 400, err.message);
   }
@@ -2516,6 +2775,25 @@ route('POST', /^\/api\/local-model\/install$/, async (req, res) => {
   }
 });
 
+route('POST', /^\/api\/local-model\/vision\/install$/, async (req, res) => {
+  let body = {};
+  try {
+    body = await readBody(req);
+  } catch {
+    return fail(res, 400, 'Invalid request body');
+  }
+  try {
+    const result = await installLocalVisionModel(String(body?.model || 'qwen3-vl:2b-instruct-q4_K_M'));
+    db().settings.localVisionModelName = result.model;
+    db().settings.localVisionModelDownloadedName = result.model;
+    db().settings.visionModelSource = 'local-ollama';
+    persist();
+    return sendJson(res, 200, { ok: true, ...result, settings: db().settings });
+  } catch (err) {
+    return fail(res, 502, err.message);
+  }
+});
+
 route('POST', /^\/api\/local-model\/start$/, async (req, res) => {
   const body = await readBody(req);
   try {
@@ -2598,22 +2876,81 @@ route('POST', /^\/api\/live-map$/, async (req, res) => {
   return sendJson(res, 200, { ok: true, reused: result.reused, sample: result.sample, map: result.map });
 });
 
-route('GET', /^\/api\/live\/monitor$/, async (req, res) => sendJson(res, 200, { ok: true, monitor: monitorState(), observer: observerState() }));
+route('GET', /^\/api\/live\/monitor$/, async (req, res) => sendJson(res, 200, { ok: true, monitor: monitorState(), observer: observerState(), overseer: overseerState() }));
 route('POST', /^\/api\/live\/monitor$/, async (req, res) => {
   try {
     const body = await readBody(req);
     const action = String(body.action || 'start').toLowerCase();
-    if (action === 'stop') return sendJson(res, 200, { ok: true, monitor: stopLiveMonitor() });
+    if (action === 'stop') {
+      const monitor = stopLiveMonitor();
+      const overseer = stopOverseer();
+      return sendJson(res, 200, { ok: true, monitor, overseer });
+    }
     if (action !== 'start') return fail(res, 400, 'action must be start or stop');
     const monitor = startLiveMonitor({
       intervalMs: body.intervalMs,
       capture: body.capture,
       captureMinMs: body.captureMinMs,
     });
+    const overseer = monitor.running ? startOverseer() : overseerState();
     logActivity('monitor', `Live watch ${monitor.running ? 'started' : 'unavailable'} (${monitor.intervalMs}ms, ${monitor.capture ? 'captures on' : 'captures off'})`);
-    sendJson(res, 200, { ok: true, monitor });
+    sendJson(res, 200, { ok: true, monitor, overseer });
   } catch (err) {
     fail(res, 500, err.message);
+  }
+});
+
+route('GET', /^\/api\/overseer$/, async (req, res) =>
+  sendJson(res, 200, { ok: true, overseer: overseerState(), suggestions: latestOverseerSuggestions(8) })
+);
+route('POST', /^\/api\/overseer$/, async (req, res) => {
+  let body;
+  try {
+    body = await readBody(req);
+  } catch {
+    return fail(res, 400, 'Invalid request body');
+  }
+  const action = String(body?.action || 'sample').toLowerCase();
+  try {
+    if (action === 'start') {
+      let monitor = monitorState();
+      if (!monitor.running) monitor = startLiveMonitor();
+      if (!monitor.running) return fail(res, 503, monitor.error || 'Live monitoring is unavailable.');
+      const overseer = startOverseer({ intervalMs: body.intervalMs });
+      logActivity('overseer', `Screen overseer started (${overseer.intervalMs}ms)`);
+      return sendJson(res, 200, { ok: true, overseer, monitor });
+    }
+    if (action === 'stop') return sendJson(res, 200, { ok: true, overseer: stopOverseer() });
+    if (action === 'reset') return sendJson(res, 200, { ok: true, overseer: resetOverseer() });
+    if (action === 'sample') {
+      const sample = overseerSample({ monitor: monitorState() });
+      return sendJson(res, 200, { ok: true, overseer: overseerState(), sample });
+    }
+    return fail(res, 400, 'action must be start, stop, reset or sample');
+  } catch (err) {
+    fail(res, 500, err.message);
+  }
+});
+route('POST', /^\/api\/overseer\/([^/]+)\/dismiss$/, async (req, res, [id]) => {
+  const suggestion = dismissOverseerSuggestion(id);
+  if (!suggestion) return fail(res, 404, 'Overseer suggestion not found');
+  persist();
+  sendJson(res, 200, { ok: true, suggestion, overseer: overseerState() });
+});
+route('POST', /^\/api\/overseer\/([^/]+)\/apply$/, async (req, res, [id]) => {
+  let body;
+  try {
+    body = await readBody(req);
+  } catch {
+    body = {};
+  }
+  try {
+    const applied = applyOverseerSuggestion(id, body?.workflowId);
+    persist();
+    logActivity('overseer', `Applied overseer suggestion to “${applied.workflow.name}”`, { workflowId: applied.workflow.id });
+    sendJson(res, 200, { ok: true, ...applied, overseer: overseerState() });
+  } catch (err) {
+    fail(res, 400, err.message);
   }
 });
 
@@ -4081,6 +4418,26 @@ route('POST', /^\/api\/runs\/([^/]+)\/run-live$/, async (req, res, [id]) => {
   sendJson(res, 200, { ok: true, run: findRun(run.id) });
 });
 
+route('GET', /^\/api\/runs\/stream$/, async (req, res) => {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+  });
+  let off = () => {};
+  const send = (event) => {
+    try { res.write(`data: ${JSON.stringify(event)}\n\n`); } catch { off(); }
+  };
+  off = subscribeRunProgress(send);
+  const active = db().runs.filter((run) => ['queued', 'running'].includes(run.status)).map(summary);
+  send({ type: 'snapshot', runs: active, at: Date.now() });
+  const ping = setInterval(() => {
+    try { res.write(': ping\n\n'); } catch { clearInterval(ping); }
+  }, 25000);
+  ping.unref?.();
+  req.on('close', () => { clearInterval(ping); off(); });
+});
+
 route('GET', /^\/api\/runs\/([^/]+)$/, async (req, res, [id]) => {
   const run = findRun(id);
   if (!run) return fail(res, 404, 'Run not found');
@@ -5155,13 +5512,79 @@ route('POST', /^\/api\/files\/summarize$/, async (req, res) => {
 });
 
 /* ---------------- Chat & history ---------------- */
+async function checkedChatImage(image) {
+  if (image == null || image === '') return { ok: true, image: null };
+  const settings = { ...db().settings };
+  const checked = validateChatImage(image, settings);
+  if (!checked.ok) return checked;
+  if (['local-ollama', 'fast-chat-lan', 'cloud'].includes(settings.visionModelSource)) {
+    return { ok: true, image: checked.base64, imageMime: checked.mime, settings };
+  }
+  const available = await listModels(true, { store: false, settings });
+  if (!available.ok) return { ok: false, error: `Could not verify vision support: ${available.error}` };
+  const model = available.models.find((entry) => entry.name === settings.model);
+  if (!model) return { ok: false, error: `The configured model ${settings.model || '(none)'} could not be verified.` };
+  if (!model.capabilities?.includes('vision')) {
+    return { ok: false, error: `Model ${model.name} does not advertise vision support.` };
+  }
+  return { ok: true, image: checked.base64, imageMime: checked.mime, settings };
+}
+
 route('POST', /^\/api\/chat$/, async (req, res) => {
   const body = await readBody(req);
   const message = String(body.message || '').trim();
-  if (!message) return fail(res, 400, 'Message is required');
-  const reply = await chatWithProjectMemory(message);
+  if (!message && !body.image) return fail(res, 400, 'Message is required');
+  const image = await checkedChatImage(body.image);
+  if (!image.ok) return fail(res, 400, image.error);
+  const prompt = message || 'Describe the attached image.';
+  const reply = await chatWithProjectMemory(prompt, image.image ? { image: image.image, imageMime: image.imageMime, settings: image.settings } : {});
   if (!reply.ok) return sendJson(res, 200, { ok: false, error: reply.error, history: getHistory(), memory: getMemoryStats() });
   sendJson(res, 200, { ok: true, reply: reply.content, ms: reply.ms, model: reply.model, context: reply.context, history: getHistory(), memory: getMemoryStats() });
+});
+
+route('POST', /^\/api\/chat\/stream$/, async (req, res) => {
+  const body = await readBody(req);
+  const message = String(body.message || '').trim();
+  if (!message && !body.image) return fail(res, 400, 'Message is required');
+  const image = await checkedChatImage(body.image);
+  if (!image.ok) return fail(res, 400, image.error);
+  const prompt = message || 'Describe the attached image.';
+  const controller = new AbortController();
+  const abortIfClosed = () => {
+    if (!res.writableEnded) controller.abort(new Error('The chat viewer disconnected.'));
+  };
+  req.on('aborted', abortIfClosed);
+  res.on('close', abortIfClosed);
+  res.writeHead(200, {
+    'content-type': 'application/x-ndjson; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-accel-buffering': 'no',
+    connection: 'keep-alive',
+  });
+  res.flushHeaders?.();
+  const send = (event) => {
+    if (!res.destroyed) res.write(`${JSON.stringify(event)}\n`);
+  };
+  try {
+    const reply = await chatWithProjectMemory(prompt, {
+      ...(image.image ? { image: image.image, imageMime: image.imageMime, settings: image.settings } : {}),
+      signal: controller.signal,
+      onToken: (token) => send({ type: 'token', token: String(token || '') }),
+    });
+    send({
+      type: 'done',
+      ok: Boolean(reply.ok),
+      ...(reply.ok ? { reply: reply.content, ms: reply.ms, model: reply.model, context: reply.context } : { error: reply.error }),
+      history: getHistory(),
+      memory: getMemoryStats(),
+    });
+  } catch (err) {
+    send({ type: 'done', ok: false, error: String(err.message || err).slice(0, 400), history: getHistory(), memory: getMemoryStats() });
+  } finally {
+    req.removeListener('aborted', abortIfClosed);
+    res.removeListener('close', abortIfClosed);
+    if (!res.destroyed) res.end();
+  }
 });
 
 route('GET', /^\/api\/history$/, async (req, res) =>
@@ -5215,12 +5638,45 @@ route('PATCH', /^\/api\/settings$/, async (req, res) => {
     s.targetPlatform = targetPlatform;
   }
   if (body.apiStyle !== undefined) s.apiStyle = body.apiStyle === 'openai' ? 'openai' : 'ollama';
+  if (body.apiKeyEnv !== undefined) {
+    const keyEnv = String(body.apiKeyEnv || '').trim();
+    if (keyEnv && !/^[a-z_][a-z0-9_]{0,127}$/i.test(keyEnv)) return fail(res, 400, 'apiKeyEnv must be an environment variable name');
+    s.apiKeyEnv = keyEnv;
+  }
   if (body.localModelEnabled !== undefined) s.localModelEnabled = Boolean(body.localModelEnabled);
   if (body.localModelProvider !== undefined) {
-    s.localModelProvider = body.localModelProvider === 'ollama' ? 'ollama' : 'llamacpp';
+    s.localModelProvider = ['ollama', 'fast-chat-lan'].includes(body.localModelProvider) ? body.localModelProvider : 'llamacpp';
   }
   if (body.localModelFile !== undefined) s.localModelFile = String(body.localModelFile || '').trim();
   if (body.localModelName !== undefined) s.localModelName = String(body.localModelName || '').trim();
+  if (body.localVisionModelName !== undefined) {
+    const modelName = String(body.localVisionModelName || '').trim();
+    if (!/^[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i.test(modelName) || modelName.length > 160) {
+      return fail(res, 400, 'localVisionModelName must be a valid Ollama model name');
+    }
+    s.localVisionModelName = modelName;
+  }
+  if (body.fastChatTextEndpoint !== undefined) {
+    try { s.fastChatTextEndpoint = normalizeFastChatEndpoint(body.fastChatTextEndpoint, DEFAULT_FAST_CHAT_TEXT_ENDPOINT); }
+    catch (error) { return fail(res, 400, error.message); }
+  }
+  if (body.fastChatVisionEndpoint !== undefined) {
+    try { s.fastChatVisionEndpoint = normalizeFastChatEndpoint(body.fastChatVisionEndpoint, DEFAULT_FAST_CHAT_VISION_ENDPOINT); }
+    catch (error) { return fail(res, 400, error.message); }
+  }
+  for (const key of ['fastChatTextModelName', 'fastChatVisionModelName']) {
+    if (body[key] === undefined) continue;
+    const modelName = String(body[key] || '').trim();
+    if (modelName && !/^[a-z0-9][a-z0-9._:/-]{0,159}$/i.test(modelName)) return fail(res, 400, `${key} contains unsupported characters`);
+    s[key] = modelName;
+  }
+  if (body.visionModelSource !== undefined) {
+    const source = String(body.visionModelSource);
+    if (!['configured', 'local-ollama', 'fast-chat-lan', 'cloud'].includes(source)) {
+      return fail(res, 400, 'visionModelSource must be configured, local-ollama, fast-chat-lan, or cloud');
+    }
+    s.visionModelSource = source;
+  }
   if (body.localModelPort !== undefined) {
     const port = Number(body.localModelPort);
     s.localModelPort = Number.isFinite(port) ? Math.max(1024, Math.min(65535, Math.round(port))) : 8399;
@@ -5931,6 +6387,14 @@ server.listen(PORT, HOST, () => {
   started = true;
   onListening();
 });
+  server.listen(PORT, HOST);
+});
+
+// A listen callback is added again on every attempt, so a retry would run the
+// startup once for each port that was taken. One listener on the event runs it
+// once, when a port actually binds.
+server.once('listening', onListening);
+server.listen(PORT, HOST);
 
 async function onListening() {
   // The workbench needs this console's own address as soon as it answers, so a
