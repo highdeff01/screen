@@ -76,7 +76,8 @@ if (-not $started.ok -or -not $started.run.id) { throw "Sightline did not start 
 $runId = [string]$started.run.id
 Write-Host "Live run $runId started in workflow $workflowId. Watching Sightline..."
 
-$deadline = [DateTimeOffset]::UtcNow.AddSeconds([Math]::Max(30, $RunTimeoutSeconds))
+$effectiveTimeoutSeconds = [Math]::Max(30, $RunTimeoutSeconds)
+$deadline = [DateTimeOffset]::UtcNow.AddSeconds($effectiveTimeoutSeconds)
 do {
   Start-Sleep -Seconds 2
   $runEnvelope = Invoke-SightlineApi -Path "/api/runs/$runId"
@@ -84,7 +85,7 @@ do {
   if ($run.status -notin @('queued', 'running')) { break }
 } while ([DateTimeOffset]::UtcNow -lt $deadline)
 
-if ($run.status -in @('queued', 'running')) { throw "Run $runId did not finish within $RunTimeoutSeconds seconds. Inspect it in Sightline before retrying." }
+if ($run.status -in @('queued', 'running')) { throw "Run $runId did not finish within $effectiveTimeoutSeconds seconds. Inspect it in Sightline before retrying." }
 if ($run.status -ne 'passed') {
   $summary = ($run.steps | ForEach-Object { "$($_.name): $($_.status) $($_.error)" }) -join [Environment]::NewLine
   throw "Run $runId finished as '$($run.status)'. Review workflow $workflowId in Sightline.`n$summary"
