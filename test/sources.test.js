@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'sources-test-'));
 process.env.SIGHTLINE_WORKBENCH_DATA = path.join(TMP, 'data');
@@ -76,7 +77,8 @@ test('a token is stored locally but never handed back', () => {
   assert.ok(onDisk.includes('ghp_secret_value_9876'), 'it is on disk, where it belongs');
 });
 
-test('a connection cannot be pointed at another host or climb out of its base', async () => {
+test('a connection cannot be pointed at another host or climb out of its base', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   assert.match(src.createSource({ name: 'bad scheme', kind: 'github', baseUrl: 'ftp://example.com' }).error, /http/i);
   assert.match(src.createSource({ name: 'with credentials', kind: 'github', baseUrl: 'https://me:pw@example.com' }).error, /token/i);
 
@@ -93,7 +95,8 @@ test('a connection cannot be pointed at another host or climb out of its base', 
   assert.match(out.error, /climb/i);
 });
 
-test('a connection test carries the token and reports a refusal in words', async () => {
+test('a connection test carries the token and reports a refusal in words', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const created = src.createSource({ name: 'echo', kind: 'openai', baseUrl, token: 'tok_123456789', probe: '/api/echo' });
   assert.equal(created.ok, true, created.error);
   const out = await src.testSource(created.source.id);
@@ -110,7 +113,8 @@ test('a connection test carries the token and reports a refusal in words', async
   assert.match(refused.detail, /refused/i);
 });
 
-test('a repository is read as a project card', async () => {
+test('a repository is read as a project card', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const created = src.createSource({ name: 'stub GitHub', kind: 'github', baseUrl });
   const out = await src.githubProject({ repo: 'https://github.com/me/demo.git', sourceId: created.source.id });
   assert.equal(out.ok, true, out.error);
@@ -128,7 +132,8 @@ test('a repository is read as a project card', async () => {
   assert.match(bad.error, /owner\/name/);
 });
 
-test('an openai connection lists its models', async () => {
+test('an openai connection lists its models', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const created = src.createSource({ name: 'stub OpenAI', kind: 'openai', baseUrl });
   const out = await src.openaiInfo({ sourceId: created.source.id });
   assert.equal(out.ok, true, out.error);
@@ -240,6 +245,11 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
 });
 
 test('a folder inside the project is not a reference path, and sources state is summarised', () => {
+  // Keep this summary check independent from the optional HTTP-backed source
+  // tests above; restricted runtimes skip those connection probes.
+  src.createSource({ name: 'summary GitHub', kind: 'github' });
+  src.createSource({ name: 'summary OpenCode', kind: 'opencode' });
+  src.createSource({ name: 'summary OpenAI', kind: 'openai' });
   assert.match(src.addRoot({ path: process.cwd() }).error, /inside the project/i);
   const state = src.sourcesState();
   assert.equal(state.ok, true);

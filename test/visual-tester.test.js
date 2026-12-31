@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { loopbackAvailable } from './support/loopback.js';
 
 const root = process.cwd();
 const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-visual-tester-'));
@@ -51,7 +52,8 @@ test('status validates the URL and honours a settings-configured endpoint', () =
   assert.equal(status.enabled, true);
 });
 
-test('testScreenshot refuses to run without configuration, then posts the protocol payload', async () => {
+test('testScreenshot refuses to run without configuration, then posts the protocol payload', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   await assert.rejects(() => tester.testScreenshot({ imagePath: 'x.png' }), /No visual tester connected/);
   const d = store.db();
   d.settings.visualTesterUrl = 'http://127.0.0.1:9/vtest';

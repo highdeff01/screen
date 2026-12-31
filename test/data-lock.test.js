@@ -7,6 +7,7 @@ import net from 'node:net';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { loopbackAvailable } from './support/loopback.js';
 import { claimDataFolder, releaseDataFolder } from '../server/data-lock.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -126,6 +127,7 @@ test('a stale lock left by a dead console is cleared and reported', async () => 
 });
 
 test('a second console on one data folder stops and names the console that owns it', { timeout: 90000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const cwd = tempApp();
   const firstPort = await freePort();
   const secondPort = await freePort();
@@ -166,11 +168,16 @@ async function stopTree(child) {
   const exited = once(child, 'exit');
   if (process.platform === 'win32') {
     // The watcher owns a separate child process, so end the tree rather than the watcher alone.
-    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    await Promise.race([once(killer, 'exit').catch(() => {}), sleep(3000)]);
   } else {
     child.kill('SIGTERM');
   }
-  await exited;
+  const stopped = await Promise.race([exited.then(() => true), sleep(3000).then(() => false)]);
+  if (!stopped) {
+    child.kill('SIGKILL');
+    await Promise.race([exited, sleep(3000)]);
+  }
 }
 
 function watchedConsole(dir) {
@@ -194,7 +201,7 @@ process.on('SIGTERM', () => {
   return script;
 }
 
-test('a node --watch reload hands the folder to the new child instead of refusing it', { timeout: 150000 }, async () => {
+test('a node --watch reload hands the folder to the new child instead of refusing it', { timeout: 45000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'data-lock-watch-'));
   const script = watchedConsole(dir);
   let log = '';
@@ -213,10 +220,9 @@ test('a node --watch reload hands the folder to the new child instead of refusin
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'console.lock'), 'utf8')).pid, first);
 
     // What an edit does: the watcher ends this child and starts the next one.
-    const touched = new Date();
-    fs.utimesSync(script, touched, touched);
+    fs.appendFileSync(script, '\n// trigger a real source edit for node --watch\n');
 
-    assert.ok(await waitFor(() => claimed().length >= 2), `the reload did not start a new child:\n${log}`);
+    assert.ok(await waitFor(() => claimed().length >= 2, 15000), `the reload did not start a new child:\n${log}`);
     const second = claimed()[1];
     assert.notEqual(second, first, 'the reload should be a new process');
     assert.doesNotMatch(log, /REFUSED/, 'the new child was refused the folder its predecessor was killed out of');

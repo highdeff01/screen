@@ -1,5 +1,9 @@
-import { isIP } from 'node:net';
+import { createConnection, isIP } from 'node:net';
 
+export const DEFAULT_FAST_CHAT_BRIDGE_HOST = '127.0.0.1';
+export const DEFAULT_FAST_CHAT_BRIDGE_PORT = 9514;
+// Legacy HTTP defaults remain for older settings clients. The native Fast
+// Chat LAN bridge uses the host/port settings above; vision uses its own API.
 export const DEFAULT_FAST_CHAT_TEXT_ENDPOINT = 'http://127.0.0.1:11435/v1/chat/completions';
 export const DEFAULT_FAST_CHAT_VISION_ENDPOINT = 'http://127.0.0.1:11437/v1/chat/completions';
 
@@ -20,6 +24,151 @@ function isPrivateHost(hostname) {
     (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
     (octets[0] === 192 && octets[1] === 168)
   );
+}
+
+export function normalizeFastChatBridgeHost(value, fallback = DEFAULT_FAST_CHAT_BRIDGE_HOST) {
+  const host = String(value || fallback).trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (!isPrivateHost(host)) {
+    throw new Error('Fast Chat LAN bridge host must be localhost or a private IP literal.');
+  }
+  return host;
+}
+
+export function normalizeFastChatBridgePort(value, fallback = DEFAULT_FAST_CHAT_BRIDGE_PORT) {
+  const port = Number(value || fallback);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new Error('Fast Chat LAN bridge port must be an integer between 1024 and 65535.');
+  }
+  return port;
+}
+
+function textContent(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => typeof part === 'string' ? part : String(part?.text || '')).filter(Boolean).join('\n');
+  }
+  return content == null ? '' : String(content);
+}
+
+export function fastChatBridgePrompt(messages) {
+  const rows = (Array.isArray(messages) ? messages : [])
+    .map((message) => ({ role: String(message?.role || 'user'), content: textContent(message?.content).trim() }))
+    .filter((message) => message.content);
+  const lastUserIndex = rows.map((message) => message.role).lastIndexOf('user');
+  const currentIndex = lastUserIndex >= 0 ? lastUserIndex : rows.length - 1;
+  const current = rows[currentIndex];
+  if (!current) throw new Error('Fast Chat LAN needs a non-empty user request.');
+  const system = rows.filter((message) => message.role === 'system').map((message) => message.content);
+  const history = rows.filter((message, index) => message.role !== 'system' && index !== currentIndex);
+  return [
+    system.length ? `Instructions:\n${system.join('\n\n')}` : '',
+    history.length ? `Recent conversation:\n${history.map((message) => `${message.role}: ${message.content}`).join('\n\n')}` : '',
+    `Current request:\n${current.content}`,
+  ].filter(Boolean).join('\n\n');
+}
+
+/** Ask the Fast Chat LAN bridge using its native newline-delimited JSON TCP protocol. */
+export function requestFastChatLan(messages, options = {}) {
+  const host = normalizeFastChatBridgeHost(options.host);
+  const port = normalizeFastChatBridgePort(options.port);
+  const prompt = fastChatBridgePrompt(messages);
+  const timeoutMs = Math.max(250, Number(options.timeoutMs) || 120_000);
+  if (options.signal?.aborted) return Promise.reject(new Error('Request cancelled.'));
+
+  return new Promise((resolve, reject) => {
+    const socket = (options.connect || createConnection)({ host, port });
+    socket.setNoDelay(true);
+    let settled = false;
+    let welcomed = false;
+    let submitted = false;
+    let buffer = '';
+    let answer = '';
+    let model = 'fast-chat-lan';
+    const timer = setTimeout(() => fail(new Error(`Fast Chat LAN bridge timed out at ${host}:${port}.`)), timeoutMs);
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abortFromCaller);
+      socket.removeAllListeners('data');
+      socket.destroy();
+    };
+    const finish = (content = answer) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const finalContent = String(content || '').trim();
+      if (!finalContent) reject(new Error('Fast Chat LAN bridge returned no answer.'));
+      else if (/^\(nothing came back\b/i.test(finalContent)) {
+        reject(new Error('Fast Chat LAN accepted the request but its model returned no answer. Check the Fast Chat model endpoint and runner log.'));
+      }
+      else resolve({ content: finalContent, model });
+    };
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const send = (message) => {
+      if (socket.destroyed) return false;
+      try {
+        socket.write(`${JSON.stringify(message)}\n`);
+        return true;
+      } catch (error) {
+        fail(error);
+        return false;
+      }
+    };
+    const abortFromCaller = () => fail(new Error(String(options.signal?.reason?.message || 'Request cancelled.')));
+
+    options.signal?.addEventListener('abort', abortFromCaller, { once: true });
+    socket.once('connect', () => {
+      if (!send({ ch: 'sys', type: 'hello', role: 'user', name: 'Sightline', live: false, version: '2026-11-24.1' })) return;
+    });
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      if (buffer.length > 4_000_000) return fail(new Error('Fast Chat LAN sent an oversized message.'));
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (!line) continue;
+        let message;
+        try { message = JSON.parse(line); } catch { continue; }
+        if (message?.ch === 'sys' && message?.type === 'welcome') {
+          welcomed = true;
+          model = String(message.engine || model).slice(0, 160);
+          if (!submitted) {
+            submitted = true;
+            send({ ch: 'user', text: prompt, user: 'Sightline' });
+          }
+        } else if (message?.ch === 'ai' && message?.final) {
+          answer = String(message.text || '').trim();
+          finish(answer);
+          return;
+        } else if (message?.ch === 'status' && message?.phase === 'done') {
+          finish(answer);
+          return;
+        } else if (message?.ch === 'ai-note' && message?.type === 'error') {
+          fail(new Error(String(message.text || 'Fast Chat LAN turn failed.').slice(0, 300)));
+          return;
+        }
+      }
+    });
+    socket.once('error', (error) => {
+      const reason = error?.code === 'ECONNREFUSED'
+        ? `Fast Chat LAN bridge is not listening at ${host}:${port}. Start it in serve mode, then retry.`
+        : `Fast Chat LAN bridge connection failed at ${host}:${port}: ${error.message}`;
+      fail(new Error(reason));
+    });
+    socket.once('close', () => {
+      if (!settled) {
+        fail(new Error(welcomed
+          ? 'Fast Chat LAN closed before returning an answer.'
+          : `Fast Chat LAN bridge at ${host}:${port} did not send its welcome message.`));
+      }
+    });
+  });
 }
 
 export function normalizeFastChatEndpoint(value, fallback = DEFAULT_FAST_CHAT_VISION_ENDPOINT) {

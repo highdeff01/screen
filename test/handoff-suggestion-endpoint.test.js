@@ -5,6 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const root = process.cwd();
 const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-handoff-suggestion-endpoint-'));
@@ -146,7 +147,8 @@ async function state(base) {
   return res.json();
 }
 
-test('accepting a hand-off draft saves it to the workflow and runs nothing', { timeout: 30000 }, async () => {
+test('accepting a hand-off draft saves it to the workflow and runs nothing', { timeout: 30000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   seedDb();
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;

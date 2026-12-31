@@ -70,16 +70,24 @@ function seed() {
       // A second engine on this machine, used when the endpoint above cannot
       // answer: a GGUF served by llama.cpp, or a local Ollama.
       localModelEnabled: true,
-      localModelProvider: 'llamacpp',
+      localModelProvider: 'fast-chat-lan',
       localModelFile: '',
       localModelName: 'qwen2.5:0.5b',
+      // Fast Chat is embedded in Sightline through the local Ollama API by
+      // default. The TCP service remains an opt-in compatibility mode.
+      fastChatLanIntegrated: true,
+      fastChatLanModelName: 'qwen3.5:2b',
+      fastChatLanHost: '127.0.0.1',
+      fastChatLanPort: 9514,
+      // Legacy HTTP runner fields stay readable for existing installs. The
+      // native Fast Chat LAN bridge uses the host/port settings above.
       fastChatTextEndpoint: 'http://127.0.0.1:11435/v1/chat/completions',
       fastChatTextModelName: '',
       fastChatVisionEndpoint: 'http://127.0.0.1:11437/v1/chat/completions',
       fastChatVisionModelName: '',
       localVisionModelName: 'qwen3-vl:2b-instruct-q4_K_M',
       localVisionModelDownloadedName: '',
-      visionModelSource: 'configured',
+      visionModelSource: 'fast-chat-lan',
       localModelPort: 8399,
       localModelAutoStart: true,
       targetPlatform: ['win32', 'linux', 'darwin', 'android'].includes(process.env.SIGHTLINE_TARGET_PLATFORM)
@@ -143,7 +151,7 @@ function seed() {
       replanAi: true,
       replanDesktop: true,
       replanMedia: true,
-      presenterSettleMs: 2000,
+      presenterSettleMs: 250,
       presenterInputPolicy: 'auto',
       presenterAutoContinueMs: 15000,
       companionEnabled: true,
@@ -706,10 +714,39 @@ function readDb() {
         matchedPatternTags: [],
         ...run,
       }));
+      const savedSettings = parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {};
+      const settings = { ...base.settings, ...savedSettings };
+      // 2000ms was the old shipped default. Move that default to the shorter
+      // verification pause so an existing install gets the speed fix too.
+      if (Number(savedSettings.presenterSettleMs) === 2000) settings.presenterSettleMs = 250;
+      const customConfiguredEndpoint = Boolean(
+        savedSettings.endpoint && savedSettings.endpoint !== base.settings.endpoint
+      );
+      const untouchedLocalBackup = savedSettings.localModelProvider === 'llamacpp' &&
+        !customConfiguredEndpoint &&
+        (!savedSettings.model || savedSettings.model === base.settings.model) &&
+        !String(savedSettings.localModelFile || '').trim() &&
+        (!savedSettings.localModelName || savedSettings.localModelName === 'qwen2.5:0.5b');
+      const unconfiguredVision = !savedSettings.visionModelSource || savedSettings.visionModelSource === 'configured';
+      if (savedSettings.fastChatLanIntegrated === undefined && untouchedLocalBackup && unconfiguredVision) {
+        // Upgrade untouched legacy defaults to the in-app Fast Chat route. A
+        // user who chose a GGUF or a vision endpoint keeps those choices.
+        settings.localModelProvider = 'fast-chat-lan';
+        settings.fastChatLanIntegrated = true;
+        settings.fastChatLanModelName = 'qwen3.5:2b';
+        settings.visionModelSource = 'fast-chat-lan';
+      } else if (savedSettings.fastChatLanIntegrated === undefined && savedSettings.localModelProvider === 'fast-chat-lan' && unconfiguredVision) {
+        settings.fastChatLanIntegrated = true;
+        settings.visionModelSource = 'fast-chat-lan';
+      } else if (!savedSettings.visionModelSource) {
+        // A legacy project with its own chat endpoint has not opted into the
+        // new local vision route. Keep those image calls on that endpoint.
+        settings.visionModelSource = 'configured';
+      }
       return {
         ...base,
         ...parsed,
-        settings: { ...base.settings, ...(parsed.settings || {}) },
+        settings,
         admin: parsed.admin || base.admin,
         workflows,
         runs,

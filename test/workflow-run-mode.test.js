@@ -7,6 +7,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const serverPath = path.resolve('server/index.js');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,6 +24,9 @@ async function startServer(t, available) {
   fs.writeFileSync(path.join(cwd, 'data', 'db.json'), JSON.stringify({
     settings: {
       dryRun: false, autoNotes: false, autoRecoverFailures: false,
+      // This suite tests run-mode routing, not the local backup model. Keep an
+      // empty-workflow auto-plan from waiting on an Ollama install on the host.
+      localModelEnabled: false,
       endpoint: 'http://127.0.0.1:1/api/chat', gatewayEnabled: false,
       continuityAutoContinue: false, continuityEnabled: false, continuityFrameWatch: false,
       companionEnabled: false, agentTickMs: 600000,
@@ -99,6 +103,7 @@ async function request(base, route, method = 'GET', body) {
 }
 
 test('live check reports unavailable backend and explicit live requests do not simulate silently', { timeout: 120000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const base = await startServer(t, false);
   const run = (body, id = 'wf_mode') => request(base, `/api/workflows/${id}/runs`, 'POST', body);
   const state = async () => (await request(base, '/api/state')).body;
@@ -156,6 +161,7 @@ test('live check reports unavailable backend and explicit live requests do not s
 });
 
 test('repository relay mutations require an authenticated local admin', { timeout: 120000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const base = await startServer(t, false);
   const blocked = [
     ['POST', '/api/relay/links', { name: 'repo', remote: 'https://example.test/repo.git' }],
@@ -194,6 +200,7 @@ test('repository relay mutations require an authenticated local admin', { timeou
 });
 
 test('verified backend permits saved and explicit live modes', { timeout: 120000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const base = await startServer(t, true);
   const readiness = await request(base, '/api/live/check', 'POST', {});
   assert.equal(readiness.body.available, true);

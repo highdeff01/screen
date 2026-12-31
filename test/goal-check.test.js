@@ -5,6 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 import {
   agentGoal,
@@ -306,7 +307,8 @@ async function request(base, route, method, body) {
   return { status: res.status, body: await res.json() };
 }
 
-test('the goal is saved on the agent and the check is recorded and served', { timeout: 30000 }, async () => {
+test('the goal is saved on the agent and the check is recorded and served', { timeout: 30000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   seedDb();
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;

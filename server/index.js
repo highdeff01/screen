@@ -36,7 +36,15 @@ import {
   startLlamaServer,
   stopLlamaServer,
 } from './local-model.js';
-import { DEFAULT_FAST_CHAT_TEXT_ENDPOINT, DEFAULT_FAST_CHAT_VISION_ENDPOINT, normalizeFastChatEndpoint } from './fast-chat-lan.js';
+import {
+  DEFAULT_FAST_CHAT_BRIDGE_HOST,
+  DEFAULT_FAST_CHAT_BRIDGE_PORT,
+  DEFAULT_FAST_CHAT_TEXT_ENDPOINT,
+  DEFAULT_FAST_CHAT_VISION_ENDPOINT,
+  normalizeFastChatBridgeHost,
+  normalizeFastChatBridgePort,
+  normalizeFastChatEndpoint,
+} from './fast-chat-lan.js';
 import { loopStatus, reviewPendingVerifications, startVerificationLoop, stopVerificationLoop } from './verification-loop.js';
 import {
   aiResolveConflicts,
@@ -5646,6 +5654,22 @@ route('PATCH', /^\/api\/settings$/, async (req, res) => {
   if (body.localModelEnabled !== undefined) s.localModelEnabled = Boolean(body.localModelEnabled);
   if (body.localModelProvider !== undefined) {
     s.localModelProvider = ['ollama', 'fast-chat-lan'].includes(body.localModelProvider) ? body.localModelProvider : 'llamacpp';
+  }
+  if (body.fastChatLanIntegrated !== undefined) s.fastChatLanIntegrated = Boolean(body.fastChatLanIntegrated);
+  if (body.fastChatLanModelName !== undefined) {
+    const modelName = String(body.fastChatLanModelName || '').trim();
+    if (!/^[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i.test(modelName) || modelName.length > 160) {
+      return fail(res, 400, 'fastChatLanModelName must be a valid Ollama model name');
+    }
+    s.fastChatLanModelName = modelName;
+  }
+  if (body.fastChatLanHost !== undefined) {
+    try { s.fastChatLanHost = normalizeFastChatBridgeHost(body.fastChatLanHost, DEFAULT_FAST_CHAT_BRIDGE_HOST); }
+    catch (error) { return fail(res, 400, error.message); }
+  }
+  if (body.fastChatLanPort !== undefined) {
+    try { s.fastChatLanPort = normalizeFastChatBridgePort(body.fastChatLanPort, DEFAULT_FAST_CHAT_BRIDGE_PORT); }
+    catch (error) { return fail(res, 400, error.message); }
   }
   if (body.localModelFile !== undefined) s.localModelFile = String(body.localModelFile || '').trim();
   if (body.localModelName !== undefined) s.localModelName = String(body.localModelName || '').trim();

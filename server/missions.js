@@ -2437,7 +2437,7 @@ export async function autoDecideMission(id) {
   return { acted: true, ...result, presentation };
 }
 
-export function retryMission(id) {
+export function retryMission(id, deps = {}) {
   const original = findMission(id);
   if (!original) throw new Error('Mission not found');
   const mission = createMission({
@@ -2447,7 +2447,7 @@ export function retryMission(id) {
     conditions: { ...original.conditions, maxAttempts: original.maxAttempts },
     trigger: 'retry',
   });
-  startMission(mission.id);
+  (deps.startMission || startMission)(mission.id);
   return mission;
 }
 

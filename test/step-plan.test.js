@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { loopbackAvailable } from './support/loopback.js';
 
 // The planner reads and writes the console's data dir, so it gets its own.
 const root = process.cwd();
@@ -51,7 +52,8 @@ test('open … and type … is one directive, unsupported work stays with the pl
   assert.equal(stepPlan.parseDirective('a long description of a workflow that should be planned by the model with history and screenshots'), null);
 });
 
-test('a directive that leaves clauses unassigned lets the model plan the whole goal', async () => {
+test('a directive that leaves clauses unassigned lets the model plan the whole goal', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const goal = 'chrome dan go to youtube type diamond lattice';
   // The parser can read the input but not the app ("chrome dan") or the site
   // ("youtube" is not a URL), so it must not answer with the two steps it did
@@ -281,7 +283,8 @@ test('screen review policy is clamped and only covers actions by default', () =>
   );
 });
 
-test('a plan repaired before the run still sees the validated shortcuts', async () => {
+test('a plan repaired before the run still sees the validated shortcuts', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const goal = 'Open Chrome, go to YouTube, and play a video';
   const draft = {
     steps: [

@@ -8,6 +8,7 @@ import net from 'node:net';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { localModelEndpoint, validateChatImage } from '../server/llm.js';
+import { loopbackAvailable } from './support/loopback.js';
 
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -27,6 +28,7 @@ test('image input requires a valid image and an explicit vision route', () => {
 });
 
 test('chat forwards an image locally and saves text without image bytes', { timeout: 30000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   let modelRequest;
   let redirectTargetHits = 0;
   const redirectTarget = http.createServer((_req, res) => {

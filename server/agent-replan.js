@@ -20,11 +20,51 @@ import { platformMethodGuidance, strategyBrief } from './strategy.js';
 import { matchAppHint } from './app-launch-hints.js';
 import { liveControl } from './platform.js';
 import { eligibleShortcuts, shortcutBrief } from './shortcuts.js';
+import { findingsBrief } from './vision-findings.js';
 
 const MAX_REPAIR_STEPS = 6;
 const MAX_REMAINING_STEPS = 12;
 const MAX_LESSONS = 80;
 const MAX_SHORTCUTS = 4;
+
+export function formatReplanScreenObservation(observation = null) {
+  if (!observation || typeof observation !== 'object') return 'No fresh desktop observation was available.';
+  const clean = (value, max = 180) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const foreground = observation.foreground || {};
+  const windows = (Array.isArray(observation.windows) ? observation.windows : [])
+    .slice(0, 16)
+    .map((entry) => {
+      const title = clean(entry?.title, 120);
+      const process = clean(entry?.process, 80);
+      const className = clean(entry?.className, 60);
+      return title ? `- ${title}${process ? ` | ${process}` : ''}${className ? ` | ${className}` : ''}` : '';
+    })
+    .filter(Boolean);
+  const reviews = (Array.isArray(observation.previousReviews) ? observation.previousReviews : [])
+    .slice(-3)
+    .map((entry) => {
+      const detail = [entry?.step, entry?.status, entry?.expected, entry?.observed, entry?.mismatch]
+        .map((part) => clean(part, 140))
+        .filter(Boolean);
+      return detail.length ? `- ${detail.join(' | ')}` : '';
+    })
+    .filter(Boolean);
+  const visual = findingsBrief(observation.findings, {
+    max: 12,
+    lead: 'Fresh vision reviewer labels (use only these exact labels for controls)',
+  });
+  return [
+    `Read at: ${clean(observation.at, 60) || 'unknown'}`,
+    `Foreground: ${clean(foreground.title, 160) || 'unknown'}${foreground.process ? ` | ${clean(foreground.process, 80)}` : ''}${foreground.className ? ` | ${clean(foreground.className, 60)}` : ''}`,
+    observation.app?.title || observation.app?.process
+      ? `Related app window: ${clean(observation.app.title, 140)}${observation.app.process ? ` | ${clean(observation.app.process, 80)}` : ''}`
+      : '',
+    windows.length ? `Visible windows:\n${windows.join('\n')}` : 'Visible windows: none were returned.',
+    visual || '',
+    reviews.length ? `Earlier screen reviews:\n${reviews.join('\n')}` : '',
+    observation.error ? `Observation error: ${clean(observation.error, 240)}` : '',
+  ].filter(Boolean).join('\n');
+}
 
 const INPUT_TYPES = new Set([
   'type',
@@ -357,6 +397,7 @@ export async function agentReplan({
   failure = null,
   hindrance = null,
   advice = [],
+  screenObservation = null,
   ask = null,
   database = db(),
 } = {}) {
@@ -413,6 +454,8 @@ BLOCKING WINDOW / HINDRANCE: ${
       ? `"${hindrance.title}" (${hindrance.process || 'unknown process'}) is in front — clear it, or act inside it, before retrying`
       : '(none detected)'
   }
+FRESH SCREEN RE-READ (compare this to the app/window the failed step expects; this observation was captured after the failure):
+${formatReplanScreenObservation(screenObservation)}
 DEFAULT WINDOW GUARD: ${guard || '(none derived)'}
 GOAL FALLBACK APP: ${fallbackApp ? `${fallbackApp.name} (${fallbackApp.target})` : '(none)'}
 
@@ -467,7 +510,7 @@ Semantics:
 - Every type/key/clipboard/drag/scroll input needs params.foreground (or clickElement params.window).
 ${TYPE_GUIDE}`;
   const system =
-    'You are the live repair agent inside a cross-platform desktop automation runner. Be concrete and fast. Prefer visible UI Automation controls over guessed pixels. Diagnose from the error, the prior steps and the screen state, not from assumptions. Preserve verification: never lower a check to make a step pass. Return JSON only.';
+    'You are the live repair agent inside a cross-platform desktop automation runner. Be concrete and fast. Prefer visible UI Automation controls over guessed pixels. Compare the fresh screen re-read against the expected app and prior screen reviews; name a mismatch before choosing a new route. Use current foreground/windows and reviewer labels as evidence, and never reuse a stale target when the current screen disagrees. Diagnose from the error, prior steps and current screen state, not assumptions. Preserve verification: never lower a check to make a step pass. Return JSON only.';
   let reply;
   try {
     reply = typeof ask === 'function'

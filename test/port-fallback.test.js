@@ -6,6 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -101,6 +102,7 @@ const healthy = async (port) => {
 };
 
 test('a console whose port and the next one are taken starts on the third port, once', { timeout: 180000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const dirs = [tempApp(), tempApp()];
   const { port, holder } = await consecutivePorts();
   let first = null;
