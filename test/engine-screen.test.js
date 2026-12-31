@@ -157,6 +157,9 @@ test('a type step with a named window proves its destination instead of guessing
   assert.equal(finished.status, 'passed');
   assert.equal(step.status, 'passed');
   assert.equal(step.verification?.kind, 'window', 'the named window is the proof; a screen diff is no longer the only evidence');
+  assert.ok(step.timings, 'completed steps expose stage timings');
+  assert.ok(step.timings.totalMs >= step.timings.actionMs + step.timings.verificationMs);
+  assert.ok(step.timings.prepareMs >= 0);
   assert.equal(finished.effectFailures || 0, 0);
 });
 

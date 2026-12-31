@@ -773,6 +773,7 @@ function recordLedger(run, step) {
     startedAt: step.startedAt || null,
     endedAt: step.endedAt || null,
     ms: step.ms || null,
+    timings: step.timings ? { ...step.timings } : null,
     output: String(step.output || '').slice(0, 900),
     error: step.error || null,
     visual: step.visual || null,
@@ -3928,6 +3929,7 @@ async function executeRun(runId) {
     }
     step.status = 'running';
     step.startedAt = now();
+    step.timings = { prepareMs: 0, actionMs: 0, verificationMs: 0, recoveryMs: 0 };
     run.currentStepId = step.id;
     recordLedger(run, step);
     recordRunStepGoalCheck(run, workflow, step);
@@ -3981,6 +3983,8 @@ async function executeRun(runId) {
 
     if (step.type === 'wait') {
       step.attempts = 1;
+      step.timings.prepareMs = Math.max(0, Date.now() - new Date(step.startedAt).getTime());
+      const actionStartedAt = Date.now();
       const requestedWait = Math.min(600000, Math.max(0, Number(step.params?.ms || 0)));
       const waitMs = run.dryRun ? Math.min(3000, requestedWait) : requestedWait;
       const deadline = Date.now() + waitMs;
@@ -3997,6 +4001,7 @@ async function executeRun(runId) {
         }
         await sleep(Math.min(250, Math.max(0, deadline - Date.now())));
       }
+      step.timings.actionMs = Date.now() - actionStartedAt;
       if (!cancelled && !skipped) {
         succeeded = true;
         result = { output: `Waited ${waitMs}ms (operator-controllable).`, evidence: [] };
@@ -4009,6 +4014,11 @@ async function executeRun(runId) {
           break;
         }
         step.attempts = attempt;
+        if (attempt === 1) {
+          step.timings.prepareMs = Math.max(0, Date.now() - new Date(step.startedAt).getTime());
+        }
+        const actionStartedAt = Date.now();
+        let verificationStartedAt = null;
         // Remember when this run last sent input itself: its own clicks reset
         // the idle timer, and the pointer-aim guard must not read them as the
         // operator working.
@@ -4023,6 +4033,8 @@ async function executeRun(runId) {
           };
           await ensureInputForeground(step, run, workflow, getTool, probe);
           result = probe?.executeStep ? await probe.executeStep(step, ctx) : await executeStep(step, ctx);
+          step.timings.actionMs += Date.now() - actionStartedAt;
+          verificationStartedAt = Date.now();
           if (INPUT_STEPS.has(step.type)) run.lastActionEndAt = Date.now();
           const focusClaim = await confirmLaunchFocus(step, result, run, probe);
           if (!focusClaim.ok) {
@@ -4134,8 +4146,12 @@ async function executeRun(runId) {
           }
           verificationFailure = false;
           succeeded = true;
+          step.timings.verificationMs += Date.now() - verificationStartedAt;
+          verificationStartedAt = null;
           break;
         } catch (err) {
+          if (verificationStartedAt == null) step.timings.actionMs += Date.now() - actionStartedAt;
+          else step.timings.verificationMs += Date.now() - verificationStartedAt;
           lastError = err.message || String(err);
           verificationFailure = Boolean(err.verification);
           if (err.appContext) step.appContext = err.appContext;
@@ -4235,7 +4251,9 @@ async function executeRun(runId) {
       // a replacement may omit the original read's freshness/content checks.
       if (!succeeded && !cancelled && !skipped && !unverified && repairEnabled && step.params?.stopRunOnFailure !== true) {
         step.repairStartedAt = now();
+        const recoveryStartedAt = Date.now();
         repairResult = await attemptRepair(step, lastError, think);
+        step.timings.recoveryMs += Date.now() - recoveryStartedAt;
         if (repairResult.ok) {
           succeeded = true;
           result = repairResult.result;
@@ -4251,6 +4269,7 @@ async function executeRun(runId) {
     clearActiveStep(run.id);
     step.endedAt = now();
     step.ms = runnerMs(step.startedAt, step.endedAt);
+    step.timings.totalMs = step.ms;
     if (!cancelled && !skipped && !unverified) await auditVisual(step);
     recordLedger(run, step);
     recordRunStepGoalCheck(run, workflow, step);
