@@ -2646,6 +2646,7 @@ function renderRunDetail(run) {
                     ${s.optional ? '<span class="badge">optional</span>' : ''}
                     <span class="tl-meta">${s.attempts > 1 ? `${s.attempts} attempts · ` : ''}${fmtDur(s.ms)}</span>
                   </div>
+                  ${s.timings ? `<div class="tl-output small">Timing · prepare ${fmtDur(s.timings.prepareMs)} · action ${fmtDur(s.timings.actionMs)} · verify ${fmtDur(s.timings.verificationMs)}${s.timings.recoveryMs ? ` · recovery ${fmtDur(s.timings.recoveryMs)}` : ''}</div>` : ''}
                   ${s.error ? `<div class="tl-error">${esc(s.error)}</div>` : ''}
                   ${s.output ? `<div class="tl-output">${esc(String(s.output).slice(0, 800))}</div>` : ''}
                   ${renderStepThink(s)}
