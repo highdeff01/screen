@@ -6411,14 +6411,6 @@ server.listen(PORT, HOST, () => {
   started = true;
   onListening();
 });
-  server.listen(PORT, HOST);
-});
-
-// A listen callback is added again on every attempt, so a retry would run the
-// startup once for each port that was taken. One listener on the event runs it
-// once, when a port actually binds.
-server.once('listening', onListening);
-server.listen(PORT, HOST);
 
 async function onListening() {
   // The workbench needs this console's own address as soon as it answers, so a

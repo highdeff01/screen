@@ -4970,12 +4970,10 @@ export async function retryRun(id, { replan = true, planner = planSteps, carry =
         // or contains unusable entries: an entry that is dropped is a step the
         // planner meant to run, so the repair cannot be trusted.
         if (planned.length && planned.length === rawSteps.length) {
-          // The repair plan is saved as the workflow's plan, so it carries the
-          // same launch prerequisite any saved plan does: a plan that focuses
-          // or types into an app it never opens gets the launch and its settle
-          // in front of that step.
-          const withLaunch = withLaunchPrerequisite(planned, { prepare: (step) => step }).steps;
-          workflow.steps = withLaunch.map((step, index) => ({
+          // Keep the planner's result intact in the saved workflow. Live runs
+          // check the current desktop and add any missing launch prerequisite
+          // to that run immediately before execution.
+          workflow.steps = planned.map((step, index) => ({
             ...step,
             id: step.id || uid('stp'),
             name: String(step.name || `Step ${index + 1}`).slice(0, 80),
