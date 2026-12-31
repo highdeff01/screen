@@ -107,7 +107,7 @@ export function validateChatImage(image, settings = {}) {
   const source = settings.visionModelSource || 'configured';
   const usesDedicatedVisionRoute = ['local-ollama', 'fast-chat-lan', 'cloud'].includes(source);
   if (!usesDedicatedVisionRoute && !localModelEndpoint(settings)) {
-    return { ok: false, error: 'Choose Local Ollama, Fast Chat LAN, Cloud/API, or a direct local vision endpoint for images.' };
+    return { ok: false, error: 'Choose Local Ollama, a local image API, Cloud/API, or a direct local vision endpoint for images.' };
   }
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(String(image || ''));
   if (!match) return { ok: false, error: 'Choose a valid PNG, JPEG or WebP image.' };
@@ -231,10 +231,17 @@ export async function chat(messages, options = {}) {
       model: settings.localVisionModelName || DEFAULT_LOCAL_VISION_MODEL,
     });
   }
-  // Fast Chat LAN runs its dedicated OpenAI-compatible vision server on port
-  // 11437. It is a separate route from the text runner on 11435, and never
-  // falls back to the configured cloud endpoint when it is unavailable.
+  // The Fast Chat LAN bridge is text-only. This separately configured local
+  // OpenAI-compatible image service never falls back to the cloud endpoint.
   if (options.images?.length && settings.visionModelSource === 'fast-chat-lan') {
+    if (settings.fastChatLanIntegrated !== false) {
+      return localChat(messages, {
+        ...options,
+        settings,
+        provider: 'fast-chat-lan',
+        model: settings.fastChatLanModelName || 'qwen3.5:2b',
+      });
+    }
     try {
       const endpoint = settings.fastChatVisionEndpoint;
       const selected = await resolveFastChatModel(endpoint, settings.fastChatVisionModelName || '', { signal: options.signal });
@@ -252,7 +259,7 @@ export async function chat(messages, options = {}) {
       if (options.signal?.aborted) {
         return { ok: false, error: String(options.signal.reason?.message || 'Request cancelled.').slice(0, 300) };
       }
-      return { ok: false, error: `Fast Chat LAN vision unavailable: ${error.message}`, model: settings.fastChatVisionModelName || '' };
+      return { ok: false, error: `Local image API unavailable: ${error.message}`, model: settings.fastChatVisionModelName || '' };
     }
   }
   const model = options.model || settings.model;

@@ -7,10 +7,12 @@ import net from 'node:net';
 import http from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test('API mutations require a valid same-host Origin when one is present', { timeout: 120000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'api-origin-'));
   fs.mkdirSync(path.join(cwd, 'data'));
   fs.writeFileSync(path.join(cwd, 'data', 'db.json'), JSON.stringify({

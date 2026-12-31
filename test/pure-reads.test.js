@@ -8,6 +8,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { removeTempTree } from './support/temp-cleanup.js';
+import { loopbackAvailable } from './support/loopback.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -29,6 +30,7 @@ async function startModelStub() {
 }
 
 test('GET /api/state, /api/ambient/refresh and /api/models no longer write', { timeout: 120000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const models = await startModelStub();
   t.after(() => models.close());
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pure-reads-'));

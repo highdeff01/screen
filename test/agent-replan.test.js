@@ -53,6 +53,15 @@ test('AI replacement steps inherit the failed step window guard and reject unsaf
     error: 'synthetic failure',
     failure: { category: 'input_failed' },
     advice: [{ name: 'Watchdog', advice: 'Use the alternate input path.' }],
+    screenObservation: {
+      at: '2026-12-05T01:00:00.000Z',
+      foreground: { title: '127.0.0.1 - Google Chrome', process: 'chrome' },
+      windows: [
+        { title: '127.0.0.1 - Google Chrome', process: 'chrome' },
+        { title: 'Getting started - Kiro', process: 'Kiro' },
+      ],
+      findings: { seq: 17, liveSeq: 17, ageMs: 0, behind: 0, labels: [{ text: 'Ask a question', at: { x: 0.5, y: 0.8 }, seen: 1 }], summary: 'Kiro is open behind Chrome.' },
+    },
     database: fakeDb(),
     ask: async ({ prompt }) => {
       promptSeen = prompt;
@@ -82,6 +91,10 @@ test('AI replacement steps inherit the failed step window guard and reject unsaf
   assert.ok(result.steps.every((entry) => entry.type !== 'runTool' && entry.type !== 'installApp'));
   assert.match(promptSeen, /FAILED STEP: 2\/2/);
   assert.match(promptSeen, /Use the alternate input path/);
+  assert.match(promptSeen, /FRESH SCREEN RE-READ/);
+  assert.match(promptSeen, /127\.0\.0\.1 - Google Chrome \| chrome/);
+  assert.match(promptSeen, /Getting started - Kiro \| Kiro/);
+  assert.match(promptSeen, /“Ask a question”/);
 });
 
 test('AI can rewrite the remaining plan without repeating passed phases', async () => {
@@ -302,6 +315,7 @@ test('the engine executes an AI replacement and records the repair', async () =>
   store.db().settings.autoNotes = false;
   store.db().settings.autoRecoverFailures = false;
   let asked = 0;
+  let promptSeen = '';
   const workflow = {
     id: 'wf_ai_replace',
     name: 'AI replacement',
@@ -314,8 +328,9 @@ test('the engine executes an AI replacement and records the repair', async () =>
   };
   const probe = probeFor({
     succeed: (step) => step.type === 'expect' || (step.type === 'type' && step.params.text === 'AI fixed'),
-    agentAsk: async () => {
+    agentAsk: async ({ prompt }) => {
       asked++;
+      promptSeen = prompt;
       return JSON.stringify({
         diagnosis: 'The original text never landed.',
         method: 'refocus and type the corrected answer',
@@ -326,6 +341,12 @@ test('the engine executes an AI replacement and records the repair', async () =>
       });
     },
   });
+  probe.readForegroundWindow = async () => ({ title: 'GhostApp', process: 'GhostApp', hwnd: 17 });
+  probe.readScreenContext = async () => ({
+    foreground: { title: 'GhostApp chat', process: 'GhostApp', className: 'Chrome_WidgetWin_1' },
+    windows: [{ title: 'GhostApp chat', process: 'GhostApp', className: 'Chrome_WidgetWin_1' }],
+    reading: { seq: 3, liveSeq: 3, ageMs: 0, behind: 0, labels: [{ text: 'Ask a question', at: { x: 0.5, y: 0.8 }, seen: 1 }], summary: 'The GhostApp chat composer is visible.' },
+  });
   const run = engine.createRun(workflow, { dryRun: false, probe, repair: true });
   const finished = await engine.waitForRun(run.id, { timeoutMs: 20000 });
   assert.equal(asked, 1);
@@ -334,6 +355,9 @@ test('the engine executes an AI replacement and records the repair', async () =>
   assert.match(finished.steps[0].repairedBy || '', /AI replan/);
   assert.equal(finished.repairCount, 1);
   assert.equal(finished.agentReplans.length, 1);
+  assert.match(promptSeen, /FRESH SCREEN RE-READ/);
+  assert.match(promptSeen, /GhostApp chat \| GhostApp/);
+  assert.match(promptSeen, /“Ask a question”/);
 });
 
 test('a repair that opens another app is adopted by the presenter and verifier', async () => {

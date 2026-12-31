@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { buildShareLink, downgradeLiveRun, lanAddress, startShare, stopShare } from '../server/share.js';
+import { loopbackAvailable } from './support/loopback.js';
 
 test('the share link carries the token and the right host', () => {
   assert.equal(
@@ -69,6 +70,7 @@ function request(port, path, { method = 'GET', body, headers = {} } = {}) {
 }
 
 test('share proxy only forwards safe reads and dry executions', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const received = [];
   const upstream = http.createServer((req, res) => {
     const chunks = [];

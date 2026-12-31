@@ -9,6 +9,8 @@ import { pathToFileURL } from 'node:url';
 const root = process.cwd();
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'store-seed-test-'));
 process.chdir(tempRoot);
+fs.mkdirSync(path.join(tempRoot, 'data'), { recursive: true });
+fs.writeFileSync(path.join(tempRoot, 'data', 'db.json'), JSON.stringify({ settings: { presenterSettleMs: 2000 } }));
 const store = await import(pathToFileURL(path.join(root, 'server/store.js')).href);
 
 after(() => {
@@ -29,4 +31,8 @@ test('a seeded store keeps the documented default admin login', () => {
     scryptSync('sightline-admin', admin.salt, 64).toString('hex'),
     'the seed hash is the documented default password under its salt'
   );
+});
+
+test('the previous two-second presenter default is migrated to the faster settle window', () => {
+  assert.equal(store.db().settings.presenterSettleMs, 250);
 });

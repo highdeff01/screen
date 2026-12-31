@@ -6,6 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const root = process.cwd();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,7 +24,8 @@ async function request(base, url, options) {
   return { status: response.status, headers: response.headers, body: await response.json() };
 }
 
-test('observation review uses stored evidence and is read-only', { timeout: 90000 }, async () => {
+test('observation review uses stored evidence and is read-only', { timeout: 90000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'observation-review-http-'));
   fs.mkdirSync(path.join(cwd, 'data'));
   const dbFile = path.join(cwd, 'data', 'db.json');

@@ -34,6 +34,10 @@ function reset() {
   d.runs = [];
   d.settings.dryRun = true;
   d.settings.visionEnabled = true;
+  // These tests exercise the configured endpoint's advertised capabilities.
+  // The new install default uses Fast Chat's explicit local vision route,
+  // which correctly bypasses the text endpoint's model list.
+  d.settings.visionModelSource = 'configured';
   d.settings.model = 'qwen2.5vl';
   d.settings.autoNotes = false;
   d.settings.agentReplans = false;

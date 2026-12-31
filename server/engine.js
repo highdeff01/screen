@@ -91,11 +91,37 @@ const queue = [];
 // Runs in flight: runId → { live }. A live run holds the one real desktop;
 // simulated runs never touch it, so they can share the machine with it.
 const running = new Map();
+const runTasks = new Map();
+const runBackgroundTasks = new Map();
 const runProgressListeners = new Set();
 const pendingRunProgress = new Map();
 let runProgressTimer = null;
 let runFinishedHook = null;
 let stepFrameSource = null;
+
+function trackRunBackgroundTask(runId, task) {
+  if (!runBackgroundTasks.has(runId)) runBackgroundTasks.set(runId, new Set());
+  const tasks = runBackgroundTasks.get(runId);
+  let tracked;
+  tracked = Promise.resolve(task).finally(() => {
+    tasks.delete(tracked);
+    if (!tasks.size) runBackgroundTasks.delete(runId);
+  });
+  tasks.add(tracked);
+  return tracked;
+}
+
+/** Resolve after the run and its already-scheduled closeout work have settled. */
+export async function waitForRunCompletion(runId) {
+  while (true) {
+    const task = runTasks.get(runId);
+    if (task) await task;
+    const background = [...(runBackgroundTasks.get(runId) || [])];
+    if (background.length) await Promise.allSettled(background);
+    if (!runTasks.has(runId) && !running.has(runId) && !runBackgroundTasks.has(runId)) break;
+  }
+  return findRun(runId);
+}
 
 export function setRunFinishedHook(fn) {
   runFinishedHook = typeof fn === 'function' ? fn : null;
@@ -651,7 +677,7 @@ function startRun({ id, live }) {
     delete started.deskWait;
     persist();
   }
-  executeRun(id)
+  const task = executeRun(id)
     .catch((err) => {
       console.error('[engine] run crashed:', err);
       const run = findRun(id);
@@ -667,8 +693,10 @@ function startRun({ id, live }) {
     })
     .finally(() => {
       running.delete(id);
+      runTasks.delete(id);
       pump();
     });
+  runTasks.set(id, task);
 }
 
 /** Fill every free slot; a live run takes the desk, a simulated one does not. */
@@ -1244,6 +1272,7 @@ async function applyStepContext(step, run, workflow, probe = null) {
   if (probe && typeof probe.readScreenContext !== 'function') return null;
   const screen = probe?.readScreenContext ? await probe.readScreenContext() : await readScreenContext();
   if (!screen?.foreground?.title && !(screen?.windows || []).length) return null;
+  await restoreClosedDialogTarget(run, step, probe, screen.foreground);
   // Where the run is, in words, once per step: the window in front, its handle,
   // and whether it is the window this step means to be in.
   step.position = positionOf({ screen, step, run });
@@ -1251,7 +1280,13 @@ async function applyStepContext(step, run, workflow, probe = null) {
   const goal = workflowGoal(workflow, run) || run.workflowName || '';
   const history = (run.steps || []).filter((entry) => entry.status && entry.id !== step.id).slice(-3);
   const assessment = assessStep({ step, screen, goal, history });
-  step.context = { at: now(), ...assessment };
+  step.context = {
+    at: now(),
+    ...assessment,
+    ...(assessment.adjustments?.foreground && String(step.params?.foreground || '').trim()
+      ? { originalForeground: String(step.params.foreground).trim() }
+      : {}),
+  };
   // A dialog this run raised is where its next input belongs, so it becomes the
   // remembered window before this step's guard is derived from it; otherwise the
   // run keeps up with a window that renamed itself (a document now starred).
@@ -1363,6 +1398,8 @@ export function adoptDialogTarget(run, screen, step = null) {
     by: step?.id || null,
     dialog: fg.kind || 'dialog',
     adoptedFrom: last.title,
+    adoptedFromProcess: last.process || '',
+    adoptedFromHandle: Number(last.hwnd) || 0,
   };
   pushLog(
     run,
@@ -1371,6 +1408,46 @@ export function adoptDialogTarget(run, screen, step = null) {
     step?.id || null
   );
   return run.lastWindow;
+}
+
+/** Return to the app window this run was in when an adopted modal closes. */
+async function restoreClosedDialogTarget(run, step, probe = null, observedForeground = null) {
+  const dialog = run?.lastWindow;
+  const originalForeground = String(step?.context?.originalForeground || '').trim();
+  const parentTitle = String(dialog?.adoptedFrom || originalForeground || '').trim();
+  if ((!dialog?.dialog && !originalForeground) || !parentTitle) return false;
+  const foreground = observedForeground || await readGuardForeground(probe, parentTitle).catch(() => null);
+  if (!foreground?.title) return false;
+  if (classifyWindow(foreground).dialog) return false;
+
+  const parentHandle = Number(dialog?.adoptedFromHandle) || 0;
+  const actualHandle = Number(foreground.hwnd ?? foreground.handle) || 0;
+  const sameParent =
+    (parentHandle > 0 && actualHandle === parentHandle) ||
+    normalizedWindowName(foreground.title) === normalizedWindowName(parentTitle) ||
+    (originalForeground && foregroundMatchesGuard(foreground, { title: originalForeground }));
+  if (!sameParent) return false;
+
+  const restored = {
+    title: String(foreground.title || parentTitle),
+    process: String(foreground.process || dialog?.adoptedFromProcess || ''),
+    hwnd: actualHandle || parentHandle,
+    at: now(),
+    by: step?.id || dialog?.by || null,
+    restoredFromDialog: dialog?.title || null,
+  };
+  if (dialog?.dialog) run.lastWindow = restored;
+  if (dialog?.title && normalizedWindowName(step?.params?.foreground) === normalizedWindowName(dialog.title)) {
+    step.params.foreground = restored.title;
+    if (restored.hwnd) step.params.foregroundHandle = restored.hwnd;
+    else delete step.params.foregroundHandle;
+  } else if (originalForeground && !foregroundMatchesGuard(foreground, { title: step?.params?.foreground || '' })) {
+    step.params.foreground = restored.title;
+    if (restored.hwnd) step.params.foregroundHandle = restored.hwnd;
+    else delete step.params.foregroundHandle;
+  }
+  pushLog(run, 'info', `The “${dialog?.title || parentTitle}” dialog closed; continuing in “${restored.title}”.`, step?.id || null);
+  return true;
 }
 
 /**
@@ -2016,7 +2093,102 @@ async function detectHindrance(probe = null) {
   }
 }
 
-/** Reinstate focus and record what was seen before an app-dependent step. */
+/** Record an early foreground observation; the action-time gate is authoritative. */
+function normalizedWindowName(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/\.exe\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function foregroundMatchesGuard(actual, { title = '', handle = 0 } = {}) {
+  if (!actual || actual.error) return false;
+  const expectedHandle = Math.max(0, Number(handle) || 0);
+  if (expectedHandle && Number(actual.hwnd) === expectedHandle) return true;
+  const expected = normalizedWindowName(title);
+  if (!expected) return !expectedHandle;
+  const actualTitle = normalizedWindowName(actual.title);
+  const actualProcess = normalizedWindowName(actual.process);
+  return Boolean(
+    (actualTitle && actualTitle.includes(expected)) ||
+    (actualProcess && actualProcess.includes(expected))
+  );
+}
+
+async function readGuardForeground(probe, guard) {
+  if (probe?.readForegroundWindow) return probe.readForegroundWindow();
+  if (probe?.inspectWindowState) {
+    const state = await probe.inspectWindowState({ title: guard });
+    if (state?.foreground) return state.foreground;
+    // A test/probe can prove the named window is foreground without returning
+    // the desktop's raw foreground record. Other states describe only the
+    // target window and cannot identify what actually owns focus.
+    if (state?.state === 'foreground') return { title: guard, hwnd: Number(state.hwnd) || 0 };
+    return null;
+  }
+  if (probe) return null;
+  return readForegroundWindow();
+}
+
+/** Recheck immediately before input. The focus call and the actual send can be
+ * separated by presenter updates; this second check prevents stale perception
+ * from authorising keystrokes in whichever app took focus in between. */
+async function ensureInputForeground(step, run, workflow, getTool, probe = null) {
+  if (!['type', 'key', 'clipboard'].includes(step?.type)) return true;
+  const declared = step.params?.foreground;
+  const guard = String(
+    (declared === true
+      ? step.params?.window || step.params?.title || step.params?.expectedWindow || run.lastWindow?.title
+      : declared || '') || ''
+  ).trim();
+  const handle = Math.max(0, Number(step.params?.foregroundHandle) || 0);
+  if (!guard && !handle) return true;
+  // Desktop-free probes may omit both readers. Their action stub owns its own
+  // behavior; real runs always have a foreground reader and fail closed below.
+  if (probe && !probe.readForegroundWindow && !probe.inspectWindowState) return true;
+
+  let actual = await readGuardForeground(probe, guard).catch(() => null);
+  // An injected probe can report that the target is closed or in the
+  // background without telling us which window is actually foreground. That
+  // is not an authoritative focus mismatch; its executeStep adapter owns the
+  // simulated input. Real runs use the OS foreground reader and remain fail
+  // closed when it cannot prove the destination.
+  if (probe && !probe.readForegroundWindow && !actual) return true;
+  if (foregroundMatchesGuard(actual, { title: guard, handle })) return true;
+
+  try {
+    const focusStep = {
+      id: uid('chk'),
+      type: 'focusWindow',
+      name: `Recheck focus on ${guard || 'the run window'} before ${step.type}`,
+      params: { ...(guard ? { title: guard } : {}), ...(handle ? { handle } : {}) },
+      timeoutMs: 8000,
+    };
+    if (probe?.executeStep) {
+      await probe.executeStep(focusStep, { live: true, runId: run.id, run, workflow, getTool });
+    } else {
+      await executeStep(focusStep, { live: true, runId: run.id, run, workflow, getTool });
+    }
+  } catch (err) {
+    pushLog(run, 'warn', `Could not restore “${guard || 'the run window'}” before ${step.type}: ${err.message}`, step.id);
+  }
+  actual = await readGuardForeground(probe, guard).catch(() => null);
+  if (probe && !probe.readForegroundWindow && !actual) return true;
+  step.perception = {
+    ...(step.perception || {}),
+    guard: guard || `hwnd ${handle}`,
+    foregroundAtAction: actual?.title || null,
+    foregroundHandleAtAction: Number(actual?.hwnd) || 0,
+    checkedAt: now(),
+  };
+  if (foregroundMatchesGuard(actual, { title: guard, handle })) return true;
+  const observed = actual?.title || actual?.process || 'unreadable';
+  throw new Error(
+    `Foreground guard failed before “${step.name}”: expected “${guard || `window handle ${handle}`}”, but saw “${observed}”. The input was not sent.`
+  );
+}
+
 async function perceiveStep(step, run, workflow, getTool, probe = null) {
   // `foreground: true` means "the window this run opened", the same convention
   // the typing guard uses. Reading it as the string "true" made a real window
@@ -2029,61 +2201,24 @@ async function perceiveStep(step, run, workflow, getTool, probe = null) {
   ).trim();
   const guardHandle = Math.max(0, Number(step.params?.foregroundHandle) || 0);
   if (!guard && !guardHandle) return;
-  // A probe without a foreground reader is a desktop-free run: there is no real
-  // desktop to perceive, and reading it would touch the machine running tests.
-  if (probe && typeof probe.readForegroundWindow !== 'function') return;
+  // A probe without a foreground reader is a desktop-free run. Its supplied
+  // window-state reader is still useful for a deterministic simulated check.
+  if (probe && typeof probe.readForegroundWindow !== 'function' && typeof probe.inspectWindowState !== 'function') return;
   try {
-    const state = await inspectWindowState({ title: guard });
-    step.perception = { guard: guard || `hwnd ${guardHandle}`, state: state.state, foreground: state.foreground?.title || null, at: now() };
-    if (state.state === 'background' || state.state === 'minimized') {
-      await executeStep(
-        { id: uid('chk'), type: 'focusWindow', name: `Reinstate ${guard}`, params: { title: guard }, timeoutMs: 8000 },
-        { live: true, runId: run.id, run, workflow, getTool }
-      );
-      pushLog(run, 'info', `Focus reinstated for “${guard}” before ${step.type}.`, step.id);
-    }
-    // Keystrokes must not land in whatever happens to be in front. If the guard
-    // window is not in front, bring it forward and read again; if it still is
-    // not, the runner skips the step rather than typing into the wrong app.
-    // Only a real run reads (and moves) the desktop; a test's probe owns that.
-    if (!probe && ['type', 'key', 'clipboard'].includes(step.type)) {
-      const norm = (value) => String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
-      // An inherited handle names one exact window; a title can be shared by
-      // several documents of the same app.
-      const inFrontWindow = (window) =>
-        guardHandle && Number(window?.hwnd)
-          ? Number(window.hwnd) === guardHandle
-          : norm(window?.title).includes(norm(guard));
-      const inFront = (title) => inFrontWindow({ title });
-      if (!inFront(state.foreground?.title)) {
-        try {
-          await executeStep(
-            {
-              id: uid('chk'),
-              type: 'focusWindow',
-              name: `Focus ${guard || 'the run window'} before typing`,
-              params: { ...(guard ? { title: guard } : {}), ...(guardHandle ? { handle: guardHandle } : {}) },
-              timeoutMs: 8000,
-            },
-            { live: true, runId: run.id, run, workflow, getTool }
-          );
-        } catch (err) {
-          pushLog(run, 'warn', `Could not focus “${guard}” before ${step.type}: ${err.message}`, step.id);
-        }
-        const after = await readForegroundWindow().catch(() => null);
-        step.perception.foregroundAfterFocus = after?.title || null;
-        if (!inFrontWindow(after)) {
-          step.perception.guardFailed = true;
-          pushLog(
-            run,
-            'warn',
-            `“${guard}” is not the window in front (“${after?.title || 'unknown'}”) after focusing it; ${step.type} would type into the wrong app.`,
-            step.id
-          );
-        }
-      }
+    const actual = await readGuardForeground(probe, guard);
+    step.perception = {
+      guard: guard || `hwnd ${guardHandle}`,
+      foreground: actual?.title || null,
+      foregroundHandle: Number(actual?.hwnd) || 0,
+      at: now(),
+    };
+    if (['type', 'key', 'clipboard'].includes(step.type) && !foregroundMatchesGuard(actual, { title: guard, handle: guardHandle })) {
+      pushLog(run, 'info', `Foreground changed before “${step.name}”; the action-time gate will restore and verify “${guard || `handle ${guardHandle}`}”.`, step.id);
     }
   } catch (err) {
+    if (['type', 'key', 'clipboard'].includes(step.type)) {
+      step.perception = { guard: guard || `hwnd ${guardHandle}`, guardFailed: true, error: String(err.message || err), at: now() };
+    }
     pushLog(run, 'warn', `Perception check failed: ${err.message}`, step.id);
   }
 }
@@ -3161,6 +3296,7 @@ async function executeRun(runId) {
   // repaired step cannot report success without the window/effect/screen checks.
   const tryCandidate = async (candidate) => {
     const ctx = { live: !run.dryRun, runId: run.id, run, workflow, getTool };
+    await ensureInputForeground(candidate, run, workflow, getTool, probe);
     let result = probe?.executeStep ? await probe.executeStep(candidate, ctx) : await executeStep(candidate, ctx);
     const focusClaim = await confirmLaunchFocus(candidate, result, run, probe);
     if (!focusClaim.ok) {
@@ -3251,6 +3387,53 @@ async function executeRun(runId) {
         step.id
       );
     }
+    // A repair prompt must describe the screen that exists now. The previous
+    // path asked the model to compare the screen but sent only the plan/error,
+    // leaving it to repeat stale app and target guesses. Read one fresh desktop
+    // snapshot on failure and attach the most recent reviewer labels.
+    let screenObservation = null;
+    if (!run.dryRun && !run.shadow && (!probe || typeof probe.readScreenContext === 'function')) {
+      try {
+        const screen = probe?.readScreenContext ? await probe.readScreenContext() : await readScreenContext();
+        const findings = screen?.reading || currentFindings({ maxLag: 5000 });
+        const labels = Array.isArray(findings?.labels)
+          ? findings.labels.slice(0, 12).map((label) => String(label?.text || '').slice(0, 100)).filter(Boolean)
+          : [];
+        screenObservation = {
+          at: now(),
+          foreground: screen?.foreground || null,
+          windows: Array.isArray(screen?.windows) ? screen.windows.slice(0, 20) : [],
+          app: screen?.app || null,
+          findings: findings || null,
+          previousReviews: (run.screenReviews || []).slice(-3).map((entry) => ({
+            step: entry.stepName || entry.step || '',
+            status: entry.status || '',
+            expected: entry.expected || entry.check || '',
+            observed: entry.observed || '',
+            mismatch: entry.mismatch || entry.detail || '',
+          })),
+        };
+        step.replanObservation = {
+          at: screenObservation.at,
+          foreground: {
+            title: String(screenObservation.foreground?.title || '').slice(0, 160),
+            process: String(screenObservation.foreground?.process || '').slice(0, 100),
+          },
+          visibleWindows: screenObservation.windows.length,
+          visionLabels: labels,
+          previousReviews: screenObservation.previousReviews,
+        };
+        pushLog(
+          run,
+          'info',
+          `Replan re-read: foreground is “${screenObservation.foreground?.title || 'unknown'}” (${screenObservation.foreground?.process || 'process unknown'}); ${screenObservation.windows.length} visible window(s)${labels.length ? ` and ${labels.length} reviewed control label(s)` : ''} supplied to the repair model.`,
+          step.id
+        );
+      } catch (err) {
+        screenObservation = { at: now(), error: String(err.message || err), previousReviews: (run.screenReviews || []).slice(-3) };
+        pushLog(run, 'warn', `Fresh screen read for repair was unavailable: ${err.message}`, step.id);
+      }
+    }
     // Start the model call now so its latency overlaps the fast deterministic
     // repairs. If a deterministic method succeeds, the result is ignored.
     const aiPromise =
@@ -3264,6 +3447,7 @@ async function executeRun(runId) {
             failure,
             hindrance,
             advice,
+            screenObservation,
             ask: probe?.agentAsk || null,
             database: db(),
           }).catch((err) => ({ ok: false, error: String(err.message || err), steps: [], remainingSteps: [] }))
@@ -3388,6 +3572,11 @@ async function executeRun(runId) {
       }
       let result = null;
       for (const sub of candidate.steps) result = await tryCandidate(sub);
+      // A correction can dismiss the modal the run adopted as its immediate
+      // target. Re-read focus after that correction and restore the parent app
+      // before retrying the original input, so the old dialog title does not
+      // become a stale foreground guard.
+      await restoreClosedDialogTarget(run, step, probe);
       if (!replaces) result = await tryCandidate(step);
       step.repairs = [...(step.repairs || []), { method: candidate.method, ok: true, at: now(), replaces }];
       // The repair may have opened a different app than the plan named. Adopt
@@ -3702,13 +3891,7 @@ async function executeRun(runId) {
       }
       await perceiveStep(step, run, workflow, getTool, probe);
       if (step.perception?.guardFailed) {
-        step.status = 'skipped';
-        step.output = `Skipped: “${step.perception.guard}” is not the window in front (“${step.perception.foregroundAfterFocus || 'unknown'}”), so the keystrokes were not sent.`;
-        recordLedger(run, step);
-      recordRunStepGoalCheck(run, workflow, step);
-        pushLog(run, 'warn', step.output, step.id);
-        persist();
-        continue;
+        pushLog(run, 'warn', `Foreground perception was inconclusive for “${step.name}”; the action-time gate will verify it again before any input.`, step.id);
       }
       // The firewall gate: the last thing that happens before a step acts.
       // Deny skips with the reason; review offers the step as a decision.
@@ -3780,7 +3963,12 @@ async function executeRun(runId) {
             // how thinking becomes visible on the desktop instead of in a log.
             onAim: (choice) => {
               const target = aimTargetForChoice(choice);
-              if (target) void aimAt(run, target, { log: (message) => pushLog(run, 'info', message) });
+              if (target) {
+                trackRunBackgroundTask(
+                  run.id,
+                  aimAt(run, target, { log: (message) => pushLog(run, 'info', message) })
+                );
+              }
             },
           });
           // Operator input while this step runs asks it to look again now.
@@ -3833,6 +4021,7 @@ async function executeRun(runId) {
             workflow,
             getTool,
           };
+          await ensureInputForeground(step, run, workflow, getTool, probe);
           result = probe?.executeStep ? await probe.executeStep(step, ctx) : await executeStep(step, ctx);
           if (INPUT_STEPS.has(step.type)) run.lastActionEndAt = Date.now();
           const focusClaim = await confirmLaunchFocus(step, result, run, probe);
@@ -4488,9 +4677,9 @@ async function executeRun(runId) {
   // The automatic pass: write the follow-up / fix steps into the workflow now
   // instead of leaving them in the panel, and analyse a run whose steps could
   // not be detected. Off by default; nothing here changes the verdict.
-  void afterRunAutoRepair(run, { analyze: analyzeRun }).catch((err) => {
+  trackRunBackgroundTask(run.id, afterRunAutoRepair(run, { analyze: analyzeRun }).catch((err) => {
     run.log.push({ at: now(), level: 'warn', message: `Auto-repair scheduling failed: ${err.message}` });
-  });
+  }));
   run.retryCount = run.steps.reduce((total, step) => total + Math.max(0, Number(step.attempts || 0) - 1), 0);
   run.recovered =
     run.status === 'passed' &&
@@ -4623,9 +4812,9 @@ async function executeRun(runId) {
   }
 
   if (runFinishedHook) {
-    Promise.resolve(runFinishedHook(run)).catch((err) => {
+    trackRunBackgroundTask(run.id, Promise.resolve().then(() => runFinishedHook(run)).catch((err) => {
       run.log.push({ at: now(), level: 'warn', message: `Run-finished hook failed: ${err.message}` });
-    });
+    }));
   }
 
   // A simulated run reads no desktop and executes no input: a needs-review result
@@ -4642,7 +4831,7 @@ async function executeRun(runId) {
   const autoRepairCoversAnalysis = autoRepairSettings().analyzeIncomplete && incompleteStepEntries(run).length > 0;
   if (db().settings.autoNotes && !run.shadow && !autoRepairCoversAnalysis) {
     if (shouldAnalyze) {
-      void analyzeRun(run)
+      trackRunBackgroundTask(run.id, analyzeRun(run)
         .then((analysis) => {
           if (!findRun(run.id)) return;
           run.analysis = analysis;
@@ -4660,7 +4849,7 @@ async function executeRun(runId) {
         .catch((err) => {
           run.log.push({ at: now(), level: 'warn', message: `Analysis failed: ${err.message}` });
           writeRunNote(run);
-        });
+        }));
     } else {
       writeRunNote(run);
     }

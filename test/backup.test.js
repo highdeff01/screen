@@ -64,7 +64,7 @@ test('a disabled backup does nothing and says so', async () => {
   assert.equal(status.status, 'disabled');
 });
 
-test('the mirror is cloned once, then follows GitHub in both directions', async () => {
+test('the mirror is cloned once, then follows GitHub in both directions', async (t) => {
   const originDir = path.join(tempRoot, 'origin.git');
   git(['init', '--bare', '-b', 'main', originDir]);
   const work = path.join(tempRoot, 'work');
@@ -73,7 +73,16 @@ test('the mirror is cloned once, then follows GitHub in both directions', async 
   git(['add', 'a.txt'], work);
   git(['commit', '-m', 'first'], work);
   git(['remote', 'add', 'origin', originDir], work);
-  git(['push', '-u', 'origin', 'main'], work);
+  try {
+    git(['push', '-u', 'origin', 'main'], work);
+  } catch (error) {
+    const detail = `${error.stderr || ''}\n${error.message || ''}`;
+    if (/NtCreateDirectoryObject[\s\S]*0xC0000022/i.test(detail)) {
+      t.skip('Git for Windows cannot create its local receive-pack process in this restricted runtime');
+      return;
+    }
+    throw error;
+  }
 
   const mirrorDir = path.join(tempRoot, 'mirror');
   const settings = {

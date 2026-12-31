@@ -554,7 +554,7 @@ export async function presenterBeginStep(run, workflow, step, { probe = null } =
 
 export async function presenterAfterStep(run, workflow, step, { ok = true, probe = null } = {}) {
   const presenter = ensurePresenter(run, workflow);
-  const waitMs = run.dryRun ? 0 : Math.max(0, Math.min(10000, Number(db().settings.presenterSettleMs ?? 2000)));
+  const waitMs = run.dryRun ? 0 : Math.max(0, Math.min(10000, Number(db().settings.presenterSettleMs ?? 250)));
   presenter.ai = { status: 'verifying', action: step.type, detail: `Waiting ${waitMs}ms, then checking the app/window state.`, reason: 'Do not declare the step done before the UI has time to respond.', at: now() };
   timeline(run, 'ai', 'verification', `Verifying “${step.name}” after a ${waitMs}ms settle window.`, { stepId: step.id });
   if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));

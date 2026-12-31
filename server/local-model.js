@@ -14,7 +14,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { DEFAULT_FAST_CHAT_TEXT_ENDPOINT, fastChatApiSettings, resolveFastChatModel } from './fast-chat-lan.js';
+import {
+  DEFAULT_FAST_CHAT_BRIDGE_HOST,
+  DEFAULT_FAST_CHAT_BRIDGE_PORT,
+  requestFastChatLan,
+} from './fast-chat-lan.js';
 import { DATA, db, now, persist, recordUsage } from './store.js';
 import { commandOnPath, IS_WINDOWS } from './platform.js';
 
@@ -476,6 +480,8 @@ export function localModelStatus(deps = {}) {
   return {
     enabled: settings.localModelEnabled !== false,
     provider: ['ollama', 'fast-chat-lan'].includes(settings.localModelProvider) ? settings.localModelProvider : 'llamacpp',
+    fastChatLanIntegrated: settings.fastChatLanIntegrated !== false,
+    fastChatLanModelName: validOllamaModelName(settings.fastChatLanModelName) || 'qwen3.5:2b',
     port: Number(settings.localModelPort) || DEFAULT_PORT,
     file: chosen,
     modelsDir: MODELS_DIR,
@@ -494,6 +500,7 @@ export function localModelStatus(deps = {}) {
       validOllamaModelName(settings.localVisionModelDownloadedName) ===
         (validOllamaModelName(settings.localVisionModelName) || DEFAULT_LOCAL_VISION_MODEL)
     ),
+    visionCpuFallbackModels: [...localVisionCpuFallbackModels],
   };
 }
 
@@ -564,8 +571,14 @@ export async function installLocalVisionModel(name = DEFAULT_LOCAL_VISION_MODEL,
 
 // ---------------------------------------------------------------- chat
 
+// Remember a model's broken GPU vision path for the life of the app process.
+// After one successful CPU recovery, repeatedly paying for the same failing
+// GPU attempt would make mirror/video frame reads needlessly slower.
+const localVisionCpuFallbackModels = new Set();
+
 /**
- * Ask the local engine. Text calls use the OpenAI-compatible routes; opted-in
+ * Ask the local engine. llama.cpp and Ollama use local HTTP routes, the
+ * Fast Chat LAN bridge uses newline-delimited JSON over TCP, and opted-in
  * Ollama vision calls use its native image endpoint.
  *
  * llama.cpp text backups do not have a vision projector. Ollama vision models
@@ -576,12 +589,17 @@ export async function localChat(messages, options = {}, deps = {}) {
   const settings = options.settings || db().settings;
   if (settings.localModelEnabled === false && !options.provider) return { ok: false, error: 'The local backup model is disabled.' };
   const images = Array.isArray(options.images) ? options.images.map((image) => String(image || '').trim()).filter(Boolean) : [];
-  const wanted = options.provider || (['ollama', 'fast-chat-lan'].includes(settings.localModelProvider) ? settings.localModelProvider : 'llamacpp');
-  const localVisionSelected = settings.visionModelSource === 'local-ollama' && wanted === 'ollama';
+  const requestedProvider = options.provider || (['ollama', 'fast-chat-lan'].includes(settings.localModelProvider) ? settings.localModelProvider : 'llamacpp');
+  const embeddedFastChat = requestedProvider === 'fast-chat-lan' && settings.fastChatLanIntegrated !== false;
+  const wanted = embeddedFastChat ? 'ollama' : requestedProvider;
+  const localVisionSelected = wanted === 'ollama' && (
+    settings.visionModelSource === 'local-ollama' ||
+    (embeddedFastChat && settings.visionModelSource === 'fast-chat-lan')
+  );
   if (images.length && !localVisionSelected) {
     return {
       ok: false,
-      error: 'The selected local text model cannot inspect screenshots. Select Local Ollama vision or use the configured vision endpoint.',
+      error: 'The selected local text model cannot inspect screenshots. Select Local Ollama vision or integrated Fast Chat vision.',
     };
   }
   if (images.length && !(messages || []).some((message) => message?.role === 'user')) {
@@ -593,30 +611,26 @@ export async function localChat(messages, options = {}, deps = {}) {
   const fetchImpl = deps.fetch || fetch;
   let base = '';
   let model = '';
+  let nativeOllamaApi = false;
   let nativeOllamaVision = false;
   let fastChatLan = false;
 
   try {
     const hasOllama = deps.hasOllama ? deps.hasOllama() : Boolean(ollamaPath());
     const hasLlama = deps.hasLlama ? deps.hasLlama() : Boolean(llamaServerPath());
-    if (wanted === 'fast-chat-lan') {
-      const endpoint = settings.fastChatTextEndpoint || DEFAULT_FAST_CHAT_TEXT_ENDPOINT;
-      const selected = await resolveFastChatModel(endpoint, settings.fastChatTextModelName || '', { fetch: fetchImpl, signal: options.signal });
-      const api = fastChatApiSettings(endpoint, selected.model);
-      base = api.baseUrl;
-      model = selected.model;
+    if (requestedProvider === 'fast-chat-lan' && !embeddedFastChat) {
+      model = 'Fast Chat LAN';
       fastChatLan = true;
     } else if (wanted === 'ollama') {
       if (!hasOllama) return { ok: false, error: 'Ollama is not installed.' };
       if (deps.ensureOllamaServer) await deps.ensureOllamaServer();
       else if (!deps.hasOllama) await ensureOllamaServer({ fetch: fetchImpl });
       nativeOllamaVision = localVisionSelected && images.length > 0;
-      base = nativeOllamaVision ? `${OLLAMA_URL}/api` : `${OLLAMA_URL}/v1`;
-      model = String(
-        nativeOllamaVision
-          ? options.model || settings.localVisionModelName || DEFAULT_LOCAL_VISION_MODEL
-          : settings.localModelName || 'qwen2.5:0.5b'
-      );
+      nativeOllamaApi = embeddedFastChat || nativeOllamaVision;
+      base = nativeOllamaApi ? `${OLLAMA_URL}/api` : `${OLLAMA_URL}/v1`;
+      model = String(nativeOllamaVision
+        ? options.model || (embeddedFastChat ? settings.fastChatLanModelName : settings.localVisionModelName) || DEFAULT_LOCAL_VISION_MODEL
+        : embeddedFastChat ? options.model || settings.fastChatLanModelName || 'qwen3.5:2b' : settings.localModelName || 'qwen2.5:0.5b');
     } else {
       if (!hasLlama) return { ok: false, error: 'llama-server is not installed.' };
       const status = llamaServerStatus();
@@ -633,6 +647,49 @@ export async function localChat(messages, options = {}, deps = {}) {
     }
   } catch (err) {
     return { ok: false, error: err.message };
+  }
+
+  if (fastChatLan) {
+    const started = Date.now();
+    const ask = deps.requestFastChatLan || requestFastChatLan;
+    try {
+      const response = await ask(messages, {
+        host: settings.fastChatLanHost || DEFAULT_FAST_CHAT_BRIDGE_HOST,
+        port: settings.fastChatLanPort || DEFAULT_FAST_CHAT_BRIDGE_PORT,
+        timeoutMs: Math.min(timeoutMs, 60_000),
+        signal: options.signal,
+      });
+      if (options.signal?.aborted) return { ok: false, error: 'Request cancelled.' };
+      const content = String(response?.content || '').trim();
+      if (!content) throw new Error('Fast Chat LAN bridge returned no answer.');
+      const ms = Date.now() - started;
+      try { options.onToken?.(content, { content }); } catch {}
+      const answeredBy = String(response?.model || model || 'fast-chat-lan').slice(0, 160);
+      recordUsage({
+        kind: options.kind || 'chat',
+        model: `local:${answeredBy}`,
+        ok: true,
+        via: 'local',
+        ms,
+        prompt: String(messages?.at?.(-1)?.content || '').slice(0, 160),
+        reply: content.slice(0, 200),
+      });
+      return { ok: true, content, ms, model: `local:${answeredBy}`, via: 'local' };
+    } catch (err) {
+      const ms = Date.now() - started;
+      const error = options.signal?.aborted
+        ? String(options.signal.reason?.message || 'Request cancelled.')
+        : err.name === 'AbortError' ? 'Fast Chat LAN request timed out' : err.message;
+      recordUsage({
+        kind: options.kind || 'chat',
+        model: `local:${model || 'fast-chat-lan'}`,
+        ok: false,
+        via: 'local',
+        ms,
+        error: String(error).slice(0, 300),
+      });
+      return { ok: false, error, ms, model: `local:${model || 'fast-chat-lan'}` };
+    }
   }
 
   let imageTarget = -1;
@@ -653,46 +710,79 @@ export async function localChat(messages, options = {}, deps = {}) {
   }));
   const started = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer = setTimeout(() => controller.abort(), timeoutMs);
   const abortFromCaller = () => controller.abort(options.signal?.reason);
   if (options.signal?.aborted) abortFromCaller();
   else options.signal?.addEventListener('abort', abortFromCaller, { once: true });
   try {
     if (options.signal?.aborted) return { ok: false, error: 'Request cancelled.' };
-    const res = await fetchImpl(nativeOllamaVision ? `${base}/chat` : `${base}/chat/completions`, {
+    const requestUrl = nativeOllamaApi ? `${base}/chat` : `${base}/chat/completions`;
+    let requestBody = nativeOllamaApi
+      ? {
+          model,
+          messages: bodyMessages,
+          stream: false,
+          keep_alive: '30m',
+          ...(/^qwen3\.5(?::|$)/i.test(model) ? { think: options.thinking === true } : {}),
+          options: {
+            temperature: options.temperature ?? 0.3,
+            num_predict: Math.max(256, Math.min(8192, Number(options.maxTokens) || 4096)),
+            num_ctx: Math.max(2048, Math.min(16384, Number(options.numCtx) || 8192)),
+          },
+          ...(options.format === 'json' ? { format: 'json' } : {}),
+        }
+      : {
+          model,
+          messages: bodyMessages,
+          temperature: options.temperature ?? 0.3,
+          max_tokens: Math.max(256, Math.min(8192, Number(options.maxTokens) || 4096)),
+          stream: false,
+          // Qwen3.5 is a reasoning model: left on, it spends the whole reply budget
+          // thinking and returns empty content. Callers here want the answer.
+          ...(!fastChatLan ? { chat_template_kwargs: { enable_thinking: options.thinking === true } } : {}),
+          ...(options.format === 'json' ? { response_format: { type: 'json_object' } } : {}),
+        };
+    if (nativeOllamaVision && localVisionCpuFallbackModels.has(model)) {
+      requestBody.options = {
+        ...requestBody.options,
+        num_gpu: 0,
+        num_ctx: Math.min(4096, Number(requestBody.options?.num_ctx) || 4096),
+      };
+    }
+    const requestInit = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        nativeOllamaVision
-          ? {
-              model,
-              messages: bodyMessages,
-              stream: false,
-              options: {
-                temperature: options.temperature ?? 0.3,
-                num_predict: Math.max(256, Math.min(8192, Number(options.maxTokens) || 4096)),
-                num_ctx: Math.max(2048, Math.min(16384, Number(options.numCtx) || 8192)),
-              },
-              ...(options.format === 'json' ? { format: 'json' } : {}),
-            }
-          : {
-              model,
-              messages: bodyMessages,
-              temperature: options.temperature ?? 0.3,
-              max_tokens: Math.max(256, Math.min(8192, Number(options.maxTokens) || 4096)),
-              stream: false,
-              // Qwen3.5 is a reasoning model: left on, it spends the whole reply budget
-              // thinking and returns empty content. Callers here want the answer.
-              ...(!fastChatLan ? { chat_template_kwargs: { enable_thinking: options.thinking === true } } : {}),
-              ...(options.format === 'json' ? { response_format: { type: 'json_object' } } : {}),
-            }
-      ),
-      redirect: nativeOllamaVision || fastChatLan ? 'error' : 'follow',
+      redirect: nativeOllamaApi || fastChatLan ? 'error' : 'follow',
       signal: controller.signal,
-    });
+    };
+    let res = await fetchImpl(requestUrl, { ...requestInit, body: JSON.stringify(requestBody) });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Local model ${res.status}: ${text.slice(0, 200)}`);
+      const isImageComputeFailure = nativeOllamaVision && /failed to process mtmd chunk|compute error/i.test(text);
+      if (!isImageComputeFailure || requestBody.options?.num_gpu === 0) {
+        throw new Error(`Local model ${res.status}: ${text.slice(0, 200)}`);
+      }
+      // Some local Ollama/llama.cpp builds advertise vision but fail while
+      // encoding the image on the GPU. Re-try just that failure on CPU. Give
+      // the fallback its own bounded budget because the failed GPU request has
+      // already used most of a screenshot caller's normal timeout.
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), Math.min(60_000, Math.max(30_000, timeoutMs)));
+      requestBody = {
+        ...requestBody,
+        options: {
+          ...requestBody.options,
+          num_gpu: 0,
+          num_ctx: Math.min(4096, Number(requestBody.options?.num_ctx) || 4096),
+        },
+      };
+      console.warn(`[vision] Ollama GPU image processing failed for ${model}; retrying this screenshot on CPU`);
+      res = await fetchImpl(requestUrl, { ...requestInit, body: JSON.stringify(requestBody) });
+      if (!res.ok) {
+        const fallbackText = await res.text().catch(() => '');
+        throw new Error(`Local vision CPU retry ${res.status}: ${fallbackText.slice(0, 200)}`);
+      }
+      localVisionCpuFallbackModels.add(model);
     }
     const data = await res.json();
     if (options.signal?.aborted) return { ok: false, error: 'Request cancelled.' };

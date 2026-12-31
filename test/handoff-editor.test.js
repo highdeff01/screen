@@ -6,6 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const root = process.cwd();
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -186,7 +187,8 @@ async function storedHandoff(base) {
   return state.workflows.find((entry) => entry.id === workflowId).handoff;
 }
 
-test('the hand-off editor saves the whole list through the workflow PATCH', { timeout: 30000 }, async () => {
+test('the hand-off editor saves the whole list through the workflow PATCH', { timeout: 30000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   seedDb();
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;

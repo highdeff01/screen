@@ -138,6 +138,26 @@ export function episodeFromRun(run, workflow = null) {
       ...plan,
       status: step.status,
       output: String(step.output || '').slice(0, 240),
+      ...(step.replanObservation ? {
+        observation: {
+          at: String(step.replanObservation.at || ''),
+          foreground: {
+            title: String(step.replanObservation.foreground?.title || '').slice(0, 160),
+            process: String(step.replanObservation.foreground?.process || '').slice(0, 100),
+          },
+          visibleWindows: Number(step.replanObservation.visibleWindows) || 0,
+          labels: (Array.isArray(step.replanObservation.visionLabels) ? step.replanObservation.visionLabels : [])
+            .slice(0, 12)
+            .map((label) => String(label || '').slice(0, 100)),
+          previousReviews: (Array.isArray(step.replanObservation.previousReviews) ? step.replanObservation.previousReviews : [])
+            .slice(-3)
+            .map((entry) => ({
+              step: String(entry?.step || '').slice(0, 120),
+              status: String(entry?.status || '').slice(0, 40),
+              mismatch: String(entry?.mismatch || '').slice(0, 180),
+            })),
+        },
+      } : {}),
     };
   });
   const visual = (run.steps || [])
@@ -343,12 +363,22 @@ export function formatWorkflowMemory(memories, maxSteps = 8) {
         .slice(0, 4)
         .map((item) => `${item.step}: no visible change`)
         .join('; ');
+      const observations = (memory.steps || [])
+        .filter((step) => step.observation)
+        .slice(-2)
+        .map((step) => {
+          const observation = step.observation;
+          const labels = (observation.labels || []).slice(0, 5).join(', ');
+          return `${step.name}: foreground ${observation.foreground?.title || 'unknown'}${observation.foreground?.process ? ` (${observation.foreground.process})` : ''}${labels ? `; visible controls: ${labels}` : ''}${observation.previousReviews?.length ? `; prior mismatch: ${observation.previousReviews.map((entry) => entry.mismatch).filter(Boolean).join(' / ')}` : ''}`;
+        })
+        .join(' | ');
       return [
         `- ${Math.round((memory.score || 0) * 100)}% match · ${memory.workflowName} · ${memory.mode} · ${memory.status} · ${memory.passed}/${memory.total} steps`,
         memory.goal ? `  Goal: ${String(memory.goal).slice(0, 240)}` : '',
         steps ? `  Validated sequence: ${steps}` : '',
         memory.hindrances?.length ? `  Hindrances: ${memory.hindrances.join(' | ').slice(0, 500)}` : '',
         visual ? `  Visual checks: ${visual}` : '',
+        observations ? `  Failure-time screen reads: ${observations.slice(0, 700)}` : '',
       ].filter(Boolean).join('\n');
     })
     .join('\n');
@@ -412,6 +442,7 @@ export function listWorkflowMemory({ workflowId = '', status = '', limit = 40 } 
         condition: step.condition || null,
         optional: Boolean(step.optional),
         detail: String(step.params?.text || step.params?.title || step.params?.target || step.params?.keys || '').slice(0, 180),
+        observation: step.observation || null,
       })),
       visual: (entry.visual || []).slice(0, 16),
       hindrances: (entry.hindrances || []).slice(0, 12),

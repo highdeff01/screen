@@ -537,6 +537,12 @@ $p = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process
 $total = ($p | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1).PercentProcessorTime
 $procs = $p | Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' -and $_.Name -notlike 'WmiPrvSE*' } |
   Sort-Object PercentProcessorTime -Descending | Select-Object -First 12 Name,IDProcess,PercentProcessorTime,WorkingSetPrivate
+if (@($procs).Count -eq 0) {
+  # Some locked-down Windows images omit the PerfProc provider. Get-Process is
+  # still available there and supplies process names and working sets even
+  # when per-process CPU percentages are unavailable.
+  $procs = Get-Process | Sort-Object CPU -Descending | Select-Object -First 12 @{Name='Name';Expression={$_.ProcessName}},@{Name='IDProcess';Expression={$_.Id}},@{Name='PercentProcessorTime';Expression={0}},@{Name='WorkingSetPrivate';Expression={$_.WorkingSet64}}
+}
 $disks = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Used -ne $null } | Select-Object Name,Used,Free
 [pscustomobject]@{ total = $total; procs = @($procs); disks = @($disks) } | ConvertTo-Json -Depth 3 -Compress
 `;

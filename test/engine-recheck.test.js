@@ -15,8 +15,11 @@ const loop = await load('server/verification-loop.js');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-after(() => {
+after(async () => {
+  await sleep(500);
   try {
+    store.flush();
+    await sleep(60);
     store.flush();
   } finally {
     process.chdir(root);
@@ -123,7 +126,10 @@ function stubProbe() {
 async function settle(runId) {
   for (let attempt = 0; attempt < 2400; attempt += 1) {
     const run = store.db().runs.find((entry) => entry.id === runId);
-    if (run && !['queued', 'running'].includes(run.status)) return run;
+    if (run && !['queued', 'running'].includes(run.status)) {
+      await engine.waitForRunCompletion(runId);
+      return store.db().runs.find((entry) => entry.id === runId);
+    }
     await sleep(25);
   }
   return store.db().runs.find((entry) => entry.id === runId);

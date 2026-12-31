@@ -6,6 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -144,6 +145,7 @@ test('the local token is long, compared exactly, and never a path', () => {
 });
 
 test('running a job over the loopback link needs the token and the approval scope', { timeout: 40000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'link-jobs-http-'));
   fs.mkdirSync(path.join(cwd, 'data'));
   const seeded = workflow('wf_link_http', [noteStep('stp_link_http')]);

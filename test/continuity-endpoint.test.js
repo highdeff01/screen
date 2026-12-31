@@ -5,6 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const root = process.cwd();
 const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-continuity-endpoint-'));
@@ -144,7 +145,13 @@ function recoveryRuns(allRuns) {
   return allRuns.filter((run) => run.id !== originalRunId && run.recoveryOf === originalRunId);
 }
 
-test('continuation requires explicit approval of a tested candidate and queues exactly one retry', { timeout: 30000 }, async () => {
+test('continuation requires explicit approval of a tested candidate and queues exactly one retry', { timeout: 30000 }, async (t) => {
+  // The temp root is created at module load; remove it even when the sandbox
+  // blocks the HTTP loopback used by this integration test.
+  t.after(() => {
+    try { fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+  });
+  if (!(await loopbackAvailable(t))) return;
   seedDb();
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;

@@ -6,10 +6,12 @@ import path from 'node:path';
 import net from 'node:net';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test('restored AI request and overseer routes are connected to the console state', { timeout: 120000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-restored-routes-'));
   fs.mkdirSync(path.join(cwd, 'data'));
   fs.writeFileSync(path.join(cwd, 'data', 'db.json'), JSON.stringify({

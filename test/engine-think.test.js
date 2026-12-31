@@ -13,8 +13,11 @@ const engine = await load('server/engine.js');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-after(() => {
+after(async () => {
+  await sleep(500);
   try {
+    store.flush();
+    await sleep(60);
     store.flush();
   } finally {
     process.chdir(root);
@@ -104,7 +107,10 @@ function probe({ executeStep }) {
 async function settle(runId) {
   for (let attempt = 0; attempt < 400; attempt += 1) {
     const run = store.db().runs.find((entry) => entry.id === runId);
-    if (run && !['queued', 'running'].includes(run.status)) return run;
+    if (run && !['queued', 'running'].includes(run.status)) {
+      await engine.waitForRunCompletion(runId);
+      return store.db().runs.find((entry) => entry.id === runId);
+    }
     await sleep(25);
   }
   return store.db().runs.find((entry) => entry.id === runId);
@@ -130,6 +136,7 @@ test('a prepared correction is tried first when the step fails, and the retry pr
   // The first typing attempt fails behind the folder dialog; once the prepared
   // click answers the dialog, the retried step is allowed to succeed.
   let typeAttempts = 0;
+  let foreground = { title: 'Open Folder', process: 'Kiro', className: '#32770' };
   const stub = probe({
     executeStep: async (step) => {
       if (step.type === 'type') {
@@ -141,11 +148,21 @@ test('a prepared correction is tried first when the step fails, and the retry pr
         return { output: 'typed', evidence: [] };
       }
       if (step.type === 'clickElement' && /^open$/i.test(step.params?.name || '')) {
+        foreground = { title: 'Getting started - Kiro', process: 'Kiro' };
         return { output: 'clicked Open', evidence: [] };
       }
       throw new Error(`unexpected repair step ${step.type}: ${step.name}`);
     },
   });
+  stub.readForegroundWindow = async () => foreground;
+  stub.readScreenContext = async () => foreground.title === 'Open Folder'
+    ? dialogObservation
+    : {
+        ...dialogObservation,
+        foreground: { title: foreground.title, process: foreground.process, className: '' },
+        app: { title: foreground.title, process: foreground.process },
+        elements: [],
+      };
 
   const run = engine.createRun(wf, { dryRun: false, probe: stub, repair: true, aiReplan: false });
   const finished = await settle(run.id);
@@ -158,6 +175,8 @@ test('a prepared correction is tried first when the step fails, and the retry pr
     'the prepared correction is the first repair attempted'
   );
   assert.equal(step.think?.dialog?.kind, 'openFolder');
+  assert.equal(step.params.foreground, 'Getting started - Kiro', 'after the folder dialog closes, the retry returns to the parent app');
+  assert.match(JSON.stringify(finished.log || []), /dialog closed; continuing in/);
   assert.ok((step.think?.alternatives || []).length >= 5, 'five alternatives are kept on the step');
   assert.equal(step.think?.overseer?.decision, 'clear the blocker, then continue the step');
   assert.equal(finished.thinkStats?.applies, 1);
@@ -190,6 +209,7 @@ test('reject caps stop prepared corrections after they keep failing', async () =
       throw new Error(`correction ${step.name} did not help`);
     },
   });
+  stub.readForegroundWindow = async () => ({ title: 'Open Folder', process: 'Kiro', className: '#32770' });
 
   const run = engine.createRun(wf, { dryRun: false, probe: stub, repair: true, aiReplan: false });
   const finished = await settle(run.id);

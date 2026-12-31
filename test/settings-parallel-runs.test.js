@@ -6,6 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -20,6 +21,7 @@ async function freePort() {
 // The settings route and the scheduler share one clamp; a value written here is
 // the value the engine starts runs with, so nothing can be saved out of range.
 test('PATCH /api/settings stores parallelRuns through the engine clamp', { timeout: 60000 }, async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-parallel-runs-'));
   fs.mkdirSync(path.join(cwd, 'data'));
   fs.writeFileSync(path.join(cwd, 'data', 'db.json'), JSON.stringify({

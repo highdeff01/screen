@@ -160,6 +160,83 @@ test('a type step with a named window proves its destination instead of guessing
   assert.equal(finished.effectFailures || 0, 0);
 });
 
+test('a stale foreground observation cannot authorize typing into another app', async () => {
+  const d = resetDb();
+  d.settings.visualChecks = false;
+  const workflow = {
+    id: 'wf_engine_screen_focus_race',
+    name: 'Kiro focus race',
+    description: 'Ask Kiro a question.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'stop', maxRetries: 0 },
+    steps: [
+      { id: 'stp_kiro_prompt', type: 'type', name: 'Type the question', params: { text: 'What is a diamond?', foreground: 'Kiro' }, timeoutMs: 8000 },
+    ],
+  };
+  d.workflows = [workflow];
+  const attempted = [];
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    repair: false,
+    aiReplan: false,
+    probe: {
+      executeStep: async (step) => {
+        attempted.push(step.type);
+        return { output: 'stubbed', evidence: [] };
+      },
+      readForegroundWindow: async () => ({ title: '127.0.0.1 - Google Chrome', process: 'chrome', hwnd: 44 }),
+      captureScreenSignature: async () => ({ at: new Date().toISOString(), cells: [] }),
+      readFocusedElement: async () => ({ found: false }),
+      findUiElement: async () => ({ found: false }),
+    },
+  });
+  const finished = await settle(run.id);
+  assert.equal(attempted.includes('type'), false, 'the input action never ran in Chrome');
+  assert.equal(finished.steps[0].status, 'failed', 'a failed foreground check enters the failure path');
+  assert.match(finished.steps[0].error || '', /expected “Kiro”.*Google Chrome.*input was not sent/i);
+  assert.notEqual(finished.status, 'passed');
+});
+
+test('the action-time foreground gate can recover focus and then continue', async () => {
+  const d = resetDb();
+  d.settings.visualChecks = false;
+  const workflow = {
+    id: 'wf_engine_screen_focus_recover',
+    name: 'Kiro focus recovery',
+    description: 'Ask Kiro a question.',
+    status: 'ready',
+    failurePolicy: { onFailure: 'stop', maxRetries: 0 },
+    steps: [
+      { id: 'stp_kiro_prompt_recover', type: 'type', name: 'Type the question', params: { text: 'What is a diamond?', foreground: 'Kiro' }, timeoutMs: 8000 },
+    ],
+  };
+  d.workflows = [workflow];
+  let foreground = { title: '127.0.0.1 - Google Chrome', process: 'chrome', hwnd: 44 };
+  const attempted = [];
+  const run = engine.createRun(workflow, {
+    dryRun: false,
+    repair: false,
+    aiReplan: false,
+    probe: {
+      executeStep: async (step) => {
+        attempted.push(step.type);
+        if (step.type === 'focusWindow') foreground = { title: 'Getting started - Kiro', process: 'Kiro', hwnd: 55 };
+        return { output: step.type === 'type' ? 'typed' : 'focused Kiro', evidence: [] };
+      },
+      readForegroundWindow: async () => foreground,
+      captureScreenSignature: async () => ({ at: new Date().toISOString(), cells: [] }),
+      readFocusedElement: async () => ({ found: false }),
+      findUiElement: async () => ({ found: false }),
+    },
+  });
+  const finished = await settle(run.id);
+  assert.equal(finished.status, 'passed');
+  assert.equal(finished.steps[0].status, 'passed');
+  assert.ok(attempted.includes('focusWindow'), 'the runner restores the named app');
+  assert.ok(attempted.includes('type'), 'the runner continues after confirming focus');
+  assert.match(finished.steps[0].perception.foregroundAtAction, /Kiro/);
+});
+
 test('a display-name launch target confirms the process it really focused', async () => {
   const d = resetDb();
   const workflow = {

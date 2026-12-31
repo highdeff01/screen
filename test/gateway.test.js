@@ -5,6 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { loopbackAvailable } from './support/loopback.js';
 
 const root = process.cwd();
 const tempRoot = fs.mkdtempSync(path.join(root, 'test', 'tmp-gateway-'));
@@ -159,7 +160,8 @@ test('chat() reaches the console provider through the local gateway', { skip: !g
   assert.equal(usage.via, 'gateway');
 });
 
-test('chat() still calls the provider directly when the gateway is disabled', async () => {
+test('chat() still calls the provider directly when the gateway is disabled', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   settings({ gatewayEnabled: false, endpoint: `http://127.0.0.1:${fixturePort}/api/chat` });
   fixture.seen.length = 0;
   const reply = await llm.chat([{ role: 'user', content: 'ping again' }], { timeoutMs: 60000 });

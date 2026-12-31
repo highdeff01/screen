@@ -8,7 +8,7 @@
     "start": "node server/index.js",
     "sightline": "node bin/sightline.mjs",
     "dev": "node --watch server/index.js",
-    "test": "node --test --test-concurrency=1 --test-timeout=300000"
+    "test": "node --test --test-concurrency=1 --test-timeout=300000 test"
   },
   "bin": {
     "sightline": "bin/sightline.mjs"

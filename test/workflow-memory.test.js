@@ -270,3 +270,33 @@ test('a changed app version blocks reuse of a versioned memory', () => {
   });
   assert.ok(!changed.some((entry) => entry.runId === versioned.id));
 });
+
+test('failure-time screen reads become durable, reusable app recognition memory', () => {
+  const observed = {
+    ...run,
+    id: 'run_memory_observed_screen',
+    status: 'needs_review',
+    steps: run.steps.map((step) => step.id === 's3'
+      ? {
+          ...step,
+          replanObservation: {
+            at: '2026-11-16T12:40:00.000Z',
+            foreground: { title: '127.0.0.1 - Google Chrome', process: 'chrome' },
+            visibleWindows: 2,
+            visionLabels: ['Ask a question', 'Copy message'],
+            previousReviews: [{ step: 'Copy message', status: 'mismatch', mismatch: 'Kiro was behind Chrome.' }],
+          },
+        }
+      : step),
+  };
+  const episode = memory.rememberRun(observed, workflow);
+  const remembered = episode.steps.find((step) => step.name === 'Copy message').observation;
+  assert.equal(remembered.foreground.title, '127.0.0.1 - Google Chrome');
+  assert.deepEqual(remembered.labels, ['Ask a question', 'Copy message']);
+  const text = memory.formatWorkflowMemory([{ ...episode, score: 0.91 }]);
+  assert.match(text, /Failure-time screen reads/);
+  assert.match(text, /127\.0\.0\.1 - Google Chrome/);
+  assert.match(text, /Kiro was behind Chrome/);
+  const listed = memory.listWorkflowMemory({ workflowId: workflow.id, status: 'needs_review', limit: 10 });
+  assert.ok(listed.episodes.some((entry) => entry.runId === observed.id && entry.steps.some((step) => step.observation?.labels?.includes('Copy message'))));
+});

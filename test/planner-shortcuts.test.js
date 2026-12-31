@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { loopbackAvailable } from './support/loopback.js';
 
 // The planner reads the console's shortcut store, so it gets its own data dir.
 const root = process.cwd();
@@ -22,7 +23,8 @@ after(() => {
   }
 });
 
-test('a multi-app goal lists no single app’s shortcuts in the plan or its repair', async () => {
+test('a multi-app goal lists no single app’s shortcuts in the plan or its repair', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const goal = 'Open Chrome, go to YouTube, and play the clip in VLC';
   const draft = {
     steps: [

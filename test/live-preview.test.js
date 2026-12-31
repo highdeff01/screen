@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { loopbackAvailable } from './support/loopback.js';
 import { once } from 'node:events';
 import { captureDesktop, createLivePreview } from '../server/live-preview.js';
 
@@ -257,6 +258,7 @@ test('unsupported platforms never capture', async (t) => {
 });
 
 test('HTTP endpoints expose state, validate actions and reject cross-origin starts', async (t) => {
+  if (!(await loopbackAvailable(t))) return;
   const root = process.cwd();
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-http-'));
   const socket = net.createServer();
